@@ -1,12 +1,32 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { extname, resolve, sep } from 'node:path';
 import { SeasonsDatabase } from './db/database';
 import { RoomManager, type RoomManagerOptions } from './room/roomManager';
 import { attachWebSocketServer } from './ws/wsTransport';
+
+const STATIC_MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+};
 
 export interface SeasonsServerOptions {
   port?: number;
   host?: string;
   dbPath?: string;
+  staticDir?: string;
   sessionSecret?: string;
   disconnectGraceMs?: number;
   clockTickIntervalMs?: number;
@@ -37,6 +57,60 @@ export function createSeasonsServer(options: SeasonsServerOptions = {}): Seasons
   const host = options.host ?? '127.0.0.1';
   const requestedPort = options.port ?? 3001;
   const dbPath = options.dbPath ?? './data/seasons.db';
+  const resolvedStaticDir = options.staticDir ? resolve(options.staticDir) : null;
+  const staticDirPrefix = resolvedStaticDir ? `${resolvedStaticDir}${sep}` : null;
+
+  const serveStaticFile = (req: IncomingMessage, res: ServerResponse, pathname: string): boolean => {
+    if (!resolvedStaticDir || !staticDirPrefix) return false;
+    if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+    if (pathname === '/api' || pathname.startsWith('/api/') || pathname === '/ws') return false;
+
+    let decodedPath: string;
+    try {
+      decodedPath = decodeURIComponent(pathname);
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bad Request');
+      return true;
+    }
+
+    const relativePath = decodedPath.replace(/^\/+/, '') || 'index.html';
+    let targetPath = resolve(resolvedStaticDir, relativePath);
+    if (targetPath !== resolvedStaticDir && !targetPath.startsWith(staticDirPrefix)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden');
+      return true;
+    }
+
+    let isFile = existsSync(targetPath) && statSync(targetPath).isFile();
+    if (!isFile) {
+      // SPA fallback: non-asset routes fall back to index.html
+      if (extname(relativePath) !== '' || relativePath.startsWith('assets/')) {
+        return false;
+      }
+      targetPath = resolve(resolvedStaticDir, 'index.html');
+      isFile = existsSync(targetPath) && statSync(targetPath).isFile();
+      if (!isFile) return false;
+    }
+
+    const ext = extname(targetPath).toLowerCase();
+    const contentType = STATIC_MIME_TYPES[ext] ?? 'application/octet-stream';
+    const cacheControl =
+      ext === '.html'
+        ? 'no-cache'
+        : pathname.startsWith('/assets/')
+          ? 'public, max-age=31536000, immutable'
+          : 'public, max-age=3600';
+
+    const content = readFileSync(targetPath);
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Content-Length': String(content.byteLength),
+      'Cache-Control': cacheControl,
+    });
+    res.end(req.method === 'HEAD' ? undefined : content);
+    return true;
+  };
 
   const db = new SeasonsDatabase(dbPath);
   const managerOpts: RoomManagerOptions = {
@@ -139,6 +213,10 @@ export function createSeasonsServer(options: SeasonsServerOptions = {}): Seasons
           commands,
         },
       });
+      return;
+    }
+
+    if (serveStaticFile(req, res, pathname)) {
       return;
     }
 

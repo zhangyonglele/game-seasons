@@ -1,0 +1,27 @@
+# Git & VCS
+.git
+.gitignore
+
+# Dependencies (installed cleanly inside container)
+node_modules
+**/node_modules
+
+# Build outputs & caches
+dist
+**/dist
+coverage
+*.tsbuildinfo
+
+# Local SQLite database & runtime data
+data
+apps/server/data
+*.db
+*.db-wal
+*.db-shm
+
+# Docs, logs & OS artifacts
+docs
+README.md
+.DS_Store
+.env
+.env.*

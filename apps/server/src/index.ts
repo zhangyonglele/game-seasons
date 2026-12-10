@@ -4,12 +4,14 @@ import { createSeasonsServer } from './server';
 const port = Number(process.env.PORT ?? 3001);
 const host = process.env.HOST ?? '127.0.0.1';
 const dbPath = process.env.DB_PATH ?? resolve(process.cwd(), 'data/seasons.db');
+const staticDir = process.env.STATIC_DIR || undefined;
 const sessionSecret = process.env.SESSION_SECRET ?? 'seasons-local-dev-secret';
 
 const server = createSeasonsServer({
   port,
   host,
   dbPath,
+  staticDir,
   sessionSecret,
 });
 

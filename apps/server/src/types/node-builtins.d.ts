@@ -135,8 +135,15 @@ declare module 'node:crypto' {
 }
 
 declare module 'node:fs' {
+  export interface Stats {
+    isFile(): boolean;
+    isDirectory(): boolean;
+    size: number;
+  }
   export function mkdirSync(path: string, options?: { recursive?: boolean }): void;
   export function existsSync(path: string): boolean;
+  export function readFileSync(path: string): Buffer;
+  export function statSync(path: string): Stats;
   export function unlinkSync(path: string): void;
   export function mkdtempSync(prefix: string): string;
   export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void;
@@ -147,7 +154,9 @@ declare module 'node:os' {
 }
 
 declare module 'node:path' {
+  export const sep: string;
   export function dirname(p: string): string;
+  export function extname(p: string): string;
   export function resolve(...paths: string[]): string;
   export function join(...paths: string[]): string;
 }
