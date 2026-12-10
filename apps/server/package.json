@@ -1,0 +1,17 @@
+{
+  "name": "@seasons/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --external:immer --external:zod --alias:@seasons/engine=../../packages/engine/src/index.ts --alias:@seasons/game-data=../../packages/game-data/src/index.ts --alias:@seasons/protocol=../../packages/protocol/src/index.ts --outfile=dist/index.mjs",
+    "dev": "npm run build && node dist/index.mjs",
+    "start": "node dist/index.mjs",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@seasons/engine": "*",
+    "@seasons/game-data": "*",
+    "@seasons/protocol": "*"
+  }
+}

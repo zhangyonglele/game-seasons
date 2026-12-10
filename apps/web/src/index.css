@@ -1,0 +1,203 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+  }
+}
+
+/* 细滚动条样式，保持桌面局部滚动紧凑 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.4);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.55);
+}
+
+@keyframes pulse-glow-gold {
+  0%,
+  100% {
+    box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.7), 0 0 14px rgba(251, 191, 36, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 0 2px rgba(251, 191, 36, 1), 0 0 22px rgba(251, 191, 36, 0.65);
+  }
+}
+
+.card-actionable-glow {
+  animation: pulse-glow-gold 2s ease-in-out infinite;
+}
+
+@keyframes pulse-dice-aura {
+  0%,
+  100% {
+    box-shadow:
+      0 0 20px 2px rgba(251, 191, 36, 0.32),
+      inset 0 0 14px rgba(253, 224, 71, 0.16);
+    border: 1.5px solid rgba(251, 191, 36, 0.45);
+  }
+  50% {
+    box-shadow:
+      0 0 34px 6px rgba(251, 191, 36, 0.58),
+      inset 0 0 20px rgba(253, 224, 71, 0.28);
+    border: 1.5px solid rgba(253, 224, 71, 0.85);
+  }
+}
+
+.dice-actionable-aura {
+  animation: pulse-dice-aura 2.2s ease-in-out infinite;
+}
+
+/* ==================== 掷骰池与抽骰仪式动效 ==================== */
+@keyframes dice-throw-in {
+  0% {
+    opacity: 0;
+    transform: translate(var(--throw-x, 0px), var(--throw-y, -150px)) scale(0.55) rotate(-18deg);
+  }
+  26% {
+    opacity: 1;
+    transform: translate(calc(var(--throw-x, 0px) * 0.25), -26px) scale(1.08) rotate(8deg);
+  }
+  54% {
+    transform: translate(calc(var(--throw-x, 0px) * -0.06), 7px) scale(0.96) rotate(-4deg);
+  }
+  76% {
+    transform: translate(calc(var(--throw-x, 0px) * 0.02), -5px) scale(1.02) rotate(2deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1) rotate(var(--land-rot, 0deg));
+  }
+}
+
+.dice-throw-in {
+  animation: dice-throw-in 0.86s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes tray-impact-ring {
+  0% {
+    opacity: 0;
+    transform: scale(0.35);
+  }
+  28% {
+    opacity: 0.85;
+    transform: scale(0.85);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.65);
+  }
+}
+
+.tray-impact-ring {
+  animation: tray-impact-ring 0.85s ease-out both;
+}
+
+@keyframes dice-cup-shake {
+  0%,
+  100% {
+    transform: translate(0, 0) rotate(0deg);
+  }
+  20% {
+    transform: translate(-4px, -2px) rotate(-3deg);
+  }
+  40% {
+    transform: translate(4px, 2px) rotate(3deg);
+  }
+  60% {
+    transform: translate(-3px, 2px) rotate(-2deg);
+  }
+  80% {
+    transform: translate(3px, -2px) rotate(2deg);
+  }
+}
+
+.dice-cup-shake {
+  animation: dice-cup-shake 0.14s linear infinite;
+}
+
+@keyframes pool-die-reveal {
+  0% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.76);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1.05);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.pool-die-reveal {
+  animation: pool-die-reveal 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes time-die-seal-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px rgba(251, 113, 133, 0.7),
+      0 0 28px rgba(244, 63, 94, 0.45);
+  }
+  50% {
+    box-shadow:
+      0 0 0 4px rgba(253, 186, 116, 0.95),
+      0 0 46px rgba(244, 63, 94, 0.75);
+  }
+}
+
+.time-die-seal-pulse {
+  animation: time-die-seal-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes time-track-hop {
+  0% {
+    transform: scale(0.86);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.75);
+  }
+  55% {
+    transform: scale(1.18);
+    box-shadow: 0 0 18px 4px rgba(251, 191, 36, 0.55);
+  }
+  100% {
+    transform: scale(1.08);
+    box-shadow: 0 0 14px 2px rgba(251, 113, 133, 0.45);
+  }
+}
+
+.time-track-hop {
+  animation: time-track-hop 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes time-target-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px rgba(251, 191, 36, 0.85),
+      0 0 12px rgba(251, 113, 133, 0.45);
+  }
+  50% {
+    box-shadow:
+      0 0 0 3px rgba(253, 224, 71, 1),
+      0 0 20px rgba(251, 191, 36, 0.75);
+  }
+}
+
+.time-target-pulse {
+  animation: time-target-pulse 1.5s ease-in-out infinite;
+}

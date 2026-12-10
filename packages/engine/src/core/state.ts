@@ -1,0 +1,479 @@
+import {
+  ALL_SEASON_DICE,
+  APPRENTICE_PRESET_DECKS,
+  CARD_DEFINITIONS,
+  FINITE_ENERGY_STOCKPILE_PER_ELEMENT,
+  PLAYER_COLORS,
+  SEASON_DICE_POOL,
+  SEASONS_ORDER,
+  getDefaultPresetSplit,
+  getDiceCountForPlayerCount,
+  type ElementType,
+  type PlayerColor,
+  type Season,
+  type SeasonDie,
+} from '@seasons/game-data';
+import {
+  createDefaultGameConfig,
+  type DomainEvent,
+  type GameConfig,
+  type GameConfigInput,
+  type GamePhase,
+  type InterruptType,
+} from '@seasons/protocol';
+import { nextRandomInt, sampleWithoutReplacement, shuffleInPlace } from './prng';
+
+export interface CardInstance {
+  /** 唯一实例 ID（同名 2 张通过后缀区分，如 card_01_1 / card_01_2） */
+  instanceId: string;
+  /** 对应 1..50 静态卡 ID */
+  cardId: number;
+  /** 当前持有者 ID（在抽牌堆或弃牌堆中为 null） */
+  ownerId: string | null;
+  /** 是否已横置激活（本轮已用） */
+  isTapped: boolean;
+  /** 独立容器能量（专用于 #04 水之护符、#35 贪婪坩埚，严禁计入 reserve） */
+  storedEnergies: ElementType[];
+  /** 扩展状态标记 */
+  metadata?: Record<string, unknown>;
+}
+
+export interface PlayerTurnFlags {
+  dieOfMaliceChecked: boolean;
+  mandatoryDieResolved: boolean;
+  dieStarUsed: boolean;
+  dieDrawUsed: boolean;
+  /** 晶化权限（持续整个回合；注意 #26 生命药水不得将其置为 true） */
+  canTransmuteThisTurn: boolean;
+  /** 强化晶化奖励提供的额外每枚 +1 水晶加成 */
+  transmuteBonusFromAction: number;
+}
+
+export interface PlayerState {
+  id: string;
+  name: string;
+  color: PlayerColor;
+  crystals: number;
+  summoningGauge: number;
+  bonusesUsed: number;
+  /** 个人储备区能量（默认上限 7，有 #18 附魔魔典封顶 10） */
+  reserve: ElementType[];
+  hand: CardInstance[];
+  libraryYear2: CardInstance[];
+  libraryYear3: CardInstance[];
+  inPlay: CardInstance[];
+  selectedDieId: string | null;
+  turnFlags: PlayerTurnFlags;
+}
+
+export interface BoardState {
+  year: 1 | 2 | 3;
+  month: number; // 1..12
+  season: Season;
+  round: number;
+  /** 第 3 年经由 #07 时光之靴越过第 12 格时的延迟终局标记 */
+  pendingGameEndAfterRound: boolean;
+  /** 开局按 playerCount + 1 抽定并固定整局的各季骰池 */
+  seasonDicePool: Record<Season, SeasonDie[]>;
+  /** 当前轮次掷出的骰子 */
+  currentRoundDice: SeasonDie[];
+  /** 本轮未被任何玩家选走的时间骰 ID */
+  unpickedDieId: string | null;
+}
+
+export interface InterruptTask {
+  id: string;
+  type: InterruptType;
+  targetPlayerId: string;
+  sourceCardInstanceId?: string;
+  payload: Record<string, unknown>;
+  onResolveEffectId: string;
+}
+
+export type TriggerEventType =
+  | 'CARD_SUMMONED'
+  | 'CARD_ACTIVATED'
+  | 'ROUND_END'
+  | 'SEASON_CHANGED'
+  | 'GAME_END_SCORING';
+
+export interface PendingTriggerEntry {
+  eventType: TriggerEventType;
+  playerId: string;
+  cardInstanceIds: string[];
+  eventPayload: Record<string, unknown>;
+}
+
+export type RoundEndStep =
+  | 'ROUND_END_CARDS'
+  | 'CHECK_BOOT_DELAYED_END'
+  | 'ADVANCE_TIME_DIE'
+  | 'SEASON_CHANGE'
+  | 'YEAR_OR_GAME_END'
+  | 'NEXT_ROUND_PREP';
+
+export interface PendingRoundEndContinuation {
+  step: RoundEndStep;
+  crossedSeasonBoundary?: boolean;
+  crossedYearBoundary?: boolean;
+  previousSeason?: Season;
+  newSeason?: Season;
+}
+
+export interface FinalPlayerScore {
+  playerId: string;
+  totalPrestige: number;
+  crystals: number;
+  cardPrestige: number;
+  endGameBonus: number;
+  handPenalty: number;
+  bonusPenalty: number;
+  cardsInPlayCount: number;
+}
+
+export interface PreludeState {
+  /** 当前轮抽轮次 1..9（仅 PRELUDE_DRAFT 期间递增） */
+  draftRound: number;
+  /** 每位玩家当前持有的待选轮抽包（playerId -> CardInstance[]） */
+  draftPacks: Record<string, CardInstance[]>;
+  /** 每位玩家已通过轮抽获得的卡牌（playerId -> CardInstance[]，满 9 张后进入 PRELUDE_SPLIT） */
+  draftedCards: Record<string, CardInstance[]>;
+  /** 本轮已秘密锁定选择的卡牌实例 ID（全员锁定后统一结算并顺时针传包） */
+  pendingDraftPicks: Record<string, string | null>;
+  /** 已完成 3+3+3 藏书分堆的玩家标记 */
+  splitSubmitted: Record<string, boolean>;
+}
+
+export interface GameState {
+  version: number;
+  config: GameConfig;
+  initialSeed: number;
+  rngState: number;
+  nextIdSeq: number;
+  phase: GamePhase;
+  /** 序章轮抽与藏书分堆状态（学徒模式或序章结束后为 null） */
+  prelude: PreludeState | null;
+  board: BoardState;
+  energyStockpile: Record<ElementType, number>;
+  drawPile: CardInstance[];
+  discardPile: CardInstance[];
+  players: PlayerState[];
+  firstPlayerIndex: number;
+  activePlayerIndex: number;
+  playersActedThisPhase: number;
+  interruptStack: InterruptTask[];
+  /** 尚未结算完的常时牌顺时针触发队列（在中断栈清空后自动续跑） */
+  pendingTriggers: PendingTriggerEntry[];
+  /** 轮次结束多步骤续跑状态（当轮末牌或跨季牌压入中断时暂停并记录进度） */
+  pendingRoundEnd: PendingRoundEndContinuation | null;
+  /** 终局结算类卡牌（#19/#45/#46）记录的加分，与 crystals 分离避免重复计分 */
+  endGameBonuses: Record<string, number>;
+  finalScores?: FinalPlayerScore[];
+  winnerIds?: string[];
+}
+
+export interface PlayerSetupSpec {
+  id: string;
+  name: string;
+  color?: PlayerColor;
+  /** 学徒模式下可选指定官方预设索引 0..3 */
+  presetDeckIndex?: number;
+}
+
+export interface CreateGameOptions {
+  config: GameConfigInput;
+  players: PlayerSetupSpec[];
+  /** 可选指定初始起始玩家索引（用于确定性测试；未指定时按 PRNG 随机决定） */
+  initialFirstPlayerIndex?: number;
+}
+
+export function createFreshTurnFlags(): PlayerTurnFlags {
+  return {
+    dieOfMaliceChecked: false,
+    mandatoryDieResolved: false,
+    dieStarUsed: false,
+    dieDrawUsed: false,
+    canTransmuteThisTurn: false,
+    transmuteBonusFromAction: 0,
+  };
+}
+
+export function allocateDeterministicId(state: GameState, prefix: string): string {
+  state.nextIdSeq += 1;
+  return `${prefix}_${state.nextIdSeq}`;
+}
+
+export function getPlayerById(state: GameState, playerId: string): PlayerState {
+  const player = state.players.find((p) => p.id === playerId);
+  if (!player) {
+    throw new Error(`Player not found: ${playerId}`);
+  }
+  return player;
+}
+
+export function getActivePlayer(state: GameState): PlayerState {
+  return state.players[state.activePlayerIndex]!;
+}
+
+export function getClockwisePlayerOrder(state: GameState, startIndex: number): PlayerState[] {
+  const n = state.players.length;
+  const order: PlayerState[] = [];
+  for (let offset = 0; offset < n; offset++) {
+    order.push(state.players[(startIndex + offset) % n]!);
+  }
+  return order;
+}
+
+/**
+ * 按配置初始化一局完整游戏状态（确定性，可回放）。
+ * 学徒模式自动分发预设牌组、掷出第 1 轮冬季骰子并直接进入 ROUND_PICK_DICE。
+ */
+export function createInitialGameState(
+  options: CreateGameOptions,
+): { state: GameState; events: DomainEvent[] } {
+  const config = createDefaultGameConfig(options.config);
+
+  if (options.players.length !== config.playerCount) {
+    throw new RangeError(
+      `Expected ${config.playerCount} players per config, got ${options.players.length}`,
+    );
+  }
+
+  const initialSeed = config.seed ?? 1;
+  const rngHolder = { rngState: initialSeed };
+
+  // 1. 构建每季 playerCount + 1 颗可用骰池
+  const diceCountPerSeason = getDiceCountForPlayerCount(config.playerCount);
+  const seasonDicePool = {} as Record<Season, SeasonDie[]>;
+  for (const season of SEASONS_ORDER) {
+    const pickedTemplates = sampleWithoutReplacement(
+      rngHolder,
+      SEASON_DICE_POOL[season],
+      diceCountPerSeason,
+    );
+    seasonDicePool[season] = pickedTemplates.map((tpl) => ({
+      ...tpl,
+      currentFaceIndex: 0,
+    }));
+  }
+
+  // 验证静态骰池引用有效
+  void ALL_SEASON_DICE;
+
+  // 2. 生成所选卡池的全部实体卡牌实例
+  const allowedCards = CARD_DEFINITIONS.filter((def) =>
+    config.difficulty === 'ARCHMAGE' ? true : def.tier === 'BASIC',
+  );
+  const allInstances: CardInstance[] = [];
+  for (const def of allowedCards) {
+    for (let copy = 1; copy <= def.copies; copy++) {
+      allInstances.push({
+        instanceId: `card_${String(def.id).padStart(2, '0')}_${copy}`,
+        cardId: def.id,
+        ownerId: null,
+        isTapped: false,
+        storedEnergies: [],
+      });
+    }
+  }
+
+  // 3. 初始化玩家面板
+  const players: PlayerState[] = options.players.map((spec, idx) => ({
+    id: spec.id,
+    name: spec.name,
+    color: spec.color ?? PLAYER_COLORS[idx]!,
+    crystals: 0,
+    summoningGauge: 0,
+    bonusesUsed: 0,
+    reserve: [],
+    hand: [],
+    libraryYear2: [],
+    libraryYear3: [],
+    inPlay: [],
+    selectedDieId: null,
+    turnFlags: createFreshTurnFlags(),
+  }));
+
+  const takeCardInstanceByCardId = (cardId: number, ownerId: string): CardInstance => {
+    const idx = allInstances.findIndex((c) => c.cardId === cardId);
+    if (idx === -1) {
+      throw new Error(`No remaining copy of cardId ${cardId} available for preset deck`);
+    }
+    const [inst] = allInstances.splice(idx, 1);
+    inst!.ownerId = ownerId;
+    return inst!;
+  };
+
+  // 4. 分发学徒预设牌组（跳过序章）
+  if (config.difficulty === 'APPRENTICE') {
+    const defaultIndices = [0, 1, 2, 3];
+    for (let i = 0; i < players.length; i++) {
+      const player = players[i]!;
+      const presetIdx = options.players[i]!.presetDeckIndex ?? defaultIndices[i]!;
+      if (presetIdx < 0 || presetIdx >= APPRENTICE_PRESET_DECKS.length) {
+        throw new RangeError(`Invalid presetDeckIndex: ${presetIdx}`);
+      }
+      const split = getDefaultPresetSplit(presetIdx);
+      player.hand = split.year1.map((cid) => takeCardInstanceByCardId(cid, player.id));
+      player.libraryYear2 = split.year2.map((cid) => takeCardInstanceByCardId(cid, player.id));
+      player.libraryYear3 = split.year3.map((cid) => takeCardInstanceByCardId(cid, player.id));
+    }
+  }
+
+  // 5. 洗混剩余抽牌堆
+  shuffleInPlace(rngHolder, allInstances);
+
+  // 5.5 魔法师 / 大法师模式初始化序章 9 选 9 轮抽包（每人从洗混后的牌库暗抽 9 张）
+  let prelude: PreludeState | null = null;
+  if (config.difficulty !== 'APPRENTICE') {
+    const draftPacks: Record<string, CardInstance[]> = {};
+    const draftedCards: Record<string, CardInstance[]> = {};
+    const pendingDraftPicks: Record<string, string | null> = {};
+    const splitSubmitted: Record<string, boolean> = {};
+
+    for (const player of players) {
+      const pack: CardInstance[] = [];
+      for (let k = 0; k < 9; k++) {
+        const card = allInstances.pop();
+        if (!card) {
+          throw new Error('Not enough cards in deck to deal 9-card draft packs');
+        }
+        pack.push(card);
+      }
+      draftPacks[player.id] = pack;
+      draftedCards[player.id] = [];
+      pendingDraftPicks[player.id] = null;
+      splitSubmitted[player.id] = false;
+    }
+
+    prelude = {
+      draftRound: 1,
+      draftPacks,
+      draftedCards,
+      pendingDraftPicks,
+      splitSubmitted,
+    };
+  }
+
+  // 6. 决定初始起始玩家
+  const firstPlayerIndex =
+    options.initialFirstPlayerIndex !== undefined
+      ? options.initialFirstPlayerIndex
+      : nextRandomInt(rngHolder, players.length);
+
+  if (firstPlayerIndex < 0 || firstPlayerIndex >= players.length) {
+    throw new RangeError(`Invalid initialFirstPlayerIndex: ${firstPlayerIndex}`);
+  }
+
+  const endGameBonuses: Record<string, number> = {};
+  for (const p of players) {
+    endGameBonuses[p.id] = 0;
+  }
+
+  const state: GameState = {
+    version: 0,
+    config,
+    initialSeed,
+    rngState: rngHolder.rngState,
+    nextIdSeq: 0,
+    phase: 'SETUP',
+    prelude,
+    board: {
+      year: 1,
+      month: 1,
+      season: 'winter',
+      round: 1,
+      pendingGameEndAfterRound: false,
+      seasonDicePool,
+      currentRoundDice: [],
+      unpickedDieId: null,
+    },
+    energyStockpile: {
+      water: FINITE_ENERGY_STOCKPILE_PER_ELEMENT,
+      earth: FINITE_ENERGY_STOCKPILE_PER_ELEMENT,
+      fire: FINITE_ENERGY_STOCKPILE_PER_ELEMENT,
+      air: FINITE_ENERGY_STOCKPILE_PER_ELEMENT,
+    },
+    drawPile: allInstances,
+    discardPile: [],
+    players,
+    firstPlayerIndex,
+    activePlayerIndex: firstPlayerIndex,
+    playersActedThisPhase: 0,
+    interruptStack: [],
+    pendingTriggers: [],
+    pendingRoundEnd: null,
+    endGameBonuses,
+  };
+
+  const events: DomainEvent[] = [
+    {
+      type: 'GAME_STARTED',
+      playerIds: players.map((p) => p.id),
+      seed: initialSeed,
+    },
+  ];
+
+  // 学徒模式进入第 1 轮：按配置决定先停在待掷骰仪式阶段，还是自动掷出并直接选骰
+  if (config.difficulty === 'APPRENTICE') {
+    if (config.manualDiceRoll) {
+      enterRoundRollDicePhase(state, events);
+    } else {
+      rollSeasonDiceForCurrentRound(state, events);
+    }
+  } else {
+    // 魔法师 / 大法师进入序章 9 选 9 轮抽阶段
+    events.push({ type: 'PHASE_CHANGED', from: 'SETUP', to: 'PRELUDE_DRAFT' });
+    state.phase = 'PRELUDE_DRAFT';
+  }
+
+  return { state, events };
+}
+
+/**
+ * 进入本轮待掷骰阶段（ROUND_ROLL_DICE），等待本轮起始玩家执行 ROLL_SEASON_DICE。
+ */
+export function enterRoundRollDicePhase(state: GameState, events: DomainEvent[]): void {
+  const prevPhase = state.phase;
+  state.board.currentRoundDice = [];
+  state.board.unpickedDieId = null;
+  state.activePlayerIndex = state.firstPlayerIndex;
+  state.playersActedThisPhase = 0;
+
+  if (prevPhase !== 'ROUND_ROLL_DICE') {
+    state.phase = 'ROUND_ROLL_DICE';
+    events.push({ type: 'PHASE_CHANGED', from: prevPhase, to: 'ROUND_ROLL_DICE' });
+  }
+}
+
+/**
+ * 掷出当前季节的全部可用骰子并进入 ROUND_PICK_DICE。
+ */
+export function rollSeasonDiceForCurrentRound(state: GameState, events: DomainEvent[]): void {
+  const prevPhase = state.phase;
+  if (prevPhase !== 'ROUND_ROLL_DICE') {
+    state.phase = 'ROUND_ROLL_DICE';
+    events.push({ type: 'PHASE_CHANGED', from: prevPhase, to: 'ROUND_ROLL_DICE' });
+  }
+
+  const pool = state.board.seasonDicePool[state.board.season];
+  const rolled: SeasonDie[] = pool.map((die) => ({
+    ...die,
+    currentFaceIndex: nextRandomInt(state, 6),
+  }));
+
+  state.board.currentRoundDice = rolled;
+  state.board.unpickedDieId = null;
+
+  events.push({
+    type: 'DICE_ROLLED',
+    season: state.board.season,
+    results: rolled.map((d) => ({ dieId: d.id, faceIndex: d.currentFaceIndex })),
+  });
+
+  state.phase = 'ROUND_PICK_DICE';
+  state.activePlayerIndex = state.firstPlayerIndex;
+  state.playersActedThisPhase = 0;
+
+  events.push({ type: 'PHASE_CHANGED', from: 'ROUND_ROLL_DICE', to: 'ROUND_PICK_DICE' });
+}

@@ -1,0 +1,162 @@
+import type {
+  ActionContext,
+  CardActivatedEventPayload,
+  CardSummonedEventPayload,
+  SeasonChangedEventPayload,
+} from './context';
+import {
+  getClockwisePlayerOrder,
+  getPlayerById,
+  type CardInstance,
+  type PendingTriggerEntry,
+  type TriggerEventType,
+} from './state';
+
+/**
+ * 收集某事件在所有玩家场上的常时监听牌（按顺时针顺序排入 pendingTriggers 队列）。
+ */
+export function enqueueEventListeners(
+  ctx: ActionContext,
+  eventType: TriggerEventType,
+  eventPayload: Record<string, unknown>,
+  startPlayerIndex?: number,
+): void {
+  const startIdx = startPlayerIndex ?? ctx.state.firstPlayerIndex;
+  const clockwisePlayers = getClockwisePlayerOrder(ctx.state, startIdx);
+
+  const entries: PendingTriggerEntry[] = [];
+  for (const player of clockwisePlayers) {
+    const listeningCardIds: string[] = [];
+    for (const card of player.inPlay) {
+      const script = ctx.getCardScript(card.cardId);
+      const listener = script.onEvent?.[eventType];
+      if (!listener) continue;
+
+      // 防止刚召唤入场的常时牌触发自身入场事件（如 #06 春神权杖、#30 杨格的遗忘花瓶）
+      if (
+        eventType === 'CARD_SUMMONED' &&
+        eventPayload.cardInstanceId === card.instanceId
+      ) {
+        continue;
+      }
+
+      listeningCardIds.push(card.instanceId);
+    }
+
+    if (listeningCardIds.length > 0) {
+      entries.push({
+        eventType,
+        playerId: player.id,
+        cardInstanceIds: listeningCardIds,
+        eventPayload,
+      });
+    }
+  }
+
+  if (entries.length > 0) {
+    // 嵌套事件应先于外层剩余队列执行，因此插在队列头部保持 LIFO 嵌套 + 内部顺时针
+    ctx.state.pendingTriggers.unshift(...entries);
+  }
+}
+
+/**
+ * 执行单张卡牌对指定事件的监听器。
+ */
+export function executeSingleCardEventListener(
+  ctx: ActionContext,
+  playerId: string,
+  cardInstanceId: string,
+  eventType: TriggerEventType,
+  eventPayload: Record<string, unknown>,
+): void {
+  const player = getPlayerById(ctx.state, playerId);
+  const card: CardInstance | undefined = player.inPlay.find(
+    (c) => c.instanceId === cardInstanceId,
+  );
+  // 若该牌在前面结算过程中已离场（被献祭/弹回），跳过
+  if (!card) return;
+
+  const script = ctx.getCardScript(card.cardId);
+  switch (eventType) {
+    case 'CARD_SUMMONED':
+      script.onEvent?.CARD_SUMMONED?.(
+        ctx,
+        card,
+        eventPayload as unknown as CardSummonedEventPayload,
+      );
+      break;
+    case 'CARD_ACTIVATED':
+      script.onEvent?.CARD_ACTIVATED?.(
+        ctx,
+        card,
+        eventPayload as unknown as CardActivatedEventPayload,
+      );
+      break;
+    case 'ROUND_END':
+      script.onEvent?.ROUND_END?.(ctx, card);
+      break;
+    case 'SEASON_CHANGED':
+      script.onEvent?.SEASON_CHANGED?.(
+        ctx,
+        card,
+        eventPayload as unknown as SeasonChangedEventPayload,
+      );
+      break;
+    case 'GAME_END_SCORING':
+      script.onEvent?.GAME_END_SCORING?.(ctx, card);
+      break;
+  }
+}
+
+/**
+ * 持续推进 pendingTriggers 队列，直到队列为空或有任意触发压入中断栈。
+ * 当同一玩家对同一事件有 >= 2 张仍在场的常时牌同时触发时，自动压入 RESOLVE_SIMULTANEOUS_TRIGGERS 中断，
+ * 由该玩家自行决定结算顺序。
+ */
+export function drainPendingTriggers(ctx: ActionContext): void {
+  while (ctx.state.interruptStack.length === 0 && ctx.state.pendingTriggers.length > 0) {
+    const entry = ctx.state.pendingTriggers.shift()!;
+    const player = getPlayerById(ctx.state, entry.playerId);
+
+    // 过滤仍在场上的卡牌
+    const stillInPlayIds = entry.cardInstanceIds.filter((id) =>
+      player.inPlay.some((c) => c.instanceId === id),
+    );
+    if (stillInPlayIds.length === 0) {
+      continue;
+    }
+
+    // 同一玩家若只有 1 张监听牌，或处于无需人工排序的 GAME_END_SCORING，直接依次结算
+    if (stillInPlayIds.length === 1 || entry.eventType === 'GAME_END_SCORING') {
+      for (const cid of stillInPlayIds) {
+        executeSingleCardEventListener(ctx, entry.playerId, cid, entry.eventType, entry.eventPayload);
+        if (ctx.state.interruptStack.length > 0) {
+          // 若当前牌触发了中断，将剩余牌放回队头等待中断结束后继续
+          const remainingIdx = stillInPlayIds.indexOf(cid) + 1;
+          const remaining = stillInPlayIds.slice(remainingIdx);
+          if (remaining.length > 0) {
+            ctx.state.pendingTriggers.unshift({
+              ...entry,
+              cardInstanceIds: remaining,
+            });
+          }
+          return;
+        }
+      }
+      continue;
+    }
+
+    // 同一玩家有 2+ 张同时触发的常时牌：压入 RESOLVE_SIMULTANEOUS_TRIGGERS 让玩家自选下一张结算
+    ctx.pushInterrupt({
+      type: 'RESOLVE_SIMULTANEOUS_TRIGGERS',
+      targetPlayerId: entry.playerId,
+      payload: {
+        eventType: entry.eventType,
+        remainingCardInstanceIds: stillInPlayIds,
+        eventPayload: entry.eventPayload,
+      },
+      onResolveEffectId: 'CORE_RESOLVE_SIMULTANEOUS_TRIGGERS',
+    });
+    return;
+  }
+}

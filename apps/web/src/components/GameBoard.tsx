@@ -1,0 +1,1315 @@
+import {
+  createRuleContext,
+  getCardActivatability,
+  getCardSummonability,
+  getExpectedActorId,
+  getReserveCapacity,
+  type CardInstance,
+  type GameState,
+} from '@seasons/engine';
+import {
+  BONUS_ACTION_PENALTIES,
+  ELEMENTS_ORDER,
+  MAX_BONUSES_PER_GAME,
+  MAX_SUMMONING_GAUGE,
+  getSeasonFromMonth,
+  getSeasonTransmutationChart,
+} from '@seasons/game-data';
+import {
+  AlertTriangle,
+  BookOpen,
+  Bot,
+  Clock,
+  Compass,
+  Eye,
+  HelpCircle,
+  Home,
+  MessageSquare,
+  ScrollText,
+  Shield,
+  Sparkles,
+  Undo2,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SEASON_LABELS } from '../data/cardTexts';
+import { useGameStore } from '../store/gameStore';
+import { computeTimeDieAdvancePreview } from '../utils/timeTrackPreview';
+import { CardHoverInspector } from './CardHoverInspector';
+import { DiceArenaStage } from './DiceArenaStage';
+import { CrystalBadge, ElementIcon, PipsView } from './ElementIcon';
+import { ElementalAmuletModal } from './ElementalAmuletModal';
+import { ExchangeEnergyModal } from './ExchangeEnergyModal';
+import { GameLogDrawer } from './GameLogDrawer';
+import { GameOverScreen } from './GameOverScreen';
+import { InterruptModalRouter } from './InterruptModalRouter';
+import { OnlineChatDrawer } from './OnlineChatDrawer';
+import { PowerCard } from './PowerCard';
+import { PreludeStage } from './PreludeStage';
+import { SeasonDieView } from './SeasonDieView';
+import { SmartCoachBanner } from './SmartCoachBanner';
+import { TransmuteModal } from './TransmuteModal';
+import { CoachHighlightRing, TutorialSpotlightOverlay } from './TutorialSpotlightOverlay';
+
+interface Props {
+  state: GameState;
+}
+
+const COLOR_DOT: Record<string, string> = {
+  blue: 'bg-sky-400',
+  green: 'bg-emerald-400',
+  yellow: 'bg-amber-400',
+  red: 'bg-rose-400',
+};
+
+function formatClock(sec: number | undefined): string {
+  if (sec === undefined || !Number.isFinite(sec)) return '--:--';
+  const clamped = Math.max(0, Math.floor(sec));
+  const m = Math.floor(clamped / 60);
+  const s = clamped % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export function GameBoard({ state }: Props) {
+  const sendCommand = useGameStore((s) => s.sendCommand);
+  const undo = useGameStore((s) => s.undo);
+  const canUndo = useGameStore((s) => s.canUndo);
+  const logs = useGameStore((s) => s.logs);
+  const botPlayerIds = useGameStore((s) => s.botPlayerIds);
+  const privacyShieldForPlayerId = useGameStore((s) => s.privacyShieldForPlayerId);
+  const confirmPrivacyShield = useGameStore((s) => s.confirmPrivacyShield);
+  const stepBotIfNeeded = useGameStore((s) => s.stepBotIfNeeded);
+  const toastMessage = useGameStore((s) => s.toastMessage);
+  const setToast = useGameStore((s) => s.setToast);
+  const returnToHome = useGameStore((s) => s.returnToHome);
+  const coachEnabled = useGameStore((s) => s.coachEnabled);
+  const toggleCoach = useGameStore((s) => s.toggleCoach);
+  const setShowRulebook = useGameStore((s) => s.setShowRulebook);
+  const coachHighlightTarget = useGameStore((s) => s.coachHighlightTarget);
+  const poolDrawRitualDone = useGameStore((s) => s.poolDrawRitualDone);
+  const completePoolDrawRitual = useGameStore((s) => s.completePoolDrawRitual);
+  const isOnlineMatch = useGameStore((s) => s.isOnlineMatch);
+  const online = useGameStore((s) => s.online);
+  const sendOnlineChat = useGameStore((s) => s.sendOnlineChat);
+
+  const [showLog, setShowLog] = useState(false);
+  const [showChat, setShowChat] = useState(false);
+  const [showTransmute, setShowTransmute] = useState(false);
+  const [showExchange, setShowExchange] = useState(false);
+  const [elementalAmuletCard, setElementalAmuletCard] = useState<CardInstance | null>(null);
+  const [peekLibrary, setPeekLibrary] = useState<2 | 3 | null>(null);
+  const [endTurnWarnings, setEndTurnWarnings] = useState<string[] | null>(null);
+  const [isTimeDieSealBeat, setIsTimeDieSealBeat] = useState(false);
+
+  const prevPhaseRef = useRef(state.phase);
+
+  const expectedActorId = getExpectedActorId(state);
+  const isBotTurn = expectedActorId !== null && botPlayerIds.has(expectedActorId);
+
+  const showPoolDrawRitual =
+    !poolDrawRitualDone && state.board.round === 1 && state.phase === 'ROUND_ROLL_DICE';
+
+  // 当所有玩家选完骰进入 PLAYER_TURN 时，进入「时间骰观察与推进预览」阶段（由 TimeDieAdvancePreview 控时与暂停，绝不仓促跳过）
+  useEffect(() => {
+    const prevPhase = prevPhaseRef.current;
+    prevPhaseRef.current = state.phase;
+
+    if (prevPhase === 'ROUND_PICK_DICE' && state.phase === 'PLAYER_TURN' && state.board.unpickedDieId) {
+      setIsTimeDieSealBeat(true);
+    } else if (state.phase !== 'PLAYER_TURN') {
+      setIsTimeDieSealBeat(false);
+    }
+  }, [state.phase, state.board.unpickedDieId]);
+
+  const skipTimeDieSealBeat = useCallback(() => {
+    setIsTimeDieSealBeat(false);
+  }, []);
+
+  // 自动驱动 Bot 座位（掷骰与选骰稍留停顿以便观察摇骰与落盘动画，回合内保持 420ms 流畅节奏）
+  useEffect(() => {
+    if (!isBotTurn || state.phase === 'GAME_OVER' || showPoolDrawRitual || isTimeDieSealBeat) {
+      return;
+    }
+    const delayMs =
+      state.phase === 'PRELUDE_DRAFT' || state.phase === 'PRELUDE_SPLIT'
+        ? 220
+        : state.phase === 'ROUND_ROLL_DICE'
+          ? 780
+          : state.phase === 'ROUND_PICK_DICE'
+            ? 740
+            : 420;
+    const timer = window.setTimeout(() => {
+      stepBotIfNeeded();
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [
+    isBotTurn,
+    state.version,
+    state.phase,
+    showPoolDrawRitual,
+    isTimeDieSealBeat,
+    stepBotIfNeeded,
+  ]);
+
+  // 自动清除顶部轻提示
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timer = window.setTimeout(() => setToast(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [toastMessage, setToast]);
+
+  // 决定底部主视角玩家：
+  // - 联机模式严格锁定为当前认证会话玩家（观战者无操作权，默认以座位 0 观察桌面）；
+  // - 本地热座模式优先展示当前需要行动的真人。
+  const onlineSeatedPlayer = isOnlineMatch
+    ? state.players.find((p) => p.id === online.playerId) ?? null
+    : null;
+  const isSpectator = isOnlineMatch && onlineSeatedPlayer === null;
+  const firstHuman = state.players.find((p) => !botPlayerIds.has(p.id)) ?? state.players[0]!;
+  const viewerPlayer = isOnlineMatch
+    ? onlineSeatedPlayer ?? state.players[0]!
+    : expectedActorId && !botPlayerIds.has(expectedActorId)
+      ? state.players.find((p) => p.id === expectedActorId) ?? firstHuman
+      : firstHuman;
+
+  const opponents = state.players.filter((p) => p.id !== viewerPlayer.id);
+  const opponentArcanoLeechTax = opponents.reduce(
+    (sum, opp) => sum + opp.inPlay.filter((c) => c.cardId === 33).length,
+    0,
+  );
+  const isPreludePhase = state.phase === 'PRELUDE_DRAFT' || state.phase === 'PRELUDE_SPLIT';
+  const seasonMeta = SEASON_LABELS[state.board.season];
+  const chart = getSeasonTransmutationChart(state.board.season);
+  const reserveCap = getReserveCapacity(createRuleContext(state), viewerPlayer);
+  const handOfFortuneCount = viewerPlayer.inPlay.filter((c) => c.cardId === 20).length;
+
+  const selectedDie = state.board.currentRoundDice.find(
+    (d) => d.id === viewerPlayer.selectedDieId,
+  );
+  const selectedDieFace = selectedDie?.faces[selectedDie.currentFaceIndex];
+  const unpickedDie = state.board.currentRoundDice.find(
+    (d) => d.id === state.board.unpickedDieId,
+  );
+  const unpickedDiePips = unpickedDie
+    ? unpickedDie.faces[unpickedDie.currentFaceIndex]!.pips
+    : null;
+  const timeDiePreview = useMemo(() => {
+    if (unpickedDiePips === null) return null;
+    return computeTimeDieAdvancePreview({
+      year: state.board.year,
+      month: state.board.month,
+      pips: unpickedDiePips,
+      pendingGameEndAfterRound: state.board.pendingGameEndAfterRound,
+    });
+  }, [
+    unpickedDiePips,
+    state.board.year,
+    state.board.month,
+    state.board.pendingGameEndAfterRound,
+  ]);
+
+  const showDiceArena =
+    showPoolDrawRitual ||
+    state.phase === 'ROUND_ROLL_DICE' ||
+    state.phase === 'ROUND_PICK_DICE' ||
+    isTimeDieSealBeat;
+
+  const isViewerFreeTurn =
+    !isSpectator &&
+    !isTimeDieSealBeat &&
+    state.phase === 'PLAYER_TURN' &&
+    state.interruptStack.length === 0 &&
+    state.players[state.activePlayerIndex]?.id === viewerPlayer.id &&
+    !botPlayerIds.has(viewerPlayer.id);
+
+  const topInterrupt =
+    state.interruptStack.length > 0
+      ? state.interruptStack[state.interruptStack.length - 1]!
+      : null;
+
+  const spendableEnergyTotal =
+    viewerPlayer.reserve.length +
+    viewerPlayer.inPlay
+      .filter((c) => c.cardId === 4)
+      .reduce((sum, c) => sum + c.storedEnergies.length, 0);
+
+  const handleRequestEndTurn = () => {
+    const warnings: string[] = [];
+    if (selectedDieFace && selectedDieFace.summonGauge > 0 && !viewerPlayer.turnFlags.dieStarUsed) {
+      warnings.push('本轮季节骰上的【★ 召唤等级 +1】尚未使用');
+    }
+    if (selectedDieFace && selectedDieFace.drawCard && !viewerPlayer.turnFlags.dieDrawUsed) {
+      warnings.push('本轮季节骰上的【🃏 抽 1 张牌】尚未使用');
+    }
+    if (warnings.length > 0) {
+      setEndTurnWarnings(warnings);
+    } else {
+      sendCommand({ playerId: viewerPlayer.id, type: 'END_TURN' });
+    }
+  };
+
+  return (
+    <div
+      className={`h-screen w-screen overflow-hidden flex flex-col bg-gradient-to-br ${seasonMeta.themeClass} text-slate-100 transition-colors duration-700`}
+    >
+      {/* ==================== 1. 顶部状态栏 (56px) ==================== */}
+      <header className="h-14 shrink-0 px-4 border-b border-slate-700/70 bg-slate-950/75 backdrop-blur-md flex items-center justify-between gap-3 z-10">
+        {/* 四季时间轴 (年 I-III + 1-12 格) */}
+        <div data-tutorial-target="season-timeline" className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span className="px-2 py-0.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 font-extrabold text-xs">
+              第 {state.board.year} 年
+            </span>
+            <span className={`px-2 py-0.5 rounded-lg border font-bold text-xs ${seasonMeta.badgeClass}`}>
+              {seasonMeta.zh}季 · 第 {state.board.round} 轮
+            </span>
+          </div>
+
+          <div className="hidden lg:flex items-center gap-1 bg-slate-900/80 px-2 py-1 rounded-xl border border-slate-800">
+            {Array.from({ length: 12 }, (_, idx) => {
+              const month = idx + 1;
+              const s = getSeasonFromMonth(month);
+              const active = state.board.month === month;
+              const isProjectedTarget =
+                Boolean(timeDiePreview) &&
+                !timeDiePreview!.skippedByBootGameEnd &&
+                timeDiePreview!.steps > 0 &&
+                timeDiePreview!.toMonth === month;
+              const isTraversed =
+                Boolean(timeDiePreview) &&
+                !timeDiePreview!.skippedByBootGameEnd &&
+                timeDiePreview!.traversedMonths.includes(month);
+              const dotColor =
+                s === 'winter'
+                  ? 'bg-sky-500/40 border-sky-400/50'
+                  : s === 'spring'
+                    ? 'bg-emerald-500/40 border-emerald-400/50'
+                    : s === 'summer'
+                      ? 'bg-amber-500/40 border-amber-400/50'
+                      : 'bg-rose-500/40 border-rose-400/50';
+              const tooltip = isProjectedTarget && timeDiePreview
+                ? `第 ${month} 格（${SEASON_LABELS[s].zh}）· 本轮时间骰落点（+${timeDiePreview.steps} 格${
+                    timeDiePreview.triggersGameEnd
+                      ? '，触发终局'
+                      : timeDiePreview.unlocksLibraryYear
+                        ? `，跨入第 ${timeDiePreview.unlocksLibraryYear} 年`
+                        : timeDiePreview.crossedSeasonBoundary
+                          ? `，换季至${SEASON_LABELS[timeDiePreview.toSeason].zh}季`
+                          : ''
+                  }）`
+                : isTraversed
+                  ? `第 ${month} 格（${SEASON_LABELS[s].zh}）· 本轮时间骰途经格`
+                  : `第 ${month} 格（${SEASON_LABELS[s].zh}）`;
+              return (
+                <span
+                  key={month}
+                  title={tooltip}
+                  className={`relative w-5 h-5 rounded-full text-[10px] font-bold flex items-center justify-center border transition-all ${dotColor} ${
+                    active
+                      ? 'ring-2 ring-white scale-115 text-white bg-white/30 z-10'
+                      : isProjectedTarget
+                        ? 'ring-2 ring-amber-300 border-amber-200 bg-rose-500/55 text-white scale-110 time-target-pulse z-10'
+                        : isTraversed
+                          ? 'ring-1 ring-amber-300/75 border-amber-300/80 bg-rose-500/30 text-amber-100'
+                          : 'text-slate-300'
+                  }`}
+                >
+                  {month}
+                </span>
+              );
+            })}
+            {timeDiePreview && (
+              <span
+                className={`ml-1.5 px-2 py-0.5 rounded-lg text-[10px] font-extrabold border whitespace-nowrap ${
+                  timeDiePreview.triggersGameEnd
+                    ? 'bg-rose-500/25 border-rose-400/70 text-rose-200'
+                    : timeDiePreview.crossedYearBoundary
+                      ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                      : timeDiePreview.crossedSeasonBoundary
+                        ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                        : 'bg-slate-800/90 border-slate-700 text-slate-300'
+                }`}
+                title="本轮结束后时间轴预计推进落点"
+              >
+                {timeDiePreview.skippedByBootGameEnd
+                  ? '轮末终局'
+                  : timeDiePreview.triggersGameEnd
+                    ? `+${timeDiePreview.steps} → 终局`
+                    : timeDiePreview.crossedYearBoundary
+                      ? `+${timeDiePreview.steps} → 第${timeDiePreview.toYear}年·${SEASON_LABELS[timeDiePreview.toSeason].zh}${timeDiePreview.toMonth}`
+                      : `+${timeDiePreview.steps} → ${SEASON_LABELS[timeDiePreview.toSeason].zh}${timeDiePreview.toMonth}`}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* 当季晶化汇率徽章 + 牌库/弃牌/公共池计数 */}
+        <div className="flex items-center gap-3 text-xs">
+          <div
+            data-tutorial-target="transmute-rates"
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-900/80 border border-slate-700/80"
+            title="当季晶化转化谱（1 / 2 / 3 水晶）"
+          >
+            <span className="text-slate-400 hidden xl:inline">汇率:</span>
+            {ELEMENTS_ORDER.map((el) => (
+              <span key={el} className="inline-flex items-center gap-0.5">
+                <ElementIcon element={el} size="xs" />
+                <span
+                  className={`font-bold ${
+                    chart[el] === 3
+                      ? 'text-amber-300'
+                      : chart[el] === 2
+                        ? 'text-fuchsia-200'
+                        : 'text-slate-400'
+                  }`}
+                >
+                  {chart[el]}
+                </span>
+              </span>
+            ))}
+          </div>
+
+          <div className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-xl bg-slate-900/80 border border-slate-700/80 text-slate-300">
+            <span>牌库 {state.drawPile.length}</span>
+            <span className="text-slate-600">|</span>
+            <span title="官方规则：弃牌堆面朝下暗置不可翻看">暗置弃牌 {state.discardPile.length}</span>
+          </div>
+
+          {state.config.finiteEnergyPool && (
+            <div
+              className="hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-900/80 border border-slate-700/80 text-[11px]"
+              title="有限公共能量池剩余库存"
+            >
+              <span className="text-slate-400">池:</span>
+              {ELEMENTS_ORDER.map((el) => (
+                <span key={el} className="inline-flex items-center gap-0.5 text-slate-200">
+                  <ElementIcon element={el} size="xs" />
+                  {state.energyStockpile[el]}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* 右侧工具键 */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {isOnlineMatch && (
+            <>
+              <span
+                className={`hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border ${
+                  online.status === 'CONNECTED'
+                    ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+                    : 'bg-amber-500/20 border-amber-400/40 text-amber-200 animate-pulse'
+                }`}
+                title="权威联机状态与房间号"
+              >
+                {online.status === 'CONNECTED' ? (
+                  <Wifi className="w-3 h-3" />
+                ) : (
+                  <WifiOff className="w-3 h-3" />
+                )}
+                {online.room?.roomCode ?? '联机'}
+                {isSpectator && (
+                  <span className="inline-flex items-center gap-0.5 ml-1 text-sky-300">
+                    <Eye className="w-3 h-3" />
+                    观战
+                  </span>
+                )}
+              </span>
+              {!isSpectator && online.playerClocks[viewerPlayer.id] !== undefined && (
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-mono font-bold border ${
+                    online.clockActivePlayerIds.includes(viewerPlayer.id)
+                      ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                      : 'bg-slate-800 border-slate-700 text-slate-300'
+                  }`}
+                  title="你的剩余棋钟时间"
+                >
+                  <Clock className="w-3 h-3" />
+                  {formatClock(online.playerClocks[viewerPlayer.id])}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowChat((v) => !v)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/15 border border-sky-400/40 text-sky-200 hover:bg-sky-500/25 cursor-pointer"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">聊天</span>
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={toggleCoach}
+            title={coachEnabled ? '关闭实时新手助手提示条' : '开启实时新手助手提示条'}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+              coachEnabled
+                ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30'
+                : 'bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-500'
+            }`}
+          >
+            <Compass className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">助手</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowRulebook(true)}
+            title="打开《四季物语》图文规则指南"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/15 border border-amber-400/40 text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+          >
+            <HelpCircle className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">规则</span>
+          </button>
+          <button
+            type="button"
+            disabled={!canUndo}
+            onClick={undo}
+            title="安全撤销（仅在未触发抽牌/重掷/对手中断时可用）"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 border border-slate-700 hover:border-slate-500 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+            撤销
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowLog((v) => !v)}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 border border-slate-700 hover:border-slate-500 cursor-pointer"
+          >
+            <ScrollText className="w-3.5 h-3.5" />
+            日志
+          </button>
+          <button
+            type="button"
+            onClick={returnToHome}
+            title="返回首页"
+            className="p-1.5 rounded-lg bg-slate-800 border border-slate-700 hover:border-rose-400/60 text-slate-300 hover:text-white cursor-pointer"
+          >
+            <Home className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* 联机暂停（玩家断线保护窗口）或等待他人响应中断提示条 */}
+      {isOnlineMatch && online.room?.status === 'PAUSED' && (
+        <div className="shrink-0 bg-amber-950/90 border-b border-amber-500/40 px-4 py-1.5 text-xs text-amber-200 flex items-center justify-center gap-2">
+          <WifiOff className="w-3.5 h-3.5 text-amber-400" />
+          <span>有玩家暂时掉线，对局已进入断线保护暂停，等待重连恢复…</span>
+        </div>
+      )}
+      {isOnlineMatch &&
+        topInterrupt &&
+        (isSpectator || topInterrupt.targetPlayerId !== viewerPlayer.id) && (
+          <div className="shrink-0 bg-indigo-950/90 border-b border-indigo-400/40 px-4 py-1.5 text-xs text-indigo-200 flex items-center justify-center gap-2">
+            <Sparkles className="w-3.5 h-3.5 text-indigo-300 animate-pulse" />
+            <span>
+              正在等待{' '}
+              <strong>
+                {state.players.find((p) => p.id === topInterrupt.targetPlayerId)?.name ?? '对手'}
+              </strong>{' '}
+              响应强制中断（对方棋钟计费中）…
+            </span>
+          </div>
+        )}
+
+      {/* ==================== 主体：序章轮抽/分堆 或 锦标赛四象限桌面 ==================== */}
+      {isPreludePhase ? (
+        <PreludeStage state={state} viewerPlayerId={viewerPlayer.id} isBotTurn={isBotTurn} />
+      ) : (
+        <div className="flex-1 min-h-0 flex overflow-hidden">
+        {/* 2. 左侧对手摘要栏 (270px) */}
+        <aside
+          data-tutorial-target="opponents-panel"
+          className="w-[270px] shrink-0 border-r border-slate-800/80 bg-slate-950/45 p-3 overflow-y-auto space-y-3"
+        >
+          <div className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+            <span>对手席 ({opponents.length})</span>
+            {state.board.pendingGameEndAfterRound && (
+              <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-200 border border-rose-400/40 text-[10px]">
+                本轮末终局
+              </span>
+            )}
+          </div>
+
+          {opponents.map((opp) => {
+            const isOppActing = expectedActorId === opp.id;
+            const oppDie = state.board.currentRoundDice.find((d) => d.id === opp.selectedDieId);
+            const oppCap = getReserveCapacity(createRuleContext(state), opp);
+            return (
+              <div
+                key={opp.id}
+                className={`rounded-2xl border p-3 space-y-2.5 bg-slate-900/80 transition-all ${
+                  isOppActing
+                    ? 'border-amber-400 ring-1 ring-amber-400/50'
+                    : 'border-slate-700/70'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${COLOR_DOT[opp.color]}`} />
+                    <span className="text-sm font-bold text-white truncate">{opp.name}</span>
+                    {botPlayerIds.has(opp.id) && <Bot className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
+                    {isOnlineMatch && !botPlayerIds.has(opp.id) && (
+                      <span
+                        title={
+                          online.room?.seats.find((s) => s.playerId === opp.id)?.online
+                            ? '在线'
+                            : '已掉线（保护中）'
+                        }
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          online.room?.seats.find((s) => s.playerId === opp.id)?.online
+                            ? 'bg-emerald-400'
+                            : 'bg-rose-500 animate-pulse'
+                        }`}
+                      />
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {isOnlineMatch && online.playerClocks[opp.id] !== undefined && (
+                      <span
+                        className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                          online.clockActivePlayerIds.includes(opp.id)
+                            ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                            : 'bg-slate-950 border-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {formatClock(online.playerClocks[opp.id])}
+                      </span>
+                    )}
+                    <CrystalBadge value={opp.crystals} size="sm" />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1 text-[11px] text-slate-300 bg-slate-950/60 rounded-lg px-2 py-1.5">
+                  <div>
+                    等级 <strong className="text-amber-300">{opp.inPlay.length}/{opp.summoningGauge}</strong>
+                  </div>
+                  <div>
+                    手牌 <strong className="text-sky-300">{opp.hand.length}</strong>
+                  </div>
+                  <div>
+                    奖励 <strong className="text-rose-300">{opp.bonusesUsed}/3</strong>
+                  </div>
+                </div>
+
+                {/* 对手储备区 + 本轮选骰 */}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1 min-h-[22px]">
+                    <span className="text-[10px] text-slate-400 mr-0.5">
+                      储备({opp.reserve.length}/{oppCap}):
+                    </span>
+                    {opp.reserve.length === 0 ? (
+                      <span className="text-[10px] text-slate-500">空</span>
+                    ) : (
+                      opp.reserve.map((el, i) => <ElementIcon key={i} element={el} size="xs" />)
+                    )}
+                  </div>
+                  {oppDie && <SeasonDieView die={oppDie} size="sm" />}
+                </div>
+
+                {/* 对手场上缩略卡牌阵列 */}
+                <div className="space-y-1">
+                  <div className="text-[10px] text-slate-400">场上卡牌 ({opp.inPlay.length})</div>
+                  {opp.inPlay.length === 0 ? (
+                    <div className="text-[11px] text-slate-600 italic">尚未召唤卡牌</div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {opp.inPlay.map((card) => (
+                        <PowerCard
+                          key={card.instanceId}
+                          cardId={card.cardId}
+                          instance={card}
+                          playerCount={state.config.playerCount}
+                          useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                          compact
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </aside>
+
+        {/* 右侧主区域：中央舞台 + 底部控制台 */}
+        <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+          {/* ==================== 3. 中央主桌面区 (Flex-1) ==================== */}
+          <main className="flex-1 min-h-0 relative p-4 overflow-y-auto flex flex-col">
+            {/* 实时新手助手提示条（可在顶部开关；教学引导激活或时间骰观察期自动隐藏不抢焦点） */}
+            {!isTimeDieSealBeat && <SmartCoachBanner state={state} viewerId={viewerPlayer.id} />}
+
+            {/* 顶部状态横幅（谁在行动 / Bot 思考中） */}
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2">
+                <span className="px-3 py-1 rounded-full text-xs font-bold bg-slate-900/80 border border-slate-700 text-amber-200">
+                  {showPoolDrawRitual
+                    ? '开局仪式 — 抽取本局四季骰池'
+                    : state.phase === 'ROUND_ROLL_DICE'
+                      ? `掷骰仪式 — 等待 ${state.players[state.activePlayerIndex]?.name} 掷出季节骰`
+                      : state.phase === 'ROUND_PICK_DICE'
+                        ? `选骰阶段 — 等待 ${state.players[state.activePlayerIndex]?.name} 挑选季节骰`
+                        : isTimeDieSealBeat
+                          ? '时间骰锁定 — 观察时间骰与轮末推进预览'
+                          : state.phase === 'PLAYER_TURN'
+                            ? `个人回合 — ${state.players[state.activePlayerIndex]?.name} 行动中`
+                            : `阶段：${state.phase}`}
+                </span>
+                {isBotTurn && !showPoolDrawRitual && !isTimeDieSealBeat && (
+                  <span className="inline-flex items-center gap-1 text-xs text-cyan-300 animate-pulse">
+                    <Bot className="w-3.5 h-3.5" />
+                    {state.phase === 'ROUND_ROLL_DICE' ? 'Bot 摇骰中…' : 'Bot 思考中…'}
+                  </span>
+                )}
+              </div>
+
+              {/* 右上角时间骰浮层（含轮末推进落点预览） */}
+              {unpickedDie && timeDiePreview && (
+                <div
+                  data-tutorial-target="time-die"
+                  className="flex items-center gap-2.5 px-3 py-1.5 rounded-2xl bg-slate-950/85 border border-rose-400/45 shadow-lg"
+                >
+                  <div className="text-right space-y-0.5">
+                    <div className="flex items-center justify-end gap-1.5">
+                      <span className="text-[10px] font-bold text-rose-300">本轮时间骰</span>
+                      {!timeDiePreview.skippedByBootGameEnd && unpickedDiePips !== null && (
+                        <PipsView pips={unpickedDiePips} />
+                      )}
+                    </div>
+                    <div className="text-[11px] font-bold text-slate-100 flex items-center gap-1 justify-end">
+                      {timeDiePreview.skippedByBootGameEnd ? (
+                        <span className="text-rose-200">轮末直接终局（跳过推进）</span>
+                      ) : (
+                        <>
+                          <span className="text-amber-300">+{timeDiePreview.steps} 格</span>
+                          <span className="text-slate-500">→</span>
+                          <span
+                            className={
+                              timeDiePreview.triggersGameEnd
+                                ? 'text-rose-300'
+                                : timeDiePreview.crossedYearBoundary
+                                  ? 'text-amber-200'
+                                  : timeDiePreview.crossedSeasonBoundary
+                                    ? 'text-emerald-300'
+                                    : 'text-slate-200'
+                            }
+                          >
+                            {timeDiePreview.triggersGameEnd
+                              ? '越过 12 格（终局）'
+                              : timeDiePreview.crossedYearBoundary
+                                ? `第 ${timeDiePreview.toYear} 年·${SEASON_LABELS[timeDiePreview.toSeason].zh} ${timeDiePreview.toMonth}`
+                                : `${SEASON_LABELS[timeDiePreview.toSeason].zh}季·第 ${timeDiePreview.toMonth} 格`}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <SeasonDieView die={unpickedDie} isTimeDie size="sm" />
+                </div>
+              )}
+            </div>
+
+            {/* 掷骰池 / 开局抽骰池 / 选骰与时间骰封存中央舞台 */}
+            {showDiceArena && (
+              <DiceArenaStage
+                state={state}
+                viewerPlayerId={viewerPlayer.id}
+                isBotTurn={isBotTurn}
+                showPoolDrawRitual={showPoolDrawRitual}
+                isTimeDieSealBeat={isTimeDieSealBeat}
+                sealTimerPausedExternally={privacyShieldForPlayerId !== null}
+                onCompletePoolDraw={completePoolDrawRitual}
+                onRollSeasonDice={() =>
+                  sendCommand({
+                    playerId: viewerPlayer.id,
+                    type: 'ROLL_SEASON_DICE',
+                  })
+                }
+                onPickDie={(dieId) =>
+                  sendCommand({
+                    playerId: viewerPlayer.id,
+                    type: 'PICK_DIE',
+                    dieId,
+                  })
+                }
+                onSkipSealBeat={skipTimeDieSealBeat}
+              />
+            )}
+
+            {/* 己方战场区（在 PLAYER_TURN 及其他阶段常驻展示） */}
+            {!showDiceArena && (
+              <div data-tutorial-target="battlefield" className="flex-1 flex flex-col">
+                <div className="flex items-center justify-between mb-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+                    <span>
+                      {viewerPlayer.name} 的战场 ({viewerPlayer.inPlay.length}/{viewerPlayer.summoningGauge})
+                    </span>
+                    {handOfFortuneCount > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 text-[10px]">
+                        财富之手减费生效 (-{handOfFortuneCount} 能量，最低 1)
+                      </span>
+                    )}
+                  </h3>
+                  <span className="text-[11px] text-slate-400">
+                    金色呼吸边框卡牌可点击直接激活（横置 90°）
+                  </span>
+                </div>
+
+                {viewerPlayer.inPlay.length === 0 ? (
+                  <div className="flex-1 rounded-2xl border border-dashed border-slate-700/80 bg-slate-950/30 flex items-center justify-center text-sm text-slate-500">
+                    战场空空如也 —— 提升召唤等级（★）并收集能量，从下方手牌点击召唤你的力量卡牌！
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-3 content-start pb-2">
+                    {viewerPlayer.inPlay.map((card) => {
+                      const actCheck = getCardActivatability(state, viewerPlayer.id, card.instanceId);
+                      return (
+                        <PowerCard
+                          key={card.instanceId}
+                          cardId={card.cardId}
+                          instance={card}
+                          playerCount={state.config.playerCount}
+                          useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                          actionable={isViewerFreeTurn && actCheck.canActivate}
+                          disabledReason={actCheck.canActivate ? undefined : actCheck.reason}
+                          onClick={
+                            isViewerFreeTurn && actCheck.canActivate
+                              ? () =>
+                                  sendCommand({
+                                    playerId: viewerPlayer.id,
+                                    type: 'ACTIVATE_CARD',
+                                    cardInstanceId: card.instanceId,
+                                  })
+                              : undefined
+                          }
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </main>
+
+          {/* ==================== 4. 底部玩家控制台 (~260px) ==================== */}
+          <section className="h-[260px] shrink-0 border-t border-slate-700/80 bg-slate-950/85 backdrop-blur-md grid grid-cols-12 gap-3 px-4 py-3 z-10">
+            {/* 左：个人面板（水晶、储备槽、召唤轨、4项奖励） */}
+            <div
+              data-tutorial-target="player-panel"
+              className="col-span-4 xl:col-span-3 flex flex-col justify-between bg-slate-900/80 border border-slate-800 rounded-2xl p-3 overflow-hidden"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className={`w-3 h-3 rounded-full shrink-0 ${COLOR_DOT[viewerPlayer.color]}`} />
+                  <span className="font-bold text-sm text-white truncate">{viewerPlayer.name}</span>
+                </div>
+                <CrystalBadge value={viewerPlayer.crystals} size="md" />
+              </div>
+
+              {/* 能量储备槽 (7 或 10 格) */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-slate-400">
+                    能量储备 ({viewerPlayer.reserve.length}/{reserveCap})
+                  </span>
+                  {reserveCap === 10 && (
+                    <span className="text-[10px] text-violet-300">附魔魔典封顶 10</span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {Array.from({ length: reserveCap }, (_, slotIdx) => {
+                    const el = viewerPlayer.reserve[slotIdx];
+                    const isGrimoireSlot = slotIdx >= 7;
+                    return (
+                      <div
+                        key={slotIdx}
+                        className={`w-6 h-6 rounded-full flex items-center justify-center border ${
+                          isGrimoireSlot
+                            ? 'border-violet-500/50 bg-violet-950/40'
+                            : 'border-slate-700 bg-slate-950/70'
+                        }`}
+                      >
+                        {el ? <ElementIcon element={el} size="xs" /> : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 召唤等级条 (0–15) */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-slate-400">召唤等级</span>
+                  <span className="font-bold text-amber-300">
+                    已用 {viewerPlayer.inPlay.length} / 上限 {viewerPlayer.summoningGauge} (满 {MAX_SUMMONING_GAUGE})
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-slate-800 overflow-hidden flex">
+                  <div
+                    className="bg-violet-500 transition-all"
+                    style={{ width: `${(viewerPlayer.inPlay.length / MAX_SUMMONING_GAUGE) * 100}%` }}
+                  />
+                  <div
+                    className="bg-amber-400/80 transition-all"
+                    style={{
+                      width: `${(Math.max(0, viewerPlayer.summoningGauge - viewerPlayer.inPlay.length) / MAX_SUMMONING_GAUGE) * 100}%`,
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* 4 项奖励行动 */}
+              <div data-tutorial-target="bonus-actions" className="space-y-1">
+                <div className="flex items-center justify-between text-[10px] text-slate-400">
+                  <span>奖励行动 ({viewerPlayer.bonusesUsed}/{MAX_BONUSES_PER_GAME})</span>
+                  <span className="text-rose-300">
+                    当前扣 -{BONUS_ACTION_PENALTIES[viewerPlayer.bonusesUsed]} 分
+                    {viewerPlayer.bonusesUsed < 3
+                      ? ` → 下次 -${BONUS_ACTION_PENALTIES[viewerPlayer.bonusesUsed + 1]}`
+                      : '（已满）'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    disabled={
+                      !isViewerFreeTurn ||
+                      viewerPlayer.bonusesUsed >= 3 ||
+                      spendableEnergyTotal < 2
+                    }
+                    onClick={() => setShowExchange(true)}
+                    className="px-1.5 py-1 rounded-lg text-[10px] font-semibold bg-slate-800 border border-slate-700 hover:border-amber-400/70 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    ⇄ 元素转换 (2换2)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!isViewerFreeTurn || viewerPlayer.bonusesUsed >= 3}
+                    onClick={() =>
+                      sendCommand({
+                        playerId: viewerPlayer.id,
+                        type: 'USE_BONUS_ACTION',
+                        bonusType: 'ENHANCED_TRANSMUTATION',
+                      })
+                    }
+                    className="px-1.5 py-1 rounded-lg text-[10px] font-semibold bg-slate-800 border border-slate-700 hover:border-amber-400/70 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    ◯ 强化晶化 (+1/枚)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      !isViewerFreeTurn ||
+                      viewerPlayer.bonusesUsed >= 3 ||
+                      viewerPlayer.summoningGauge >= MAX_SUMMONING_GAUGE
+                    }
+                    onClick={() =>
+                      sendCommand({
+                        playerId: viewerPlayer.id,
+                        type: 'USE_BONUS_ACTION',
+                        bonusType: 'INCREASE_SUMMONING_GAUGE',
+                      })
+                    }
+                    className="px-1.5 py-1 rounded-lg text-[10px] font-semibold bg-slate-800 border border-slate-700 hover:border-amber-400/70 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    ★ 召唤等级 +1
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      !isViewerFreeTurn ||
+                      viewerPlayer.bonusesUsed >= 3 ||
+                      !selectedDieFace?.drawCard ||
+                      viewerPlayer.turnFlags.dieDrawUsed
+                    }
+                    onClick={() =>
+                      sendCommand({
+                        playerId: viewerPlayer.id,
+                        type: 'USE_BONUS_ACTION',
+                        bonusType: 'ENHANCED_DRAW',
+                      })
+                    }
+                    title="前置条件：所选季节骰必须带有抽牌图标且尚未抽牌"
+                    className="px-1.5 py-1 rounded-lg text-[10px] font-semibold bg-slate-800 border border-slate-700 hover:border-amber-400/70 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    🃏 强化抽牌 (2选1)
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* 中：手牌阵列 + 藏书 II / III 偷看按钮 */}
+            <div
+              data-tutorial-target="hand-area"
+              className="col-span-5 xl:col-span-6 flex flex-col min-w-0 bg-slate-900/60 border border-slate-800 rounded-2xl p-2.5 overflow-hidden"
+            >
+              <div className="flex items-center justify-between gap-2 mb-1.5 shrink-0">
+                <span className="text-xs font-bold text-slate-300">
+                  手牌 ({viewerPlayer.hand.length})
+                  <span className="text-[10px] font-normal text-slate-500 ml-2">
+                    终局残留每张 -5 分 · 悬停放大详情
+                  </span>
+                </span>
+                <div data-tutorial-target="library-buttons" className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPeekLibrary(2)}
+                    disabled={viewerPlayer.libraryYear2.length === 0}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-slate-800 border border-slate-700 hover:border-sky-400/60 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <BookOpen className="w-3 h-3 text-sky-300" />
+                    藏书 II ({viewerPlayer.libraryYear2.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPeekLibrary(3)}
+                    disabled={viewerPlayer.libraryYear3.length === 0}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-slate-800 border border-slate-700 hover:border-amber-400/60 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <BookOpen className="w-3 h-3 text-amber-300" />
+                    藏书 III ({viewerPlayer.libraryYear3.length})
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 flex items-center gap-2.5 overflow-x-auto pb-1 px-1">
+                {viewerPlayer.hand.length === 0 ? (
+                  <div className="w-full text-center text-xs text-slate-500">手牌已打空（0 罚分）</div>
+                ) : (
+                  viewerPlayer.hand.map((card) => {
+                    const check = getCardSummonability(state, viewerPlayer.id, card.instanceId);
+                    return (
+                      <PowerCard
+                        key={card.instanceId}
+                        cardId={card.cardId}
+                        instance={card}
+                        playerCount={state.config.playerCount}
+                        useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                        energyDiscount={handOfFortuneCount}
+                        summonTaxCrystals={opponentArcanoLeechTax}
+                        actionable={isViewerFreeTurn && check.canSummon}
+                        disabledReason={check.canSummon ? undefined : check.reason}
+                        onClick={
+                          isViewerFreeTurn && check.canSummon
+                            ? () => {
+                                if (card.cardId === 31) {
+                                  setElementalAmuletCard(card);
+                                } else {
+                                  sendCommand({
+                                    playerId: viewerPlayer.id,
+                                    type: 'SUMMON_CARD',
+                                    cardInstanceId: card.instanceId,
+                                  });
+                                }
+                              }
+                            : undefined
+                        }
+                      />
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* 右：本轮已选骰面、行动清单、晶化弹窗与结束回合 */}
+            <div className="col-span-3 flex flex-col justify-between bg-slate-900/80 border border-slate-800 rounded-2xl p-3">
+              <div data-tutorial-target="die-actions" className="flex items-start gap-2.5">
+                {selectedDie ? (
+                  <SeasonDieView die={selectedDie} size="sm" />
+                ) : (
+                  <div className="w-16 h-16 rounded-2xl border border-dashed border-slate-700 flex items-center justify-center text-[10px] text-slate-500 text-center p-1">
+                    未选骰
+                  </div>
+                )}
+
+                <div className="flex-1 flex flex-col gap-1.5">
+                  <button
+                    type="button"
+                    disabled={
+                      !isViewerFreeTurn ||
+                      !selectedDieFace?.summonGauge ||
+                      viewerPlayer.turnFlags.dieStarUsed
+                    }
+                    onClick={() => sendCommand({ playerId: viewerPlayer.id, type: 'USE_DIE_STAR' })}
+                    className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-bold border text-left transition-all cursor-pointer disabled:cursor-not-allowed ${
+                      isViewerFreeTurn &&
+                      selectedDieFace?.summonGauge &&
+                      !viewerPlayer.turnFlags.dieStarUsed
+                        ? 'bg-yellow-500/20 border-yellow-400 text-yellow-200 hover:bg-yellow-500/30'
+                        : 'bg-slate-800/70 border-slate-700 text-slate-500 opacity-50'
+                    }`}
+                  >
+                    ★ 召唤等级 +1 {viewerPlayer.turnFlags.dieStarUsed ? '✓' : ''}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={
+                      !isViewerFreeTurn ||
+                      !selectedDieFace?.drawCard ||
+                      viewerPlayer.turnFlags.dieDrawUsed
+                    }
+                    onClick={() => sendCommand({ playerId: viewerPlayer.id, type: 'USE_DIE_DRAW' })}
+                    className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-bold border text-left transition-all cursor-pointer disabled:cursor-not-allowed ${
+                      isViewerFreeTurn &&
+                      selectedDieFace?.drawCard &&
+                      !viewerPlayer.turnFlags.dieDrawUsed
+                        ? 'bg-violet-500/20 border-violet-400 text-violet-200 hover:bg-violet-500/30'
+                        : 'bg-slate-800/70 border-slate-700 text-slate-500 opacity-50'
+                    }`}
+                  >
+                    🃏 骰面抽 1 张牌 {viewerPlayer.turnFlags.dieDrawUsed ? '✓' : ''}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  data-tutorial-target="transmute-btn"
+                  disabled={
+                    !isViewerFreeTurn ||
+                    !viewerPlayer.turnFlags.canTransmuteThisTurn ||
+                    spendableEnergyTotal === 0
+                  }
+                  onClick={() => setShowTransmute(true)}
+                  className={`w-full py-2 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed ${
+                    isViewerFreeTurn &&
+                    viewerPlayer.turnFlags.canTransmuteThisTurn &&
+                    spendableEnergyTotal > 0
+                      ? 'bg-fuchsia-500/25 border-fuchsia-400 text-fuchsia-100 hover:bg-fuchsia-500/35'
+                      : 'bg-slate-800 border-slate-700 text-slate-500 opacity-50'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  ◯ 晶化能量（本回合持续有效）
+                </button>
+
+                <button
+                  type="button"
+                  data-tutorial-target="end-turn-btn"
+                  disabled={!isViewerFreeTurn}
+                  onClick={handleRequestEndTurn}
+                  className="w-full py-2.5 rounded-xl font-extrabold text-sm bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 hover:brightness-110 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed shadow-md"
+                >
+                  结束本回合
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+        </div>
+      )}
+
+      {/* ==================== 浮层与模态路由 (z-20 ~ z-50) ==================== */}
+      <CardHoverInspector />
+      <CoachHighlightRing targetId={coachHighlightTarget} depKey={state.version} />
+      <TutorialSpotlightOverlay
+        state={state}
+        hideForSealBeat={isTimeDieSealBeat}
+        hasBlockingModal={Boolean(
+          showTransmute ||
+            showExchange ||
+            elementalAmuletCard !== null ||
+            peekLibrary !== null ||
+            endTurnWarnings !== null ||
+            privacyShieldForPlayerId !== null ||
+            (topInterrupt && !botPlayerIds.has(topInterrupt.targetPlayerId)),
+        )}
+      />
+
+      {/* 顶部错误/反馈 Toast */}
+      {toastMessage && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-rose-950/95 border border-rose-400/60 text-rose-100 text-xs font-semibold shadow-2xl">
+          {toastMessage}
+        </div>
+      )}
+
+      {/* 藏书 II / III 私密检视弹窗 */}
+      {peekLibrary !== null && (
+        <div className="fixed inset-0 z-30 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl rounded-2xl border border-slate-700 bg-slate-900 p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-700 pb-3">
+              <h3 className="font-bold text-white">
+                {viewerPlayer.name} 的藏书 {peekLibrary === 2 ? 'II（第 2 年解锁）' : 'III（第 3 年解锁）'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPeekLibrary(null)}
+                className="text-slate-400 hover:text-white px-2 py-1 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="flex flex-wrap justify-center gap-3">
+              {(peekLibrary === 2 ? viewerPlayer.libraryYear2 : viewerPlayer.libraryYear3).map(
+                (card) => (
+                  <PowerCard
+                    key={card.instanceId}
+                    cardId={card.cardId}
+                    instance={card}
+                    playerCount={state.config.playerCount}
+                    useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                  />
+                ),
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 晶化计算器弹窗 */}
+      {showTransmute && (
+        <TransmuteModal
+          state={state}
+          player={viewerPlayer}
+          onClose={() => setShowTransmute(false)}
+          onConfirm={(items) => {
+            sendCommand({
+              playerId: viewerPlayer.id,
+              type: 'TRANSMUTE_ENERGY',
+              items,
+            });
+            setShowTransmute(false);
+          }}
+        />
+      )}
+
+      {/* #31 元素护符动态自选费用弹窗 */}
+      {elementalAmuletCard && (
+        <ElementalAmuletModal
+          state={state}
+          player={viewerPlayer}
+          card={elementalAmuletCard}
+          onClose={() => setElementalAmuletCard(null)}
+          onConfirm={(chosenElements) => {
+            sendCommand({
+              playerId: viewerPlayer.id,
+              type: 'SUMMON_CARD',
+              cardInstanceId: elementalAmuletCard.instanceId,
+              payment: { chosenElements },
+            });
+            setElementalAmuletCard(null);
+          }}
+        />
+      )}
+
+      {/* 元素转换奖励弹窗 */}
+      {showExchange && (
+        <ExchangeEnergyModal
+          state={state}
+          player={viewerPlayer}
+          onClose={() => setShowExchange(false)}
+          onConfirm={(exchangeOut, exchangeIn) => {
+            sendCommand({
+              playerId: viewerPlayer.id,
+              type: 'USE_BONUS_ACTION',
+              bonusType: 'EXCHANGE_ENERGY',
+              exchangeOut,
+              exchangeIn,
+            });
+            setShowExchange(false);
+          }}
+        />
+      )}
+
+      {/* 回合结束防呆检查弹窗 */}
+      {endTurnWarnings && (
+        <div className="fixed inset-0 z-40 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-amber-400/50 bg-slate-900 p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center gap-2 text-amber-300 font-bold">
+              <AlertTriangle className="w-5 h-5" />
+              回合结束防呆提醒
+            </div>
+            <ul className="space-y-1.5 text-sm text-slate-200 list-disc pl-5">
+              {endTurnWarnings.map((w, i) => (
+                <li key={i}>{w}</li>
+              ))}
+            </ul>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEndTurnWarnings(null)}
+                className="px-4 py-2 rounded-xl text-sm font-semibold bg-slate-700 hover:bg-slate-600 cursor-pointer"
+              >
+                返回继续操作
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEndTurnWarnings(null);
+                  sendCommand({ playerId: viewerPlayer.id, type: 'END_TURN' });
+                }}
+                className="px-4 py-2 rounded-xl text-sm font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+              >
+                确认结束回合
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 对局日志抽屉 */}
+      {showLog && <GameLogDrawer state={state} logs={logs} onClose={() => setShowLog(false)} />}
+
+      {/* 联机房间聊天抽屉 */}
+      {isOnlineMatch && (
+        <OnlineChatDrawer
+          open={showChat}
+          onClose={() => setShowChat(false)}
+          messages={online.chatMessages}
+          onSend={sendOnlineChat}
+          roomCode={online.room?.roomCode}
+        />
+      )}
+
+      {/* 强制中断响应模态层 (仅当栈顶是本人真人玩家且未处于隐私遮罩/封存仪式时弹出) */}
+      {topInterrupt &&
+        !isTimeDieSealBeat &&
+        !isSpectator &&
+        (!isOnlineMatch || topInterrupt.targetPlayerId === viewerPlayer.id) &&
+        !botPlayerIds.has(topInterrupt.targetPlayerId) &&
+        !privacyShieldForPlayerId && <InterruptModalRouter state={state} task={topInterrupt} />}
+
+      {/* 热座传机防偷看隐私遮罩 */}
+      {privacyShieldForPlayerId && state.phase !== 'GAME_OVER' && (
+        <div className="fixed inset-0 z-50 bg-slate-950 flex flex-col items-center justify-center p-6 text-center space-y-5">
+          <div className="w-16 h-16 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center text-amber-300">
+            <Shield className="w-9 h-9" />
+          </div>
+          <div className="space-y-1.5">
+            <div className="text-xs uppercase tracking-widest text-slate-400">
+              热座传机隐私保护
+            </div>
+            <h2 className="text-2xl font-extrabold text-white">
+              请将设备移交给{' '}
+              <span className="text-amber-300">
+                {state.players.find((p) => p.id === privacyShieldForPlayerId)?.name}
+              </span>
+            </h2>
+            <p className="text-sm text-slate-400">
+              {topInterrupt
+                ? '有一项待响应卡牌中断需要你决策'
+                : state.phase === 'PRELUDE_DRAFT'
+                  ? `序章轮抽第 ${state.prelude?.draftRound ?? 1} 轮：请私密挑选 1 张力量卡牌`
+                  : state.phase === 'PRELUDE_SPLIT'
+                    ? '序章藏书分堆：请私密将 9 张牌分为第 1/2/3 年（3+3+3）'
+                    : '轮到你的操作阶段'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={confirmPrivacyShield}
+            className="px-7 py-3 rounded-2xl font-extrabold text-sm bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer shadow-lg shadow-amber-500/20"
+          >
+            我已就位，显示桌面
+          </button>
+        </div>
+      )}
+
+      {/* 终局算分结算大屏 */}
+      {state.phase === 'GAME_OVER' && <GameOverScreen state={state} />}
+    </div>
+  );
+}

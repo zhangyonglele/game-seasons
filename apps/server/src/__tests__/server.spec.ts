@@ -1,0 +1,848 @@
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  createInitialGameState,
+  dispatch,
+  getLegalCommands,
+  materializeProjectedStateForUI,
+  type ProjectedGameState,
+} from '@seasons/engine';
+import {
+  createDefaultGameConfig,
+  type ClientMessage,
+  type RoomPublicSnapshot,
+  type ServerMessage,
+} from '@seasons/protocol';
+import { createSeasonsServer, type SeasonsServerInstance } from '../server';
+import { attachWebSocketServer, type WsConnection } from '../ws/wsTransport';
+
+/**
+ * 轻量级内存虚拟 WebSocket（用于零端口绑定、毫秒级高确定性服务端单测）
+ */
+class MockWsConnection implements WsConnection {
+  public isOpen = true;
+  public readonly sentRaw: string[] = [];
+  public readonly sentMessages: ServerMessage[] = [];
+  private msgListeners: Array<(text: string) => void> = [];
+  private closeListeners: Array<() => void> = [];
+
+  constructor(public readonly id: string) {}
+
+  send(text: string): void {
+    if (!this.isOpen) return;
+    this.sentRaw.push(text);
+    this.sentMessages.push(JSON.parse(text) as ServerMessage);
+  }
+
+  close(): void {
+    if (!this.isOpen) return;
+    this.isOpen = false;
+    for (const cb of this.closeListeners) cb();
+  }
+
+  onMessage(listener: (text: string) => void): void {
+    this.msgListeners.push(listener);
+  }
+
+  onClose(listener: () => void): void {
+    this.closeListeners.push(listener);
+  }
+
+  emitClientMessage(msg: ClientMessage): void {
+    const encoded = JSON.stringify(msg);
+    for (const cb of this.msgListeners) cb(encoded);
+  }
+
+  lastMessageOfType<T extends ServerMessage['type']>(
+    type: T,
+  ): Extract<ServerMessage, { type: T }> | undefined {
+    for (let i = this.sentMessages.length - 1; i >= 0; i--) {
+      const m = this.sentMessages[i]!;
+      if (m.type === type) return m as Extract<ServerMessage, { type: T }>;
+    }
+    return undefined;
+  }
+
+  messagesOfType<T extends ServerMessage['type']>(
+    type: T,
+  ): Array<Extract<ServerMessage, { type: T }>> {
+    return this.sentMessages.filter(
+      (m): m is Extract<ServerMessage, { type: T }> => m.type === type,
+    );
+  }
+}
+
+function connectMockClient(server: SeasonsServerInstance, id: string, nickname: string, sessionToken?: string) {
+  const ws = new MockWsConnection(id);
+  server.roomManager.handleConnection(ws);
+  ws.emitClientMessage({
+    type: 'AUTH_HELLO',
+    payload: { nickname, ...(sessionToken ? { sessionToken } : {}) },
+  });
+  const welcome = ws.lastMessageOfType('AUTH_WELCOME')!;
+  expect(welcome).toBeDefined();
+  return {
+    ws,
+    playerId: welcome.payload.playerId,
+    sessionToken: welcome.payload.sessionToken,
+    activeRoomCode: welcome.payload.activeRoomCode,
+  };
+}
+
+function getLatestProjectedView(ws: MockWsConnection): {
+  stateVersion: number;
+  view: ProjectedGameState;
+  canUndo?: boolean;
+} {
+  for (let i = ws.sentMessages.length - 1; i >= 0; i--) {
+    const m = ws.sentMessages[i]!;
+    if (m.type === 'GAME_STATE_SNAPSHOT' || m.type === 'GAME_PATCH_EVENTS') {
+      return {
+        stateVersion: m.payload.stateVersion,
+        view: m.payload.view as unknown as ProjectedGameState,
+        canUndo: m.payload.canUndo,
+      };
+    }
+  }
+  throw new Error('No game state received on connection');
+}
+
+describe('M5 Authoritative Multiplayer Server, Fog of War, Clocks, Undo & SQLite WAL Recovery', () => {
+  const activeServers: SeasonsServerInstance[] = [];
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    while (activeServers.length > 0) {
+      const s = activeServers.pop()!;
+      await s.stop();
+    }
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()!;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces room password, host permissions, anti-spoofing, spectator isolation, and rate limiting', () => {
+    const server = createSeasonsServer({
+      dbPath: ':memory:',
+      disableBackgroundTimers: true,
+    });
+    activeServers.push(server);
+
+    const alice = connectMockClient(server, 'c1', 'Alice');
+    const bob = connectMockClient(server, 'c2', 'Bob');
+    const spec = connectMockClient(server, 'c3', 'Spectator');
+
+    // Alice 创建带密码的 2 人学徒房
+    alice.ws.emitClientMessage({
+      type: 'ROOM_CREATE',
+      payload: {
+        config: createDefaultGameConfig({
+          playerCount: 2,
+          difficulty: 'APPRENTICE',
+          manualDiceRoll: false,
+          seed: 777,
+        }),
+        password: 'secret',
+      },
+    });
+    const roomSnap = alice.ws.lastMessageOfType('ROOM_UPDATED')!.payload
+      .room as unknown as RoomPublicSnapshot;
+    expect(roomSnap.roomCode).toHaveLength(6);
+    expect(roomSnap.hasPassword).toBe(true);
+
+    // Bob 输错密码被拒
+    bob.ws.emitClientMessage({
+      type: 'ROOM_JOIN',
+      payload: { roomCode: roomSnap.roomCode, password: 'wrong' },
+    });
+    expect(bob.ws.lastMessageOfType('ERROR')?.payload.errorCode).toBe('INVALID_PASSWORD');
+
+    // Bob 正确加入，观战者以 spectator 加入
+    bob.ws.emitClientMessage({
+      type: 'ROOM_JOIN',
+      payload: { roomCode: roomSnap.roomCode, password: 'secret' },
+    });
+    spec.ws.emitClientMessage({
+      type: 'ROOM_JOIN',
+      payload: { roomCode: roomSnap.roomCode, password: 'secret', asSpectator: true },
+    });
+
+    // 非房主 Bob 不能开局
+    bob.ws.emitClientMessage({ type: 'ROOM_START_GAME', payload: {} });
+    expect(bob.ws.lastMessageOfType('ERROR')?.payload.errorCode).toBe('FORBIDDEN');
+
+    // Bob 点击准备，Alice 开局
+    bob.ws.emitClientMessage({ type: 'ROOM_READY', payload: { ready: true } });
+    alice.ws.emitClientMessage({ type: 'ROOM_START_GAME', payload: {} });
+
+    const aliceView = getLatestProjectedView(alice.ws);
+    const bobView = getLatestProjectedView(bob.ws);
+    const specView = getLatestProjectedView(spec.ws);
+
+    expect(aliceView.view.phase).toBe('ROUND_PICK_DICE');
+    // 视野隔离校验：Alice 看不到 Bob 的手牌、Bob 看不到 Alice 的手牌、观战者看不到任何人的手牌
+    const aliceOwnHand = aliceView.view.players.find((p) => p.id === alice.playerId)!.hand!;
+    const bobOwnHand = bobView.view.players.find((p) => p.id === bob.playerId)!.hand!;
+    expect(aliceOwnHand.length).toBe(3);
+    expect(bobOwnHand.length).toBe(3);
+    expect(aliceView.view.players.find((p) => p.id === bob.playerId)!.hand).toBeNull();
+    expect(bobView.view.players.find((p) => p.id === alice.playerId)!.hand).toBeNull();
+    expect(specView.view.players.every((p) => p.hand === null)).toBe(true);
+
+    // 确认整条原始 WS 帧流中零对手手牌泄露
+    const aliceRawStream = alice.ws.sentRaw.join('\n');
+    for (const c of bobOwnHand) {
+      expect(aliceRawStream).not.toContain(c.instanceId);
+    }
+    const specRawStream = spec.ws.sentRaw.join('\n');
+    for (const c of [...aliceOwnHand, ...bobOwnHand]) {
+      expect(specRawStream).not.toContain(c.instanceId);
+    }
+
+    // 反伪造校验：Bob 冒充 Alice 的 playerId 发送指令 -> 被拦截 PLAYER_ID_MISMATCH
+    const firstDieId = aliceView.view.board.currentRoundDice[0]!.id;
+    bob.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: 1,
+        expectedVersion: bobView.stateVersion,
+        command: { playerId: alice.playerId, type: 'PICK_DIE', dieId: firstDieId },
+      },
+    });
+    const spoofAck = bob.ws.lastMessageOfType('COMMAND_ACK')!;
+    expect(spoofAck.payload.ok).toBe(false);
+    expect(spoofAck.payload.errorCode).toBe('PLAYER_ID_MISMATCH');
+
+    // 观战者试图发送游戏指令 -> SPECTATOR_FORBIDDEN
+    spec.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: 1,
+        expectedVersion: specView.stateVersion,
+        command: { playerId: spec.playerId, type: 'PICK_DIE', dieId: firstDieId },
+      },
+    });
+    expect(spec.ws.lastMessageOfType('COMMAND_ACK')?.payload.errorCode).toBe('SPECTATOR_FORBIDDEN');
+
+    // 频控限流：连续发送 20 条指令触发 RATE_LIMITED
+    let hitRateLimit = false;
+    for (let i = 10; i < 35; i++) {
+      bob.ws.emitClientMessage({
+        type: 'GAME_COMMAND',
+        payload: {
+          clientSeq: i,
+          expectedVersion: bobView.stateVersion,
+          command: { playerId: bob.playerId, type: 'END_TURN' },
+        },
+      });
+      if (bob.ws.lastMessageOfType('COMMAND_ACK')?.payload.errorCode === 'RATE_LIMITED') {
+        hitRateLimit = true;
+        break;
+      }
+    }
+    expect(hitRateLimit).toBe(true);
+  });
+
+  it('supports concurrent Prelude draft sync barrier without version conflicts and leaks zero opponent draft cards', () => {
+    const server = createSeasonsServer({
+      dbPath: ':memory:',
+      disableBackgroundTimers: true,
+      commandRateLimit: { capacity: 5000, refillPerSec: 5000 },
+    });
+    activeServers.push(server);
+
+    const p1 = connectMockClient(server, 'c1', 'ArchmageA');
+    const p2 = connectMockClient(server, 'c2', 'ArchmageB');
+
+    p1.ws.emitClientMessage({
+      type: 'ROOM_CREATE',
+      payload: {
+        config: createDefaultGameConfig({
+          playerCount: 2,
+          difficulty: 'ARCHMAGE',
+          manualDiceRoll: false,
+          seed: 2026,
+        }),
+      },
+    });
+    const roomCode = (p1.ws.lastMessageOfType('ROOM_UPDATED')!.payload.room as unknown as RoomPublicSnapshot)
+      .roomCode;
+    p2.ws.emitClientMessage({ type: 'ROOM_JOIN', payload: { roomCode } });
+    p2.ws.emitClientMessage({ type: 'ROOM_READY', payload: { ready: true } });
+    p1.ws.emitClientMessage({ type: 'ROOM_START_GAME', payload: {} });
+
+    const v1 = getLatestProjectedView(p1.ws);
+    const v2 = getLatestProjectedView(p2.ws);
+    expect(v1.view.phase).toBe('PRELUDE_DRAFT');
+    expect(v1.view.prelude!.myDraftPack).toHaveLength(9);
+    expect(v2.view.prelude!.myDraftPack).toHaveLength(9);
+
+    // 验证双方网络帧互不泄露轮抽包
+    const p1Stream = p1.ws.sentRaw.join('\n');
+    for (const card of v2.view.prelude!.myDraftPack) {
+      expect(p1Stream).not.toContain(card.instanceId);
+    }
+
+    // 同步屏障验证：p1 和 p2 使用相同的旧 expectedVersion 并行提交 DRAFT_PICK_CARD，均应成功且自动推进到第 2 轮！
+    const sharedInitialVersion = v1.stateVersion;
+    p1.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: 1,
+        expectedVersion: sharedInitialVersion,
+        command: {
+          playerId: p1.playerId,
+          type: 'DRAFT_PICK_CARD',
+          cardInstanceId: v1.view.prelude!.myDraftPack[0]!.instanceId,
+        },
+      },
+    });
+    expect(p1.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+
+    // 此时服务端 stateVersion 已递增，但 p2 携带相同 sharedInitialVersion 仍可顺利通过同步屏障
+    p2.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: 1,
+        expectedVersion: sharedInitialVersion,
+        command: {
+          playerId: p2.playerId,
+          type: 'DRAFT_PICK_CARD',
+          cardInstanceId: v2.view.prelude!.myDraftPack[0]!.instanceId,
+        },
+      },
+    });
+    expect(p2.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+
+    const v1After = getLatestProjectedView(p1.ws);
+    expect(v1After.view.prelude!.draftRound).toBe(2);
+    expect(v1After.view.prelude!.myDraftedCards).toHaveLength(1);
+    expect(v1After.view.prelude!.myDraftPack).toHaveLength(8);
+  });
+
+  it('handles idempotent clientSeq, version conflicts, safe Undo rollback, and interrupt-aware chess clocks', () => {
+    const server = createSeasonsServer({
+      dbPath: ':memory:',
+      disableBackgroundTimers: true,
+      commandRateLimit: { capacity: 5000, refillPerSec: 5000 },
+    });
+    activeServers.push(server);
+
+    const p1 = connectMockClient(server, 'c1', 'P1');
+    const p2 = connectMockClient(server, 'c2', 'P2');
+
+    p1.ws.emitClientMessage({
+      type: 'ROOM_CREATE',
+      payload: {
+        config: createDefaultGameConfig({
+          playerCount: 2,
+          difficulty: 'APPRENTICE',
+          manualDiceRoll: false,
+          seed: 101,
+        }),
+        turnClockInitialSec: 300,
+        turnClockIncrementSec: 10,
+      },
+    });
+    const roomCode = (p1.ws.lastMessageOfType('ROOM_UPDATED')!.payload.room as unknown as RoomPublicSnapshot)
+      .roomCode;
+    p2.ws.emitClientMessage({ type: 'ROOM_JOIN', payload: { roomCode } });
+    p2.ws.emitClientMessage({ type: 'ROOM_READY', payload: { ready: true } });
+    p1.ws.emitClientMessage({ type: 'ROOM_START_GAME', payload: {} });
+
+    const clients = new Map([
+      [p1.playerId, p1],
+      [p2.playerId, p2],
+    ]);
+    const seqByPlayer: Record<string, number> = { [p1.playerId]: 1, [p2.playerId]: 1 };
+
+    // 两位玩家完成选骰进入 PLAYER_TURN
+    for (let step = 0; step < 2; step++) {
+      const snap = getLatestProjectedView(p1.ws);
+      const activeId = snap.view.players[snap.view.activePlayerIndex]!.id;
+      const picked = new Set(snap.view.players.map((p) => p.selectedDieId).filter(Boolean));
+      const die = snap.view.board.currentRoundDice.find((d) => !picked.has(d.id))!;
+      const actor = clients.get(activeId)!;
+      const seq = seqByPlayer[activeId]!++;
+
+      actor.ws.emitClientMessage({
+        type: 'GAME_COMMAND',
+        payload: {
+          clientSeq: seq,
+          expectedVersion: snap.stateVersion,
+          command: { playerId: activeId, type: 'PICK_DIE', dieId: die.id },
+        },
+      });
+      expect(actor.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+
+      // 幂等重发同一 clientSeq -> 返回相同 ACK 且 stateVersion 不增加
+      const verBeforeDup = getLatestProjectedView(actor.ws).stateVersion;
+      actor.ws.emitClientMessage({
+        type: 'GAME_COMMAND',
+        payload: {
+          clientSeq: seq,
+          expectedVersion: snap.stateVersion,
+          command: { playerId: activeId, type: 'PICK_DIE', dieId: die.id },
+        },
+      });
+      expect(actor.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+      expect(getLatestProjectedView(actor.ws).stateVersion).toBe(verBeforeDup);
+    }
+
+    // 进入 PLAYER_TURN
+    const turnSnap = getLatestProjectedView(p1.ws);
+    expect(turnSnap.view.phase).toBe('PLAYER_TURN');
+    const activeId = turnSnap.view.players[turnSnap.view.activePlayerIndex]!.id;
+    const otherId = activeId === p1.playerId ? p2.playerId : p1.playerId;
+    const actor = clients.get(activeId)!;
+
+    // 过期 expectedVersion 触发 VERSION_CONFLICT
+    actor.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: seqByPlayer[activeId]!++,
+        expectedVersion: 0,
+        command: { playerId: activeId, type: 'USE_BONUS_ACTION', bonusType: 'INCREASE_SUMMONING_GAUGE' },
+      },
+    });
+    expect(actor.ws.lastMessageOfType('COMMAND_ACK')?.payload.errorCode).toBe('VERSION_CONFLICT');
+
+    // 棋钟计时校验：常规回合扣除 activeId 棋钟，不扣 otherId
+    server.roomManager.tickAllClocks(5);
+    const tick1 = actor.ws.lastMessageOfType('TIMER_TICK')!;
+    expect(tick1.payload.activePlayerId).toBe(activeId);
+    expect(tick1.payload.playerClocks[activeId]).toBe(295);
+    expect(tick1.payload.playerClocks[otherId]).toBe(300);
+
+    // 信息熵安全 Undo：执行纯确定性奖励行动（提升召唤等级），应可安全撤销
+    const gaugeBefore = turnSnap.view.players.find((p) => p.id === activeId)!.summoningGauge;
+    actor.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: seqByPlayer[activeId]!++,
+        expectedVersion: getLatestProjectedView(actor.ws).stateVersion,
+        command: { playerId: activeId, type: 'USE_BONUS_ACTION', bonusType: 'INCREASE_SUMMONING_GAUGE' },
+      },
+    });
+    expect(actor.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+    const afterBonus = getLatestProjectedView(actor.ws);
+    expect(afterBonus.canUndo).toBe(true);
+    expect(afterBonus.view.players.find((p) => p.id === activeId)!.summoningGauge).toBe(
+      gaugeBefore + 1,
+    );
+
+    // 发送 GAME_UNDO_REQUEST 回滚
+    actor.ws.emitClientMessage({
+      type: 'GAME_UNDO_REQUEST',
+      payload: {},
+    });
+    const afterUndo = getLatestProjectedView(actor.ws);
+    expect(afterUndo.view.players.find((p) => p.id === activeId)!.summoningGauge).toBe(gaugeBefore);
+    expect(afterUndo.canUndo).toBe(false);
+
+    // 验证棋钟在跨玩家中断时自动暂停回合玩家并转扣栈顶 targetPlayerId
+    const { state: baseState } = createInitialGameState({
+      config: { playerCount: 2, difficulty: 'APPRENTICE', seed: 12 },
+      players: [
+        { id: 'a', name: 'A' },
+        { id: 'b', name: 'B' },
+      ],
+      initialFirstPlayerIndex: 0,
+    });
+    const interruptedState = JSON.parse(JSON.stringify(baseState));
+    interruptedState.phase = 'PLAYER_TURN';
+    interruptedState.activePlayerIndex = 0;
+    interruptedState.interruptStack.push({
+      id: 'int_1',
+      type: 'OPPONENT_SACRIFICE_CARD',
+      targetPlayerId: 'b',
+      payload: {},
+      onResolveEffectId: 'CARD_10_SYLLAS',
+    });
+    expect(server.roomManager.getClockActivePlayerIds(interruptedState)).toEqual(['b']);
+  });
+
+  it('persists SQLite WAL transactions and seamlessly hot-recovers an in-progress match across server restarts + completes real WebSocket match', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'seasons-wal-'));
+    tempDirs.push(tmpDir);
+    const dbFile = join(tmpDir, 'seasons.db');
+    const secret = 'test-restart-secret';
+
+    // 1. 启动实例 #1（文件型 SQLite WAL）
+    const server1 = createSeasonsServer({
+      port: 0,
+      host: '127.0.0.1',
+      dbPath: dbFile,
+      sessionSecret: secret,
+      disableBackgroundTimers: true,
+    });
+    expect(server1.db.getJournalMode().toLowerCase()).toBe('wal');
+
+    const alice1 = connectMockClient(server1, 'a1', 'Alice');
+    const bob1 = connectMockClient(server1, 'b1', 'Bob');
+
+    alice1.ws.emitClientMessage({
+      type: 'ROOM_CREATE',
+      payload: {
+        config: createDefaultGameConfig({
+          playerCount: 2,
+          difficulty: 'APPRENTICE',
+          manualDiceRoll: false,
+          seed: 555,
+        }),
+      },
+    });
+    const roomCode = (
+      alice1.ws.lastMessageOfType('ROOM_UPDATED')!.payload.room as unknown as RoomPublicSnapshot
+    ).roomCode;
+
+    bob1.ws.emitClientMessage({ type: 'ROOM_JOIN', payload: { roomCode } });
+    bob1.ws.emitClientMessage({ type: 'ROOM_READY', payload: { ready: true } });
+    alice1.ws.emitClientMessage({ type: 'ROOM_START_GAME', payload: {} });
+
+    // 执行第一手选骰
+    const snap1 = getLatestProjectedView(alice1.ws);
+    const firstActorId = snap1.view.players[snap1.view.activePlayerIndex]!.id;
+    const firstActor = firstActorId === alice1.playerId ? alice1 : bob1;
+    const firstDieId = snap1.view.board.currentRoundDice[0]!.id;
+
+    firstActor.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: 1,
+        expectedVersion: snap1.stateVersion,
+        command: { playerId: firstActorId, type: 'PICK_DIE', dieId: firstDieId },
+      },
+    });
+    expect(firstActor.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+    const versionBeforeCrash = getLatestProjectedView(firstActor.ws).stateVersion;
+    expect(versionBeforeCrash).toBe(2);
+
+    // 2. 模拟后端进程彻底关闭重启！
+    await server1.stop();
+
+    // 3. 在同一 SQLite WAL 文件上拉起全新实例 #2
+    const server2 = createSeasonsServer({
+      port: 0,
+      host: '127.0.0.1',
+      dbPath: dbFile,
+      sessionSecret: secret,
+      disableBackgroundTimers: true,
+    });
+    activeServers.push(server2);
+
+    expect(server2.roomManager.getRoomCount()).toBe(1);
+    const recoveredRoom = server2.roomManager.getRoomPublicSnapshotByCode(roomCode)!;
+    expect(recoveredRoom).not.toBeNull();
+    expect(recoveredRoom.status).toBe('PAUSED');
+    expect(recoveredRoom.stateVersion).toBe(versionBeforeCrash);
+
+    // 4. Alice 与 Bob 凭各自签名 sessionToken 断线重连，自动恢复座位与房间状态 IN_GAME！
+    const alice2 = connectMockClient(server2, 'a2', 'Alice', alice1.sessionToken);
+    expect(alice2.playerId).toBe(alice1.playerId);
+    expect(alice2.activeRoomCode).toBe(roomCode);
+
+    const bob2 = connectMockClient(server2, 'b2', 'Bob', bob1.sessionToken);
+    expect(bob2.playerId).toBe(bob1.playerId);
+    expect(bob2.activeRoomCode).toBe(roomCode);
+
+    const resumedRoom = server2.roomManager.getRoomPublicSnapshotByCode(roomCode)!;
+    expect(resumedRoom.status).toBe('IN_GAME');
+
+    const aliceRecoveredSnap = getLatestProjectedView(alice2.ws);
+    expect(aliceRecoveredSnap.stateVersion).toBe(versionBeforeCrash);
+    expect(
+      aliceRecoveredSnap.view.players.find((p) => p.id === firstActorId)!.selectedDieId,
+    ).toBe(firstDieId);
+
+    // 5. 验证 SQLite match_command_logs 持久化完整，可用于 100% 确定性重放
+    const matchId = resumedRoom.matchId!;
+    const matchRow = server2.db.getMatch(matchId)!;
+    const logs = server2.db.getMatchCommandLogs(matchId);
+    expect(matchRow.rng_seed).toBe(555);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]!.command_type).toBe('PICK_DIE');
+
+    // 用初始种子 + 日志本地重放验证结果一致
+    const replayInit = createInitialGameState({
+      config: JSON.parse(matchRow.config_json),
+      players: recoveredRoom.seats.map((s, idx) => ({
+        id: s.playerId,
+        name: s.nickname,
+        presetDeckIndex: idx,
+      })),
+    });
+    const replayStep = dispatch(replayInit.state, JSON.parse(logs[0]!.payload_json));
+    expect(replayStep.ok).toBe(true);
+    if (replayStep.ok) {
+      expect(replayStep.state.players.find((p) => p.id === firstActorId)!.selectedDieId).toBe(
+        firstDieId,
+      );
+    }
+
+    // 6. 验证 RFC 6455 WebSocket 握手与掩码帧/大包(>126B)解析（内存 Duplex 零端口依赖）
+    const fakeServer = createServer();
+    let acceptedConn: WsConnection | null = null;
+    const receivedTexts: string[] = [];
+    attachWebSocketServer(fakeServer, '/ws', (conn) => {
+      acceptedConn = conn;
+      conn.onMessage((text) => {
+        receivedTexts.push(text);
+        conn.send(`ECHO:${text}`);
+      });
+    });
+
+    const writes: Buffer[] = [];
+    const dataListeners: Array<(chunk: Buffer) => void> = [];
+    const mockSocket = {
+      destroyed: false,
+      write(data: string | Uint8Array) {
+        writes.push(typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(data));
+        return true;
+      },
+      end() {
+        this.destroyed = true;
+      },
+      destroy() {
+        this.destroyed = true;
+      },
+      on(ev: string, fn: (arg: Buffer) => void) {
+        if (ev === 'data') dataListeners.push(fn);
+        return this;
+      },
+    };
+
+    const wsKey = 'dGhlIHNhbXBsZSBub25jZQ==';
+    const expectedAccept = createHash('sha1')
+      .update(`${wsKey}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest('base64');
+
+    // 触发 upgrade 事件
+    (fakeServer as unknown as { emit: (ev: string, ...args: unknown[]) => void }).emit(
+      'upgrade',
+      { url: '/ws', headers: { 'sec-websocket-key': wsKey } },
+      mockSocket,
+      Buffer.alloc(0),
+    );
+
+    expect(acceptedConn).not.toBeNull();
+    const handshakeResp = writes[0]!.toString('utf8');
+    expect(handshakeResp).toContain('HTTP/1.1 101 Switching Protocols');
+    expect(handshakeResp).toContain(`Sec-WebSocket-Accept: ${expectedAccept}`);
+    expect(handshakeResp.endsWith('\r\n\r\n')).toBe(true);
+    expect(handshakeResp.endsWith('\r\n\r\n\r\n')).toBe(false);
+
+    // 构造 200 字节客户端掩码帧（验证 126 扩展长度 + XOR 解掩码）
+    const bigPayload = Buffer.from('A'.repeat(200), 'utf8');
+    const mask = Buffer.from([0x12, 0x34, 0x56, 0x78]);
+    const frameHeader = Buffer.alloc(4);
+    frameHeader[0] = 0x81; // FIN + text
+    frameHeader[1] = 0x80 | 126; // masked + 16-bit len
+    frameHeader.writeUInt16BE(bigPayload.length, 2);
+    const maskedPayload = Buffer.alloc(bigPayload.length);
+    for (let i = 0; i < bigPayload.length; i++) {
+      maskedPayload[i] = bigPayload[i]! ^ mask[i & 3]!;
+    }
+    const clientFrame = Buffer.concat([frameHeader, mask, maskedPayload]);
+    for (const fn of dataListeners) fn(clientFrame);
+
+    expect(receivedTexts).toEqual(['A'.repeat(200)]);
+    // 校验服务端发回的帧头（16-bit 长度，无掩码）与正文
+    const echoFrame = writes[1]!;
+    expect(echoFrame[0]).toBe(0x81);
+    expect(echoFrame[1]).toBe(126);
+    expect(echoFrame.readUInt16BE(2)).toBe(205);
+    expect(echoFrame.subarray(4).toString('utf8')).toBe(`ECHO:${'A'.repeat(200)}`);
+  });
+
+  it('plays a complete online match vs Bot to GAME_OVER, supports SYNC_REQUEST catch-up, and archives deterministic replay in SQLite', () => {
+    const server = createSeasonsServer({
+      dbPath: ':memory:',
+      disableBackgroundTimers: true,
+      commandRateLimit: { capacity: 5000, refillPerSec: 5000 },
+    });
+    activeServers.push(server);
+
+    const human = connectMockClient(server, 'h1', 'SoloMage');
+    human.ws.emitClientMessage({
+      type: 'ROOM_CREATE',
+      payload: {
+        config: createDefaultGameConfig({
+          playerCount: 2,
+          difficulty: 'APPRENTICE',
+          manualDiceRoll: false,
+          seed: 888,
+        }),
+      },
+    });
+    const roomCode = (
+      human.ws.lastMessageOfType('ROOM_UPDATED')!.payload.room as unknown as RoomPublicSnapshot
+    ).roomCode;
+
+    // 房主添加 1 名 Bot 填充空位并开局
+    human.ws.emitClientMessage({ type: 'ROOM_ADD_BOT', payload: { nickname: 'AI 对手' } });
+    human.ws.emitClientMessage({ type: 'ROOM_START_GAME', payload: {} });
+
+    let seq = 1;
+    let steps = 0;
+    let testedSync = false;
+
+    while (steps < 1200) {
+      steps += 1;
+      const latest = getLatestProjectedView(human.ws);
+      if (latest.view.phase === 'GAME_OVER') break;
+
+      // 中途测试一次 SYNC_REQUEST 追帧补发
+      if (!testedSync && latest.stateVersion >= 4) {
+        testedSync = true;
+        const beforeCount = human.ws.sentMessages.length;
+        human.ws.emitClientMessage({
+          type: 'SYNC_REQUEST',
+          payload: { lastKnownVersion: latest.stateVersion - 2 },
+        });
+        const syncMsg = human.ws.sentMessages[beforeCount]!;
+        expect(syncMsg.type).toBe('GAME_PATCH_EVENTS');
+        if (syncMsg.type === 'GAME_PATCH_EVENTS') {
+          expect(syncMsg.payload.fromVersion).toBe(latest.stateVersion - 2);
+          expect(syncMsg.payload.stateVersion).toBe(latest.stateVersion);
+        }
+      }
+
+      const uiState = materializeProjectedStateForUI(latest.view);
+      const legal = getLegalCommands(uiState, human.playerId);
+      expect(legal.length).toBeGreaterThan(0);
+
+      // 简单推进：优先选骰/解中断/结束回合以快速打完完整 3 年
+      const chosen =
+        legal.find((c) => c.type === 'RESOLVE_INTERRUPT') ??
+        legal.find((c) => c.type === 'PICK_DIE') ??
+        legal.find((c) => c.type === 'END_TURN') ??
+        legal[0]!;
+
+      human.ws.emitClientMessage({
+        type: 'GAME_COMMAND',
+        payload: {
+          clientSeq: seq++,
+          expectedVersion: latest.stateVersion,
+          command: chosen,
+        },
+      });
+      expect(human.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+    }
+
+    const finalSnap = getLatestProjectedView(human.ws);
+    expect(finalSnap.view.phase).toBe('GAME_OVER');
+    expect(finalSnap.view.finalScores).toHaveLength(2);
+    expect(finalSnap.view.initialSeed).toBe(888);
+
+    const finishedRoom = server.roomManager.getRoomPublicSnapshotByCode(roomCode)!;
+    expect(finishedRoom.status).toBe('FINISHED');
+
+    // 验证 SQLite matches + match_players + match_command_logs 完整落库且可 100% 重放至一致终局分数
+    const match = server.db.getMatch(finishedRoom.matchId!)!;
+    expect(match.status).toBe('FINISHED');
+    expect(match.winner_id).toBeTruthy();
+
+    const players = server.db.getMatchPlayers(match.id);
+    expect(players).toHaveLength(2);
+
+    const logs = server.db.getMatchCommandLogs(match.id);
+    expect(logs.length).toBeGreaterThan(20);
+
+    let replayState = createInitialGameState({
+      config: JSON.parse(match.config_json),
+      players: finishedRoom.seats.map((s, idx) => ({
+        id: s.playerId,
+        name: s.nickname,
+        presetDeckIndex: idx,
+      })),
+    }).state;
+
+    for (const row of logs) {
+      const res = dispatch(replayState, JSON.parse(row.payload_json));
+      expect(res.ok).toBe(true);
+      if (res.ok) replayState = res.state;
+    }
+
+    expect(replayState.phase).toBe('GAME_OVER');
+    expect(replayState.finalScores).toEqual(finalSnap.view.finalScores);
+  });
+
+  it('broadcasts live lobby rooms, online players, nickname updates, and lobby chat in real time', () => {
+    const server = createSeasonsServer({
+      dbPath: ':memory:',
+      disableBackgroundTimers: true,
+    });
+    activeServers.push(server);
+
+    const alice = connectMockClient(server, 'lobby_alice', '冬之贤者');
+    const bob = connectMockClient(server, 'lobby_bob', '春之学徒');
+
+    const initialLobby = bob.ws.lastMessageOfType('LOBBY_SNAPSHOT')!;
+    expect(initialLobby).toBeDefined();
+    expect(initialLobby.payload.rooms).toHaveLength(0);
+    expect(initialLobby.payload.players).toHaveLength(2);
+    expect(initialLobby.payload.players.map((p) => p.nickname).sort()).toEqual([
+      '冬之贤者',
+      '春之学徒',
+    ]);
+    expect(initialLobby.payload.players.every((p) => p.status === 'IN_LOBBY')).toBe(true);
+
+    // Alice 开设具名房间 -> Bob 实时收到牌桌与在线状态变更
+    alice.ws.emitClientMessage({
+      type: 'ROOM_CREATE',
+      payload: {
+        roomName: '晚间大法师切磋桌',
+        config: createDefaultGameConfig({ playerCount: 2, difficulty: 'ARCHMAGE' }),
+      },
+    });
+
+    const afterCreate = bob.ws.lastMessageOfType('LOBBY_SNAPSHOT')!;
+    expect(afterCreate.payload.rooms).toHaveLength(1);
+    const createdRoom = afterCreate.payload.rooms[0]!;
+    expect(createdRoom.roomName).toBe('晚间大法师切磋桌');
+    expect(createdRoom.seats).toHaveLength(1);
+    expect(createdRoom.seats[0]!.nickname).toBe('冬之贤者');
+
+    const alicePresence = afterCreate.payload.players.find((p) => p.playerId === alice.playerId)!;
+    expect(alicePresence.status).toBe('IN_ROOM');
+    expect(alicePresence.roomCode).toBe(createdRoom.roomCode);
+
+    // Bob 在大厅公屏发言 -> Alice 和 Bob 都收到 LOBBY_CHAT_MESSAGE
+    bob.ws.emitClientMessage({
+      type: 'LOBBY_CHAT_SEND',
+      payload: { text: '来一把大法师！' },
+    });
+    expect(alice.ws.lastMessageOfType('LOBBY_CHAT_MESSAGE')?.payload.text).toBe('来一把大法师！');
+    expect(bob.ws.lastMessageOfType('LOBBY_CHAT_MESSAGE')?.payload.senderName).toBe('春之学徒');
+
+    // Bob 在线改名 -> 立即反映在全大厅名录
+    bob.ws.emitClientMessage({
+      type: 'AUTH_UPDATE_NICKNAME',
+      payload: { nickname: '夏之大法师' },
+    });
+    const afterRename = alice.ws.lastMessageOfType('LOBBY_SNAPSHOT')!;
+    expect(
+      afterRename.payload.players.find((p) => p.playerId === bob.playerId)?.nickname,
+    ).toBe('夏之大法师');
+
+    // Alice 离开空房 -> 房间自动关闭，大厅实时同步清空
+    alice.ws.emitClientMessage({ type: 'ROOM_LEAVE', payload: {} });
+    const afterLeave = bob.ws.lastMessageOfType('LOBBY_SNAPSHOT')!;
+    expect(afterLeave.payload.rooms).toHaveLength(0);
+    expect(
+      afterLeave.payload.players.find((p) => p.playerId === alice.playerId)?.status,
+    ).toBe('IN_LOBBY');
+
+    // Alice 断开连接 -> 在线玩家缩减为 1 人
+    alice.ws.close();
+    const afterDisconnect = bob.ws.lastMessageOfType('LOBBY_SNAPSHOT')!;
+    expect(afterDisconnect.payload.players).toHaveLength(1);
+    expect(afterDisconnect.payload.players[0]!.playerId).toBe(bob.playerId);
+  });
+});

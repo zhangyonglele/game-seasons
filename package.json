@@ -1,0 +1,33 @@
+{
+  "name": "seasons-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "node scripts/dev-all.mjs",
+    "dev:web": "npm run dev --workspace=@seasons/web",
+    "dev:server": "npm run dev --workspace=@seasons/server",
+    "build": "npm run build --workspace=@seasons/server && npm run build --workspace=@seasons/web",
+    "build:web": "npm run build --workspace=@seasons/web",
+    "build:server": "npm run build --workspace=@seasons/server",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "vitest run",
+    "test:fuzz": "FUZZ_GAMES=500 vitest run packages/engine/src/__tests__/fuzz-archmage.spec.ts",
+    "test:watch": "vitest",
+    "lint": "eslint --no-error-on-unmatched-pattern packages apps",
+    "format": "prettier --write \"packages/**/*.{ts,tsx,json}\" \"apps/**/*.{ts,tsx,json}\"",
+    "format:check": "prettier --check \"packages/**/*.{ts,tsx,json}\" \"apps/**/*.{ts,tsx,json}\""
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.22.0",
+    "eslint": "^9.22.0",
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.26.1",
+    "vitest": "^3.0.9"
+  }
+}

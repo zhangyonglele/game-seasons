@@ -1,0 +1,269 @@
+import type { CardInstance } from '@seasons/engine';
+import {
+  ELEMENTS_ORDER,
+  getBaseResourceCost,
+  getCardDefinition,
+  getEffectiveCardTimings,
+  type ElementType,
+  type PlayerCount,
+} from '@seasons/game-data';
+import { useEffect, useRef } from 'react';
+import { getCardText } from '../data/cardTexts';
+import { useGameStore } from '../store/gameStore';
+import { CrystalBadge, ElementIcon, TimingBadge } from './ElementIcon';
+
+interface PowerCardProps {
+  cardId: number;
+  instance?: CardInstance;
+  playerCount?: PlayerCount;
+  useBgaBalanceErrata?: boolean;
+  /** 减费数量（来自 #20 财富之手） */
+  energyDiscount?: number;
+  /** 对手前置召唤税（来自 #33 奥术水蛭） */
+  summonTaxCrystals?: number;
+  /** 可召唤或可激活高亮 */
+  actionable?: boolean;
+  /** 选中高亮（中断模态内） */
+  selected?: boolean;
+  /** 不可用原因提示 */
+  disabledReason?: string;
+  /** 紧凑模式（对手缩略区/战场） */
+  compact?: boolean;
+  onClick?: () => void;
+}
+
+export function PowerCard({
+  cardId,
+  instance,
+  playerCount = 2,
+  useBgaBalanceErrata = true,
+  energyDiscount = 0,
+  summonTaxCrystals = 0,
+  actionable = false,
+  selected = false,
+  disabledReason,
+  compact = false,
+  onClick,
+}: PowerCardProps) {
+  const setHoveredCard = useGameStore((s) => s.setHoveredCard);
+  const hoverTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+      }
+      setHoveredCard(null);
+    };
+  }, [setHoveredCard]);
+
+  const def = getCardDefinition(cardId);
+  const text = getCardText(cardId);
+  const baseCost = getBaseResourceCost(def, playerCount, useBgaBalanceErrata);
+  const timings = getEffectiveCardTimings(def, useBgaBalanceErrata);
+  const isItem = def.category === 'ITEM';
+  const isTapped = Boolean(instance?.isTapped);
+
+  const energyList: ElementType[] = [];
+  if (baseCost.energies) {
+    for (const el of ELEMENTS_ORDER) {
+      const count = baseCost.energies[el] ?? 0;
+      for (let i = 0; i < count; i++) energyList.push(el);
+    }
+  }
+  const isDynamicCost = Boolean(def.cost.isDynamicElementChoice);
+  const hasFreeCost = !isDynamicCost && energyList.length === 0 && (baseCost.crystals ?? 0) === 0;
+  const effectiveDiscount =
+    energyList.length > 1 ? Math.min(energyDiscount, energyList.length - 1) : 0;
+
+  const prestigeCls =
+    def.prestigePoints > 0
+      ? 'bg-amber-400/20 text-amber-200 border-amber-400/60'
+      : def.prestigePoints < 0
+        ? 'bg-rose-500/25 text-rose-200 border-rose-400/60'
+        : 'bg-slate-600/30 text-slate-300 border-slate-400/40';
+
+  const handleMouseEnter = () => {
+    hoverTimerRef.current = window.setTimeout(() => {
+      setHoveredCard({ cardId, instance });
+    }, 220);
+  };
+
+  const handleMouseLeave = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoveredCard(null);
+  };
+
+  if (compact) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        onMouseEnter={handleMouseEnter}
+        onMouseLeave={handleMouseLeave}
+        title={disabledReason ?? `${def.nameZh}：${text.summary}`}
+        className={`group relative flex flex-col justify-between rounded-lg border text-left transition-all duration-200 p-1.5 w-[108px] h-[74px] bg-slate-900/90 ${
+          isItem ? 'border-violet-500/60' : 'border-orange-500/60'
+        } ${actionable ? 'card-actionable-glow cursor-pointer hover:-translate-y-0.5' : ''} ${
+          selected ? 'ring-2 ring-amber-400 border-amber-300' : ''
+        } ${isTapped ? 'opacity-65 saturate-50' : ''}`}
+      >
+        <div
+          className={`absolute inset-x-0 top-0 h-1 rounded-t-lg ${
+            isItem ? 'bg-violet-500' : 'bg-orange-500'
+          }`}
+        />
+        <div className="flex items-start justify-between gap-1 pt-0.5">
+          <span className="text-[11px] font-bold text-slate-100 leading-tight line-clamp-2">
+            {def.nameZh}
+          </span>
+          <span className={`text-[10px] font-bold px-1 rounded border shrink-0 ${prestigeCls}`}>
+            {def.prestigePoints}
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between gap-1">
+          <span className="text-[9px] text-slate-400">#{String(def.id).padStart(2, '0')}</span>
+          {isTapped && (
+            <span className="text-[9px] px-1 rounded bg-slate-700 text-slate-300">已横置</span>
+          )}
+          {instance && instance.storedEnergies.length > 0 && (
+            <div className="flex items-center gap-0.5">
+              {instance.storedEnergies.map((el, i) => (
+                <ElementIcon key={i} element={el} size="xs" />
+              ))}
+            </div>
+          )}
+        </div>
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+      title={disabledReason}
+      className={`group relative flex flex-col justify-between rounded-xl border-2 text-left transition-all duration-200 select-none w-[156px] min-h-[178px] p-2 bg-gradient-to-b from-slate-800/95 via-slate-900/95 to-slate-950/95 shrink-0 ${
+        isItem ? 'border-violet-500/80' : 'border-orange-500/80'
+      } ${
+        actionable
+          ? 'card-actionable-glow cursor-pointer hover:-translate-y-2'
+          : onClick
+            ? 'cursor-pointer hover:border-slate-300/80'
+            : 'cursor-default'
+      } ${selected ? 'ring-2 ring-amber-400 border-amber-300 -translate-y-1.5' : ''} ${
+        isTapped ? 'rotate-6 hover:rotate-0 opacity-75 saturate-50' : ''
+      }`}
+    >
+      {/* 顶部魔器/神仆色带 */}
+      <div
+        className={`absolute inset-x-0 top-0 h-1.5 rounded-t-[10px] ${
+          isItem
+            ? 'bg-gradient-to-r from-violet-600 via-purple-400 to-violet-600'
+            : 'bg-gradient-to-r from-orange-600 via-amber-400 to-orange-600'
+        }`}
+      />
+
+      {/* 费用与声望顶栏 */}
+      <div className="flex items-start justify-between gap-1 pt-1">
+        <div className="flex flex-wrap items-center gap-1 max-w-[104px]">
+          {isDynamicCost && (
+            <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-gradient-to-r from-sky-500/25 via-emerald-500/25 to-amber-500/25 border border-sky-400/50 text-sky-100 font-bold">
+              自选 1-4 元素
+            </span>
+          )}
+          {hasFreeCost && (
+            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 font-semibold">
+              0 费
+            </span>
+          )}
+          {energyList.map((el, i) => (
+            <ElementIcon key={i} element={el} size="xs" />
+          ))}
+          {(baseCost.crystals ?? 0) > 0 && <CrystalBadge value={baseCost.crystals!} size="xs" />}
+          {effectiveDiscount > 0 && (
+            <span className="text-[9px] px-1 py-0.5 rounded bg-emerald-500/25 text-emerald-300 border border-emerald-400/40 font-bold">
+              -{effectiveDiscount}能
+            </span>
+          )}
+          {summonTaxCrystals > 0 && (
+            <span
+              className="text-[9px] px-1 py-0.5 rounded bg-rose-500/25 text-rose-200 border border-rose-400/50 font-bold"
+              title="对手场上有《奥术水蛭》，从手牌召唤前需先支付税费"
+            >
+              +{summonTaxCrystals}税
+            </span>
+          )}
+        </div>
+
+        <span
+          className={`text-xs font-extrabold px-1.5 py-0.5 rounded-md border shrink-0 ${prestigeCls}`}
+          title="终局声望点"
+        >
+          {def.prestigePoints}
+        </span>
+      </div>
+
+      {/* 卡名、编号与触发角标 */}
+      <div className="mt-1.5">
+        <div className="flex items-center justify-between gap-1">
+          <span className="text-xs font-bold text-slate-50 leading-snug truncate">{def.nameZh}</span>
+          <span className="text-[10px] font-mono text-slate-400 shrink-0">
+            #{String(def.id).padStart(2, '0')}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1 mt-1">
+          <span
+            className={`text-[9px] px-1 py-0.2 rounded font-medium ${
+              isItem ? 'bg-violet-500/25 text-violet-200' : 'bg-orange-500/25 text-orange-200'
+            }`}
+          >
+            {isItem ? '魔器' : '神仆'}
+          </span>
+          {timings.map((t) => (
+            <TimingBadge key={t} timing={t} />
+          ))}
+        </div>
+      </div>
+
+      {/* 简明效果区 */}
+      <p className="mt-2 text-[11px] leading-snug text-slate-300 line-clamp-4 flex-1">
+        {text.summary}
+      </p>
+
+      {/* 独立能量容器挂载槽（#04 水之护符 / #35 贪婪坩埚） */}
+      {def.flags?.hasIndependentEnergyContainer && instance && (
+        <div className="mt-1.5 pt-1 border-t border-sky-400/30 bg-sky-950/50 -mx-1 px-1.5 py-1 rounded">
+          <div className="flex items-center justify-between text-[9px] text-sky-300 mb-0.5">
+            <span>{def.id === 35 ? '坩埚容器' : '独立容器'}</span>
+            <span>
+              {def.id === 35
+                ? `满7爆裂 (${instance.storedEnergies.length}/7)`
+                : `不计储备 (${instance.storedEnergies.length})`}
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-0.5 min-h-[16px]">
+            {instance.storedEnergies.length === 0 ? (
+              <span className="text-[9px] text-slate-500">空</span>
+            ) : (
+              instance.storedEnergies.map((el, idx) => <ElementIcon key={idx} element={el} size="xs" />)
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 横置状态标签 */}
+      {isTapped && (
+        <div className="mt-1 text-center text-[10px] font-semibold text-slate-300 bg-slate-800/90 border border-slate-600/60 rounded py-0.5">
+          已横置激活（本轮已用）
+        </div>
+      )}
+    </button>
+  );
+}

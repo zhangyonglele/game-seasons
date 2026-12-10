@@ -1,0 +1,2006 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import {
+  createInitialGameState,
+  dispatch,
+  getLegalCommands,
+  nextRandomInt,
+  projectEventsForViewer,
+  projectStateForViewer,
+  type GameState,
+} from '@seasons/engine';
+import {
+  ClientMessageSchema,
+  createDefaultGameConfig,
+  type ClientMessage,
+  type DomainEvent,
+  type GameConfig,
+  type LobbyPlayerPresence,
+  type LobbyPlayerStatus,
+  type LobbyRoomSummary,
+  type LobbySnapshotPayload,
+  type PlayerCommand,
+  type RoomChatEntry,
+  type RoomPublicSnapshot,
+  type RoomSeat,
+  type RoomSpectator,
+  type RoomStatus,
+  type ServerMessage,
+} from '@seasons/protocol';
+import {
+  TokenBucketRateLimiter,
+  hashRoomPassword,
+  signSessionToken,
+  verifyRoomPassword,
+  verifySessionToken,
+} from '../auth/sessionAuth';
+import type { MatchPlayerRow, SeasonsDatabase } from '../db/database';
+import type { WsConnection } from '../ws/wsTransport';
+
+const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const SESSION_TTL_MS = 30 * 24 * 3600 * 1000;
+const RING_BUFFER_LIMIT = 120;
+const MAX_CHAT_HISTORY = 50;
+const MAX_UNDO_STACK = 20;
+
+interface VersionedEventBatch {
+  fromVersion: number;
+  toVersion: number;
+  events: DomainEvent[];
+  authStateAfter: GameState;
+}
+
+interface UndoCheckpoint {
+  version: number;
+  state: GameState;
+  commandSeqNo: number;
+  actorPlayerId: string;
+}
+
+interface PersistedRoomPayload {
+  roomName?: string;
+  seats: RoomSeat[];
+  spectators: RoomSpectator[];
+  playerClocks: Record<string, number>;
+  turnClockInitialSec: number;
+  turnClockIncrementSec: number;
+  matchId: string | null;
+  commandSeqNo: number;
+  recentChat: RoomChatEntry[];
+  authState: GameState | null;
+}
+
+interface ActiveRoomRuntime {
+  roomId: string;
+  roomCode: string;
+  roomName: string;
+  hostId: string;
+  status: RoomStatus;
+  passwordHash: string | null;
+  config: GameConfig;
+  seats: RoomSeat[];
+  spectators: RoomSpectator[];
+  turnClockInitialSec: number;
+  turnClockIncrementSec: number;
+  playerClocks: Record<string, number>;
+  stateVersion: number;
+  matchId: string | null;
+  commandSeqNo: number;
+  authState: GameState | null;
+  recentChat: RoomChatEntry[];
+  eventRing: VersionedEventBatch[];
+  undoStack: UndoCheckpoint[];
+  lastClientSeqByPlayer: Map<
+    string,
+    { seq: number; ack: Extract<ServerMessage, { type: 'COMMAND_ACK' }> }
+  >;
+  /** 单房间内存 FIFO 串行指令队列 */
+  commandQueue: Array<() => void>;
+  drainingQueue: boolean;
+  botRng: { rngState: number };
+  updatedAt: number;
+}
+
+interface ClientSessionContext {
+  conn: WsConnection;
+  authenticated: boolean;
+  playerId: string | null;
+  nickname: string;
+  sessionToken: string | null;
+  roomId: string | null;
+  commandLimiter: TokenBucketRateLimiter;
+  chatLimiter: TokenBucketRateLimiter;
+}
+
+export interface RoomManagerOptions {
+  db: SeasonsDatabase;
+  sessionSecret?: string;
+  disconnectGraceMs?: number;
+  clockTickIntervalMs?: number;
+  staleRoomCleanupIntervalMs?: number;
+  staleRoomMaxIdleMs?: number;
+  /** 可关闭自动定时器和 Bot 延迟便于单元测试确定性控制 */
+  disableBackgroundTimers?: boolean;
+  /** 可选覆盖单连接指令频控（默认突发 15、恢复 10/s） */
+  commandRateLimit?: { capacity: number; refillPerSec: number };
+}
+
+export class RoomManager {
+  private readonly db: SeasonsDatabase;
+  private readonly sessionSecret: string;
+  private readonly disconnectGraceMs: number;
+  private readonly staleRoomMaxIdleMs: number;
+  private readonly commandRateLimit: { capacity: number; refillPerSec: number };
+
+  private readonly roomsById = new Map<string, ActiveRoomRuntime>();
+  private readonly roomIdByCode = new Map<string, string>();
+  private readonly connectionsById = new Map<string, ClientSessionContext>();
+  private readonly activeConnByUserId = new Map<string, ClientSessionContext>();
+  private readonly lobbyChat: RoomChatEntry[] = [];
+
+  private clockIntervalHandle: number | undefined;
+  private cleanupIntervalHandle: number | undefined;
+
+  constructor(options: RoomManagerOptions) {
+    this.db = options.db;
+    this.sessionSecret = options.sessionSecret ?? 'seasons-dev-secret-change-in-prod';
+    this.disconnectGraceMs = options.disconnectGraceMs ?? 90_000;
+    this.staleRoomMaxIdleMs = options.staleRoomMaxIdleMs ?? 24 * 3600 * 1000;
+    this.commandRateLimit = options.commandRateLimit ?? { capacity: 15, refillPerSec: 10 };
+
+    this.restoreFromDatabase();
+
+    if (!options.disableBackgroundTimers) {
+      this.clockIntervalHandle = setInterval(() => {
+        this.tickAllClocks(1);
+      }, options.clockTickIntervalMs ?? 1000);
+
+      this.cleanupIntervalHandle = setInterval(() => {
+        this.cleanupStaleRooms();
+      }, options.staleRoomCleanupIntervalMs ?? 5 * 60 * 1000);
+    }
+  }
+
+  /**
+   * 服务端启动/重启时从 SQLite `active_rooms` 恢复所有活跃房间至内存 Map。
+   */
+  restoreFromDatabase(): number {
+    const rows = this.db.loadRecoverableRooms();
+    let restored = 0;
+
+    for (const row of rows) {
+      try {
+        const config = createDefaultGameConfig(JSON.parse(row.config_json) as GameConfig);
+        const payload = JSON.parse(row.state_json) as PersistedRoomPayload;
+
+        // 重启后所有真人连接尚未重连，标记为 offline（Bot 保持 online）
+        const seats: RoomSeat[] = (payload.seats ?? []).map((s) => ({
+          ...s,
+          online: s.isBot ? true : false,
+        }));
+        const spectators: RoomSpectator[] = (payload.spectators ?? []).map((s) => ({
+          ...s,
+          online: false,
+        }));
+
+        const status: RoomStatus =
+          row.status === 'IN_GAME' && seats.some((s) => !s.isBot) ? 'PAUSED' : row.status;
+
+        const hostSeat = seats.find((s) => s.playerId === row.host_id) ?? seats[0];
+        const roomName =
+          payload.roomName?.trim() || `${hostSeat?.nickname ?? '大法师'}的牌桌`;
+
+        const room: ActiveRoomRuntime = {
+          roomId: row.room_id,
+          roomCode: row.room_code,
+          roomName,
+          hostId: row.host_id,
+          status,
+          passwordHash: row.password_hash,
+          config,
+          seats,
+          spectators,
+          turnClockInitialSec: payload.turnClockInitialSec ?? 600,
+          turnClockIncrementSec: payload.turnClockIncrementSec ?? 15,
+          playerClocks: payload.playerClocks ?? {},
+          stateVersion: row.state_version,
+          matchId: payload.matchId ?? null,
+          commandSeqNo: payload.commandSeqNo ?? 0,
+          authState: payload.authState ?? null,
+          recentChat: payload.recentChat ?? [],
+          eventRing: [],
+          undoStack: [],
+          lastClientSeqByPlayer: new Map(),
+          commandQueue: [],
+          drainingQueue: false,
+          botRng: { rngState: (payload.authState?.rngState ?? 20261210) | 0 || 20261210 },
+          updatedAt: row.updated_at,
+        };
+
+        this.roomsById.set(room.roomId, room);
+        this.roomIdByCode.set(room.roomCode, room.roomId);
+        restored += 1;
+      } catch (err) {
+        console.error(`[RoomManager] Failed to restore room ${row.room_code}:`, err);
+      }
+    }
+
+    return restored;
+  }
+
+  dispose(): void {
+    if (this.clockIntervalHandle !== undefined) {
+      clearInterval(this.clockIntervalHandle);
+      this.clockIntervalHandle = undefined;
+    }
+    if (this.cleanupIntervalHandle !== undefined) {
+      clearInterval(this.cleanupIntervalHandle);
+      this.cleanupIntervalHandle = undefined;
+    }
+  }
+
+  getRoomPublicSnapshotByCode(roomCode: string): RoomPublicSnapshot | null {
+    const roomId = this.roomIdByCode.get(roomCode.trim().toUpperCase());
+    if (!roomId) return null;
+    const room = this.roomsById.get(roomId);
+    return room ? this.toPublicSnapshot(room) : null;
+  }
+
+  getRoomCount(): number {
+    return this.roomsById.size;
+  }
+
+  getOnlinePlayerCount(): number {
+    let count = 0;
+    for (const ctx of this.activeConnByUserId.values()) {
+      if (ctx.authenticated && ctx.playerId && ctx.conn.isOpen) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  getLobbySnapshot(): LobbySnapshotPayload {
+    const rooms: LobbyRoomSummary[] = [];
+    for (const room of this.roomsById.values()) {
+      if (room.status === 'CLOSED') continue;
+      const hostSeat = room.seats.find((s) => s.playerId === room.hostId) ?? room.seats[0];
+      rooms.push({
+        roomId: room.roomId,
+        roomCode: room.roomCode,
+        roomName: room.roomName,
+        hostId: room.hostId,
+        hostNickname: hostSeat?.nickname ?? '未知房主',
+        status: room.status,
+        hasPassword: room.passwordHash !== null,
+        config: room.config,
+        seats: room.seats.map((s) => ({ ...s })),
+        spectatorCount: room.spectators.filter((sp) => sp.online).length,
+        turnClockInitialSec: room.turnClockInitialSec,
+        turnClockIncrementSec: room.turnClockIncrementSec,
+        updatedAt: room.updatedAt,
+      });
+    }
+
+    const roomPriority = (r: LobbyRoomSummary): number => {
+      if (r.status === 'WAITING' && r.seats.length < r.config.playerCount) return 0;
+      if (r.status === 'WAITING') return 1;
+      if (r.status === 'IN_GAME' || r.status === 'PAUSED' || r.status === 'STARTING') return 2;
+      return 3;
+    };
+
+    rooms.sort((a, b) => {
+      const diff = roomPriority(a) - roomPriority(b);
+      if (diff !== 0) return diff;
+      return b.updatedAt - a.updatedAt;
+    });
+
+    const players: LobbyPlayerPresence[] = [];
+    for (const ctx of this.activeConnByUserId.values()) {
+      if (!ctx.authenticated || !ctx.playerId || !ctx.conn.isOpen) continue;
+      const room = ctx.roomId ? this.roomsById.get(ctx.roomId) ?? null : null;
+      let status: LobbyPlayerStatus = 'IN_LOBBY';
+      if (room && room.status !== 'CLOSED') {
+        const isSpec = room.spectators.some((s) => s.playerId === ctx.playerId);
+        if (isSpec) {
+          status = 'SPECTATING';
+        } else if (room.status === 'IN_GAME' || room.status === 'PAUSED' || room.status === 'STARTING') {
+          status = 'IN_GAME';
+        } else {
+          status = 'IN_ROOM';
+        }
+      }
+      players.push({
+        playerId: ctx.playerId,
+        nickname: ctx.nickname,
+        status,
+        roomCode: room && room.status !== 'CLOSED' ? room.roomCode : null,
+        roomName: room && room.status !== 'CLOSED' ? room.roomName : null,
+      });
+    }
+
+    const playerOrder: Record<LobbyPlayerStatus, number> = {
+      IN_LOBBY: 0,
+      IN_ROOM: 1,
+      IN_GAME: 2,
+      SPECTATING: 3,
+    };
+    players.sort((a, b) => {
+      const diff = playerOrder[a.status] - playerOrder[b.status];
+      if (diff !== 0) return diff;
+      return a.nickname.localeCompare(b.nickname, 'zh-Hans-CN');
+    });
+
+    return {
+      rooms,
+      players,
+      lobbyChat: this.lobbyChat.slice(-MAX_CHAT_HISTORY),
+      serverTs: Date.now(),
+    };
+  }
+
+  cleanupStaleRooms(nowMs = Date.now()): number {
+    const removedDb = this.db.cleanupStaleRooms(this.staleRoomMaxIdleMs, nowMs);
+    for (const [roomId, room] of this.roomsById.entries()) {
+      const anyOnline = room.seats.some((s) => !s.isBot && s.online);
+      if (
+        !anyOnline &&
+        (room.status === 'WAITING' || room.status === 'CLOSED' || room.status === 'FINISHED') &&
+        nowMs - room.updatedAt > this.staleRoomMaxIdleMs
+      ) {
+        this.roomsById.delete(roomId);
+        this.roomIdByCode.delete(room.roomCode);
+      }
+    }
+    return removedDb;
+  }
+
+  /**
+   * 绑定一条新的 WebSocket 连接。
+   */
+  handleConnection(conn: WsConnection): void {
+    const ctx: ClientSessionContext = {
+      conn,
+      authenticated: false,
+      playerId: null,
+      nickname: 'Guest',
+      sessionToken: null,
+      roomId: null,
+      commandLimiter: new TokenBucketRateLimiter(
+        this.commandRateLimit.capacity,
+        this.commandRateLimit.refillPerSec,
+      ),
+      chatLimiter: new TokenBucketRateLimiter(3, 1),
+    };
+    this.connectionsById.set(conn.id, ctx);
+
+    conn.onMessage((text) => {
+      this.handleRawMessage(ctx, text);
+    });
+    conn.onClose(() => {
+      this.handleDisconnect(ctx);
+    });
+  }
+
+  /**
+   * 供定时器和单元测试驱动：推进所有进行中房间的棋钟。
+   */
+  tickAllClocks(elapsedSec = 1, nowMs = Date.now()): void {
+    for (const room of this.roomsById.values()) {
+      // 检查掉线保护窗口是否超时（仅做标记与广播，保留座位供重连或托管）
+      if (room.status === 'PAUSED') {
+        let changed = false;
+        for (const seat of room.seats) {
+          if (!seat.isBot && !seat.online && seat.reconnectDeadlineTs && nowMs >= seat.reconnectDeadlineTs) {
+            seat.reconnectDeadlineTs = undefined;
+            changed = true;
+          }
+        }
+        if (changed) {
+          this.broadcastRoomUpdated(room);
+        }
+        continue;
+      }
+
+      if (room.status !== 'IN_GAME' || !room.authState) continue;
+      const activeIds = this.getClockActivePlayerIds(room.authState);
+      if (activeIds.length === 0) continue;
+
+      for (const pid of activeIds) {
+        const seat = room.seats.find((s) => s.playerId === pid);
+        if (!seat || seat.isBot) continue;
+        const cur = room.playerClocks[pid] ?? room.turnClockInitialSec;
+        room.playerClocks[pid] = Math.max(0, cur - elapsedSec);
+      }
+
+      this.broadcastToRoom(room, {
+        type: 'TIMER_TICK',
+        payload: {
+          playerClocks: { ...room.playerClocks },
+          activePlayerId: activeIds[0] ?? null,
+          activePlayerIds: activeIds,
+        },
+      });
+    }
+  }
+
+  /**
+   * 根据规则判定当前应扣减棋钟的玩家 ID 列表：
+   * - 中断栈非空：暂停当前回合玩家，转扣栈顶 targetPlayerId；
+   * - 序章同步阶段：扣除尚未锁定/分堆的玩家；
+   * - 常规阶段：扣除当前 activePlayer。
+   */
+  getClockActivePlayerIds(state: GameState): string[] {
+    if (state.phase === 'GAME_OVER') return [];
+
+    if (state.interruptStack.length > 0) {
+      return [state.interruptStack[state.interruptStack.length - 1]!.targetPlayerId];
+    }
+
+    if (state.phase === 'PRELUDE_DRAFT' && state.prelude) {
+      return state.players
+        .filter((p) => state.prelude!.pendingDraftPicks[p.id] === null)
+        .map((p) => p.id);
+    }
+
+    if (state.phase === 'PRELUDE_SPLIT' && state.prelude) {
+      return state.players
+        .filter((p) => !state.prelude!.splitSubmitted[p.id])
+        .map((p) => p.id);
+    }
+
+    const active = state.players[state.activePlayerIndex];
+    return active ? [active.id] : [];
+  }
+
+  private handleRawMessage(ctx: ClientSessionContext, rawText: string): void {
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(rawText);
+    } catch {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: { errorCode: 'INVALID_JSON', message: 'Message must be valid JSON' },
+      });
+      return;
+    }
+
+    const parsed = ClientMessageSchema.safeParse(parsedJson);
+    if (!parsed.success) {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: {
+          errorCode: 'INVALID_MESSAGE',
+          message: parsed.error.issues[0]?.message ?? 'Invalid client message schema',
+        },
+      });
+      return;
+    }
+
+    const msg = parsed.data;
+
+    // 1. PING 不受认证与频控限制
+    if (msg.type === 'PING') {
+      this.send(ctx, {
+        type: 'PONG',
+        payload: { ts: msg.payload.ts, serverTs: Date.now() },
+      });
+      return;
+    }
+
+    // 2. AUTH_HELLO 处理会话鉴权与重连绑定
+    if (msg.type === 'AUTH_HELLO') {
+      this.handleAuthHello(ctx, msg.payload);
+      return;
+    }
+
+    // 3. 其余所有消息必须已完成 AUTH_HELLO
+    if (!ctx.authenticated || !ctx.playerId) {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: { errorCode: 'UNAUTHENTICATED', message: 'Must send AUTH_HELLO first' },
+      });
+      return;
+    }
+
+    // 4. 单连接频控限流
+    if (msg.type === 'CHAT_SEND') {
+      if (!ctx.chatLimiter.consume(1)) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: { errorCode: 'RATE_LIMITED', message: 'Chat rate limit exceeded (1 msg/sec)' },
+        });
+        return;
+      }
+      this.handleChatSend(ctx, msg.payload.text);
+      return;
+    }
+
+    if (msg.type === 'LOBBY_CHAT_SEND') {
+      if (!ctx.chatLimiter.consume(1)) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: { errorCode: 'RATE_LIMITED', message: 'Chat rate limit exceeded (1 msg/sec)' },
+        });
+        return;
+      }
+      this.handleLobbyChatSend(ctx, msg.payload.text);
+      return;
+    }
+
+    if (!ctx.commandLimiter.consume(1)) {
+      if (msg.type === 'GAME_COMMAND') {
+        this.send(ctx, {
+          type: 'COMMAND_ACK',
+          payload: {
+            clientSeq: msg.payload.clientSeq,
+            ok: false,
+            errorCode: 'RATE_LIMITED',
+            message: 'Command rate limit exceeded (10 cmds/sec)',
+          },
+        });
+      } else {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: { errorCode: 'RATE_LIMITED', message: 'Rate limit exceeded' },
+        });
+      }
+      return;
+    }
+
+    switch (msg.type) {
+      case 'AUTH_UPDATE_NICKNAME':
+        this.handleUpdateNickname(ctx, msg.payload.nickname);
+        break;
+      case 'LOBBY_LIST_REQUEST':
+        this.handleLobbyListRequest(ctx);
+        break;
+      case 'ROOM_CREATE':
+        this.handleRoomCreate(ctx, msg.payload);
+        break;
+      case 'ROOM_JOIN':
+        this.handleRoomJoin(ctx, msg.payload);
+        break;
+      case 'ROOM_LEAVE':
+        this.handleRoomLeave(ctx);
+        break;
+      case 'ROOM_UPDATE_CONFIG':
+        this.handleRoomUpdateConfig(ctx, msg.payload.config);
+        break;
+      case 'ROOM_KICK':
+        this.handleRoomKick(ctx, msg.payload.targetPlayerId);
+        break;
+      case 'ROOM_ADD_BOT':
+        this.handleRoomAddBot(ctx, msg.payload.nickname);
+        break;
+      case 'ROOM_REMOVE_BOT':
+        this.handleRoomRemoveBot(ctx, msg.payload.botPlayerId);
+        break;
+      case 'ROOM_READY':
+        this.handleRoomReady(ctx, msg.payload.ready);
+        break;
+      case 'ROOM_START_GAME':
+        this.handleRoomStartGame(ctx);
+        break;
+      case 'ROOM_REMATCH':
+        this.handleRoomRematch(ctx);
+        break;
+      case 'GAME_COMMAND':
+        this.handleGameCommand(ctx, msg.payload);
+        break;
+      case 'GAME_UNDO_REQUEST':
+        this.handleUndoRequest(ctx, msg.payload.targetVersion);
+        break;
+      case 'SYNC_REQUEST':
+        this.handleSyncRequest(ctx, msg.payload.lastKnownVersion);
+        break;
+    }
+  }
+
+  private handleAuthHello(
+    ctx: ClientSessionContext,
+    payload: { sessionToken?: string; nickname: string },
+  ): void {
+    let playerId: string | null = null;
+    let sessionToken: string | null = null;
+    let activeRoomId: string | null = null;
+
+    if (payload.sessionToken) {
+      const verified = verifySessionToken(payload.sessionToken, this.sessionSecret);
+      if (verified) {
+        const storedSession = this.db.getSession(payload.sessionToken);
+        if (storedSession && storedSession.expires_at > Date.now() && storedSession.user_id === verified.userId) {
+          playerId = verified.userId;
+          sessionToken = payload.sessionToken;
+          activeRoomId = storedSession.active_room_id;
+        }
+      }
+    }
+
+    if (!playerId || !sessionToken) {
+      playerId = `usr_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+      sessionToken = signSessionToken(playerId, this.sessionSecret);
+    }
+
+    this.db.upsertUser({
+      id: playerId,
+      username: payload.nickname,
+    });
+    this.db.saveSession({
+      token: sessionToken,
+      user_id: playerId,
+      active_room_id: activeRoomId,
+      expires_at: Date.now() + SESSION_TTL_MS,
+    });
+
+    // 若同 userId 已有旧连接，替换为新连接
+    const prev = this.activeConnByUserId.get(playerId);
+    if (prev && prev !== ctx) {
+      prev.authenticated = false;
+      prev.roomId = null;
+      prev.conn.close(4000, 'Replaced by newer session connection');
+    }
+
+    ctx.authenticated = true;
+    ctx.playerId = playerId;
+    ctx.nickname = payload.nickname;
+    ctx.sessionToken = sessionToken;
+    this.activeConnByUserId.set(playerId, ctx);
+
+    // 检查是否可自动恢复到原房间（包括服务端重启后从 SQLite 恢复的房间）
+    let activeRoomCode: string | undefined;
+    if (activeRoomId) {
+      const room = this.roomsById.get(activeRoomId);
+      if (room && room.status !== 'CLOSED') {
+        const seat = room.seats.find((s) => s.playerId === playerId);
+        const spec = room.spectators.find((s) => s.playerId === playerId);
+        if (seat || spec) {
+          ctx.roomId = room.roomId;
+          activeRoomCode = room.roomCode;
+          if (seat) {
+            seat.online = true;
+            seat.nickname = payload.nickname;
+            seat.reconnectDeadlineTs = undefined;
+            if (room.status === 'PAUSED' && this.areAllHumanSeatsOnline(room)) {
+              room.status = 'IN_GAME';
+            }
+          }
+          if (spec) {
+            spec.online = true;
+            spec.nickname = payload.nickname;
+          }
+          this.persistRoom(room);
+        } else {
+          this.db.updateSessionActiveRoom(playerId, null);
+        }
+      } else {
+        this.db.updateSessionActiveRoom(playerId, null);
+      }
+    }
+
+    this.send(ctx, {
+      type: 'AUTH_WELCOME',
+      payload: {
+        playerId,
+        nickname: payload.nickname,
+        sessionToken,
+        ...(activeRoomCode ? { activeRoomCode } : {}),
+      },
+    });
+
+    // 自动重连进房后立即广播在线状态并下发最新脱敏快照
+    if (ctx.roomId) {
+      const room = this.roomsById.get(ctx.roomId);
+      if (room) {
+        this.broadcastToRoom(room, {
+          type: 'PLAYER_PRESENCE',
+          payload: { playerId, online: true },
+        });
+        this.broadcastRoomUpdated(room);
+        if (room.authState) {
+          this.sendSnapshotToClient(room, ctx);
+        }
+      }
+    }
+
+    this.broadcastLobbySnapshot();
+  }
+
+  private handleUpdateNickname(ctx: ClientSessionContext, nickname: string): void {
+    const clean = nickname.trim().slice(0, 24);
+    if (!clean || !ctx.playerId || !ctx.sessionToken) return;
+    ctx.nickname = clean;
+    this.db.upsertUser({ id: ctx.playerId, username: clean });
+
+    if (ctx.roomId) {
+      const room = this.roomsById.get(ctx.roomId);
+      if (room && (room.status === 'WAITING' || room.status === 'FINISHED')) {
+        let changed = false;
+        const seat = room.seats.find((s) => s.playerId === ctx.playerId);
+        if (seat) {
+          seat.nickname = clean;
+          changed = true;
+        }
+        const spec = room.spectators.find((s) => s.playerId === ctx.playerId);
+        if (spec) {
+          spec.nickname = clean;
+          changed = true;
+        }
+        if (changed) {
+          this.persistRoom(room);
+          this.broadcastRoomUpdated(room);
+        }
+      }
+    }
+
+    this.send(ctx, {
+      type: 'AUTH_WELCOME',
+      payload: {
+        playerId: ctx.playerId,
+        nickname: clean,
+        sessionToken: ctx.sessionToken,
+      },
+    });
+    this.broadcastLobbySnapshot();
+  }
+
+  private handleLobbyListRequest(ctx: ClientSessionContext): void {
+    this.send(ctx, {
+      type: 'LOBBY_SNAPSHOT',
+      payload: this.getLobbySnapshot(),
+    });
+  }
+
+  private handleLobbyChatSend(ctx: ClientSessionContext, text: string): void {
+    const entry: RoomChatEntry = {
+      id: `lchat_${randomBytes(4).toString('hex')}`,
+      senderId: ctx.playerId!,
+      senderName: ctx.nickname,
+      text,
+      ts: Date.now(),
+    };
+    this.lobbyChat.push(entry);
+    if (this.lobbyChat.length > MAX_CHAT_HISTORY) {
+      this.lobbyChat.shift();
+    }
+    this.broadcastToLobbySubscribers({
+      type: 'LOBBY_CHAT_MESSAGE',
+      payload: entry,
+    });
+  }
+
+  private handleDisconnect(ctx: ClientSessionContext): void {
+    this.connectionsById.delete(ctx.conn.id);
+    if (!ctx.playerId) return;
+
+    const current = this.activeConnByUserId.get(ctx.playerId);
+    if (current === ctx) {
+      this.activeConnByUserId.delete(ctx.playerId);
+    }
+
+    if (!ctx.roomId) {
+      this.broadcastLobbySnapshot();
+      return;
+    }
+    const room = this.roomsById.get(ctx.roomId);
+    if (!room) {
+      this.broadcastLobbySnapshot();
+      return;
+    }
+
+    const seat = room.seats.find((s) => s.playerId === ctx.playerId);
+    if (seat) {
+      seat.online = false;
+      if (room.status === 'IN_GAME' || room.status === 'PAUSED') {
+        const deadline = Date.now() + this.disconnectGraceMs;
+        seat.reconnectDeadlineTs = deadline;
+        room.status = 'PAUSED';
+        this.persistRoom(room);
+        this.broadcastToRoom(room, {
+          type: 'PLAYER_PRESENCE',
+          payload: {
+            playerId: ctx.playerId,
+            online: false,
+            reconnectDeadlineTs: deadline,
+          },
+        });
+        this.broadcastRoomUpdated(room);
+      } else {
+        this.persistRoom(room);
+        this.broadcastToRoom(room, {
+          type: 'PLAYER_PRESENCE',
+          payload: { playerId: ctx.playerId, online: false },
+        });
+        this.broadcastRoomUpdated(room);
+      }
+      this.broadcastLobbySnapshot();
+      return;
+    }
+
+    const spec = room.spectators.find((s) => s.playerId === ctx.playerId);
+    if (spec) {
+      spec.online = false;
+      this.broadcastRoomUpdated(room);
+    }
+    this.broadcastLobbySnapshot();
+  }
+
+  private handleRoomCreate(
+    ctx: ClientSessionContext,
+    payload: Extract<ClientMessage, { type: 'ROOM_CREATE' }>['payload'],
+  ): void {
+    if (ctx.roomId) {
+      this.detachPlayerFromCurrentRoom(ctx);
+    }
+
+    const roomId = `rm_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const roomCode = this.generateUniqueRoomCode();
+    const config = createDefaultGameConfig(payload.config);
+    const turnClockInitialSec = payload.turnClockInitialSec ?? 600;
+    const turnClockIncrementSec = payload.turnClockIncrementSec ?? 15;
+
+    const hostSeat: RoomSeat = {
+      seatIndex: 0,
+      playerId: ctx.playerId!,
+      nickname: ctx.nickname,
+      ready: true,
+      online: true,
+      isHost: true,
+      isBot: false,
+    };
+
+    const room: ActiveRoomRuntime = {
+      roomId,
+      roomCode,
+      roomName: payload.roomName?.trim() || `${ctx.nickname}的牌桌`,
+      hostId: ctx.playerId!,
+      status: 'WAITING',
+      passwordHash: payload.password ? hashRoomPassword(payload.password) : null,
+      config,
+      seats: [hostSeat],
+      spectators: [],
+      turnClockInitialSec,
+      turnClockIncrementSec,
+      playerClocks: { [ctx.playerId!]: turnClockInitialSec },
+      stateVersion: 0,
+      matchId: null,
+      commandSeqNo: 0,
+      authState: null,
+      recentChat: [],
+      eventRing: [],
+      undoStack: [],
+      lastClientSeqByPlayer: new Map(),
+      commandQueue: [],
+      drainingQueue: false,
+      botRng: { rngState: (Date.now() & 0x7fffffff) || 20261210 },
+      updatedAt: Date.now(),
+    };
+
+    this.roomsById.set(roomId, room);
+    this.roomIdByCode.set(roomCode, roomId);
+    ctx.roomId = roomId;
+    this.db.updateSessionActiveRoom(ctx.playerId!, roomId);
+    this.persistRoom(room);
+
+    this.broadcastRoomUpdated(room);
+    this.broadcastLobbySnapshot();
+  }
+
+  private handleRoomJoin(
+    ctx: ClientSessionContext,
+    payload: Extract<ClientMessage, { type: 'ROOM_JOIN' }>['payload'],
+  ): void {
+    const code = payload.roomCode.trim().toUpperCase();
+    const roomId = this.roomIdByCode.get(code);
+    if (!roomId) {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: { errorCode: 'ROOM_NOT_FOUND', message: `Room ${code} does not exist` },
+      });
+      return;
+    }
+
+    const room = this.roomsById.get(roomId);
+    if (!room || room.status === 'CLOSED') {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: { errorCode: 'ROOM_NOT_FOUND', message: `Room ${code} is closed` },
+      });
+      return;
+    }
+
+    const playerId = ctx.playerId!;
+    const existingSeat = room.seats.find((s) => s.playerId === playerId);
+    const existingSpec = room.spectators.find((s) => s.playerId === playerId);
+
+    // 新加入者需要校验密码；原成员重连豁免
+    if (!existingSeat && !existingSpec && room.passwordHash) {
+      if (!payload.password || !verifyRoomPassword(payload.password, room.passwordHash)) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: { errorCode: 'INVALID_PASSWORD', message: 'Incorrect room password' },
+        });
+        return;
+      }
+    }
+
+    if (ctx.roomId && ctx.roomId !== room.roomId) {
+      this.detachPlayerFromCurrentRoom(ctx);
+    }
+
+    if (existingSeat) {
+      existingSeat.online = true;
+      existingSeat.nickname = ctx.nickname;
+      existingSeat.reconnectDeadlineTs = undefined;
+      if (room.status === 'PAUSED' && this.areAllHumanSeatsOnline(room)) {
+        room.status = 'IN_GAME';
+      }
+    } else if (existingSpec) {
+      existingSpec.online = true;
+      existingSpec.nickname = ctx.nickname;
+    } else if (payload.asSpectator || room.status !== 'WAITING') {
+      room.spectators.push({
+        playerId,
+        nickname: ctx.nickname,
+        online: true,
+      });
+    } else {
+      if (room.seats.length >= room.config.playerCount) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: { errorCode: 'ROOM_FULL', message: 'Room is already full' },
+        });
+        return;
+      }
+      room.seats.push({
+        seatIndex: room.seats.length,
+        playerId,
+        nickname: ctx.nickname,
+        ready: false,
+        online: true,
+        isHost: false,
+        isBot: false,
+      });
+      room.playerClocks[playerId] = room.turnClockInitialSec;
+    }
+
+    ctx.roomId = room.roomId;
+    this.db.updateSessionActiveRoom(playerId, room.roomId);
+    this.persistRoom(room);
+
+    this.broadcastToRoom(room, {
+      type: 'PLAYER_PRESENCE',
+      payload: { playerId, online: true },
+    });
+    this.broadcastRoomUpdated(room);
+    this.broadcastLobbySnapshot();
+
+    if (room.authState) {
+      this.sendSnapshotToClient(room, ctx);
+    }
+  }
+
+  private handleRoomLeave(ctx: ClientSessionContext): void {
+    this.detachPlayerFromCurrentRoom(ctx);
+  }
+
+  private detachPlayerFromCurrentRoom(ctx: ClientSessionContext): void {
+    if (!ctx.roomId || !ctx.playerId) return;
+    const room = this.roomsById.get(ctx.roomId);
+    const playerId = ctx.playerId;
+    ctx.roomId = null;
+    this.db.updateSessionActiveRoom(playerId, null);
+
+    if (!room) return;
+
+    // 观战者随时可直接离开
+    const specIdx = room.spectators.findIndex((s) => s.playerId === playerId);
+    if (specIdx !== -1) {
+      room.spectators.splice(specIdx, 1);
+      this.persistRoom(room);
+      this.broadcastRoomUpdated(room);
+      this.broadcastLobbySnapshot();
+      return;
+    }
+
+    // 对局进行中离开视作掉线保护（不可直接删除座位破坏对局状态）
+    if (room.status === 'IN_GAME' || room.status === 'PAUSED') {
+      const seat = room.seats.find((s) => s.playerId === playerId);
+      if (seat) {
+        seat.online = false;
+        seat.reconnectDeadlineTs = Date.now() + this.disconnectGraceMs;
+        room.status = 'PAUSED';
+        this.persistRoom(room);
+        this.broadcastToRoom(room, {
+          type: 'PLAYER_PRESENCE',
+          payload: {
+            playerId,
+            online: false,
+            reconnectDeadlineTs: seat.reconnectDeadlineTs,
+          },
+        });
+        this.broadcastRoomUpdated(room);
+      }
+      this.broadcastLobbySnapshot();
+      return;
+    }
+
+    // WAITING / FINISHED 阶段移除座位；若无真人则关闭房间
+    room.seats = room.seats
+      .filter((s) => s.playerId !== playerId)
+      .map((s, idx) => ({ ...s, seatIndex: idx }));
+
+    const nextHuman = room.seats.find((s) => !s.isBot);
+    if (!nextHuman) {
+      room.status = 'CLOSED';
+      this.roomsById.delete(room.roomId);
+      this.roomIdByCode.delete(room.roomCode);
+      this.db.deleteActiveRoom(room.roomId);
+      this.broadcastLobbySnapshot();
+      return;
+    }
+
+    if (room.hostId === playerId) {
+      room.hostId = nextHuman.playerId;
+      for (const s of room.seats) {
+        s.isHost = s.playerId === room.hostId;
+      }
+    }
+
+    this.persistRoom(room);
+    this.broadcastRoomUpdated(room);
+    this.broadcastLobbySnapshot();
+  }
+
+  private handleRoomUpdateConfig(ctx: ClientSessionContext, newConfig: GameConfig): void {
+    const room = this.requireHostInWaiting(ctx);
+    if (!room) return;
+
+    const validated = createDefaultGameConfig(newConfig);
+    if (validated.playerCount < room.seats.length) {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: {
+          errorCode: 'INVALID_CONFIG',
+          message: `Cannot shrink playerCount below current seated count (${room.seats.length})`,
+        },
+      });
+      return;
+    }
+
+    room.config = validated;
+    this.persistRoom(room);
+    this.broadcastRoomUpdated(room);
+    this.broadcastLobbySnapshot();
+  }
+
+  private handleRoomKick(ctx: ClientSessionContext, targetPlayerId: string): void {
+    const room = this.requireHostInWaiting(ctx);
+    if (!room) return;
+    if (targetPlayerId === room.hostId) {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: { errorCode: 'FORBIDDEN', message: 'Host cannot kick themselves' },
+      });
+      return;
+    }
+
+    const idx = room.seats.findIndex((s) => s.playerId === targetPlayerId);
+    if (idx === -1) return;
+
+    room.seats.splice(idx, 1);
+    room.seats = room.seats.map((s, i) => ({ ...s, seatIndex: i }));
+    this.db.updateSessionActiveRoom(targetPlayerId, null);
+
+    const targetConn = this.activeConnByUserId.get(targetPlayerId);
+    if (targetConn && targetConn.roomId === room.roomId) {
+      targetConn.roomId = null;
+      this.send(targetConn, {
+        type: 'ERROR',
+        payload: { errorCode: 'KICKED', message: 'You were removed from the room by the host' },
+      });
+    }
+
+    this.persistRoom(room);
+    this.broadcastRoomUpdated(room);
+    this.broadcastLobbySnapshot();
+  }
+
+  private handleRoomAddBot(ctx: ClientSessionContext, nickname?: string): void {
+    const room = this.requireHostInWaiting(ctx);
+    if (!room) return;
+
+    if (room.seats.length >= room.config.playerCount) {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: { errorCode: 'ROOM_FULL', message: 'Room is already full' },
+      });
+      return;
+    }
+
+    const botIndex = room.seats.filter((s) => s.isBot).length + 1;
+    const botId = `bot_${randomBytes(4).toString('hex')}`;
+    room.seats.push({
+      seatIndex: room.seats.length,
+      playerId: botId,
+      nickname: nickname?.trim() || `秘法傀儡 ${botIndex}`,
+      ready: true,
+      online: true,
+      isHost: false,
+      isBot: true,
+    });
+    room.playerClocks[botId] = room.turnClockInitialSec;
+
+    this.persistRoom(room);
+    this.broadcastRoomUpdated(room);
+    this.broadcastLobbySnapshot();
+  }
+
+  private handleRoomRemoveBot(ctx: ClientSessionContext, botPlayerId: string): void {
+    const room = this.requireHostInWaiting(ctx);
+    if (!room) return;
+
+    const target = room.seats.find((s) => s.playerId === botPlayerId && s.isBot);
+    if (!target) return;
+
+    room.seats = room.seats
+      .filter((s) => s.playerId !== botPlayerId)
+      .map((s, i) => ({ ...s, seatIndex: i }));
+    this.persistRoom(room);
+    this.broadcastRoomUpdated(room);
+    this.broadcastLobbySnapshot();
+  }
+
+  private handleRoomReady(ctx: ClientSessionContext, ready: boolean): void {
+    const room = this.getClientRoom(ctx);
+    if (!room || room.status !== 'WAITING') return;
+
+    const seat = room.seats.find((s) => s.playerId === ctx.playerId);
+    if (!seat) return;
+
+    seat.ready = ready;
+    this.persistRoom(room);
+    this.broadcastRoomUpdated(room);
+    this.broadcastLobbySnapshot();
+  }
+
+  private handleRoomStartGame(ctx: ClientSessionContext): void {
+    const room = this.requireHostInWaiting(ctx);
+    if (!room) return;
+
+    if (room.seats.length !== room.config.playerCount) {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: {
+          errorCode: 'NOT_ENOUGH_PLAYERS',
+          message: `Need ${room.config.playerCount} players to start, currently ${room.seats.length}`,
+        },
+      });
+      return;
+    }
+
+    if (!room.seats.every((s) => s.ready)) {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: { errorCode: 'PLAYERS_NOT_READY', message: 'All seated players must be ready' },
+      });
+      return;
+    }
+
+    room.status = 'STARTING';
+    const seed = (room.config.seed ?? ((Date.now() ^ (Math.random() * 0x7fffffff)) >>> 0)) || 1;
+    const matchConfig = createDefaultGameConfig({
+      ...room.config,
+      seed,
+    });
+
+    const { state, events } = createInitialGameState({
+      config: matchConfig,
+      players: room.seats.map((s, idx) => ({
+        id: s.playerId,
+        name: s.nickname,
+        presetDeckIndex: idx,
+      })),
+    });
+
+    const matchId = `m_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    room.status = 'IN_GAME';
+    room.matchId = matchId;
+    room.authState = state;
+    room.stateVersion = 1;
+    room.commandSeqNo = 0;
+    room.undoStack = [];
+    room.lastClientSeqByPlayer.clear();
+    room.eventRing = [
+      {
+        fromVersion: 0,
+        toVersion: 1,
+        events,
+        authStateAfter: state,
+      },
+    ];
+    room.playerClocks = {};
+    for (const s of room.seats) {
+      room.playerClocks[s.playerId] = room.turnClockInitialSec;
+    }
+    room.botRng = { rngState: (seed ^ 0x5a5a5a5a) | 1 };
+    room.updatedAt = Date.now();
+
+    this.db.runInTransaction(() => {
+      this.db.createMatch({
+        id: matchId,
+        room_code: room.roomCode,
+        mode: room.seats.some((s) => s.isBot) ? 'ONLINE_WITH_BOT' : 'ONLINE_PVP',
+        difficulty: matchConfig.difficulty,
+        player_count: matchConfig.playerCount,
+        rng_seed: state.initialSeed,
+        config_json: JSON.stringify(matchConfig),
+        status: 'IN_GAME',
+        winner_id: null,
+        started_at: Date.now(),
+        finished_at: null,
+      });
+      this.persistRoomRaw(room);
+    });
+
+    this.broadcastRoomUpdated(room);
+    this.broadcastSnapshotToAll(room, events);
+    this.broadcastLobbySnapshot();
+
+    // 若房间内含 Bot 且当前轮到 Bot，自动推进
+    this.driveBotTurns(room);
+  }
+
+  private handleRoomRematch(ctx: ClientSessionContext): void {
+    const room = this.getClientRoom(ctx);
+    if (!room) return;
+    if (room.hostId !== ctx.playerId) {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: { errorCode: 'FORBIDDEN', message: 'Only the host can start a rematch' },
+      });
+      return;
+    }
+    if (room.status !== 'FINISHED' && room.status !== 'ABORTED') return;
+
+    room.status = 'WAITING';
+    room.authState = null;
+    room.matchId = null;
+    room.stateVersion = 0;
+    room.commandSeqNo = 0;
+    room.eventRing = [];
+    room.undoStack = [];
+    room.lastClientSeqByPlayer.clear();
+    for (const seat of room.seats) {
+      seat.ready = seat.isHost || seat.isBot;
+    }
+    this.persistRoom(room);
+    this.broadcastRoomUpdated(room);
+    this.broadcastLobbySnapshot();
+  }
+
+  private handleGameCommand(
+    ctx: ClientSessionContext,
+    payload: Extract<ClientMessage, { type: 'GAME_COMMAND' }>['payload'],
+  ): void {
+    const room = this.getClientRoom(ctx);
+    if (!room || !room.authState || (room.status !== 'IN_GAME' && room.status !== 'PAUSED')) {
+      this.send(ctx, {
+        type: 'COMMAND_ACK',
+        payload: {
+          clientSeq: payload.clientSeq,
+          ok: false,
+          errorCode: 'GAME_NOT_ACTIVE',
+          message: 'No active match in current room',
+        },
+      });
+      return;
+    }
+
+    const authenticatedPlayerId = ctx.playerId!;
+    const isSeated = room.seats.some((s) => s.playerId === authenticatedPlayerId && !s.isBot);
+    if (!isSeated) {
+      this.send(ctx, {
+        type: 'COMMAND_ACK',
+        payload: {
+          clientSeq: payload.clientSeq,
+          ok: false,
+          errorCode: 'SPECTATOR_FORBIDDEN',
+          message: 'Spectators cannot submit game commands',
+        },
+      });
+      return;
+    }
+
+    // 严格反身份伪造：绝不信任客户端自报的 command.playerId
+    if (payload.command.playerId !== authenticatedPlayerId) {
+      this.send(ctx, {
+        type: 'COMMAND_ACK',
+        payload: {
+          clientSeq: payload.clientSeq,
+          ok: false,
+          errorCode: 'PLAYER_ID_MISMATCH',
+          message: 'Command playerId does not match authenticated session',
+        },
+      });
+      return;
+    }
+
+    // 投递至单房间 FIFO 内存串行指令队列，天然消除并发竞态
+    this.enqueueRoomWork(room, () => {
+      this.executePlayerCommandLocked(
+        room,
+        ctx,
+        authenticatedPlayerId,
+        payload.clientSeq,
+        payload.expectedVersion,
+        payload.command,
+      );
+    });
+  }
+
+  private executePlayerCommandLocked(
+    room: ActiveRoomRuntime,
+    ctx: ClientSessionContext,
+    playerId: string,
+    clientSeq: number,
+    expectedVersion: number,
+    command: PlayerCommand,
+  ): void {
+    // 1. 幂等去重（弱网重发同一 clientSeq 直接返回缓存 ACK）
+    const cached = room.lastClientSeqByPlayer.get(playerId);
+    if (cached && cached.seq === clientSeq) {
+      this.send(ctx, cached.ack);
+      return;
+    }
+
+    if (!room.authState || (room.status !== 'IN_GAME' && room.status !== 'PAUSED')) {
+      const ack: Extract<ServerMessage, { type: 'COMMAND_ACK' }> = {
+        type: 'COMMAND_ACK',
+        payload: {
+          clientSeq,
+          ok: false,
+          errorCode: 'GAME_NOT_ACTIVE',
+          message: 'Game is no longer active',
+        },
+      };
+      this.send(ctx, ack);
+      return;
+    }
+
+    if (room.status === 'PAUSED') {
+      const ack: Extract<ServerMessage, { type: 'COMMAND_ACK' }> = {
+        type: 'COMMAND_ACK',
+        payload: {
+          clientSeq,
+          ok: false,
+          errorCode: 'ROOM_PAUSED',
+          message: 'Game is paused waiting for disconnected player',
+        },
+      };
+      this.send(ctx, ack);
+      return;
+    }
+
+    // 2. 乐观并发锁校验：序章同步屏障指令豁免 expectedVersion 互斥，避免并行锁牌冲突
+    const isSyncBarrierCmd =
+      (room.authState.phase === 'PRELUDE_DRAFT' &&
+        (command.type === 'DRAFT_PICK_CARD' || command.type === 'DRAFT_CANCEL_LOCK')) ||
+      (room.authState.phase === 'PRELUDE_SPLIT' && command.type === 'SPLIT_LIBRARIES');
+
+    if (!isSyncBarrierCmd && expectedVersion !== room.stateVersion) {
+      const ack: Extract<ServerMessage, { type: 'COMMAND_ACK' }> = {
+        type: 'COMMAND_ACK',
+        payload: {
+          clientSeq,
+          ok: false,
+          errorCode: 'VERSION_CONFLICT',
+          message: `Expected stateVersion ${room.stateVersion}, got ${expectedVersion}`,
+        },
+      };
+      this.send(ctx, ack);
+      this.sendSnapshotToClient(room, ctx);
+      return;
+    }
+
+    // 3. 绑定权威身份并执行纯函数规则引擎
+    const boundCommand: PlayerCommand = { ...command, playerId };
+    const prevState = room.authState;
+    const prevVersion = room.stateVersion;
+    const prevCommandSeqNo = room.commandSeqNo;
+
+    const result = dispatch(prevState, boundCommand);
+    if (!result.ok) {
+      const ack: Extract<ServerMessage, { type: 'COMMAND_ACK' }> = {
+        type: 'COMMAND_ACK',
+        payload: {
+          clientSeq,
+          ok: false,
+          errorCode: result.errorCode,
+          message: result.message,
+        },
+      };
+      room.lastClientSeqByPlayer.set(playerId, { seq: clientSeq, ack });
+      this.send(ctx, ack);
+      return;
+    }
+
+    // 4. 信息熵安全 Undo 栈维护
+    const sameTurnPureAction =
+      result.undoSafe &&
+      prevState.phase === 'PLAYER_TURN' &&
+      result.state.phase === 'PLAYER_TURN' &&
+      prevState.activePlayerIndex === result.state.activePlayerIndex &&
+      prevState.interruptStack.length === 0 &&
+      result.state.interruptStack.length === 0;
+
+    if (sameTurnPureAction) {
+      room.undoStack.push({
+        version: prevVersion,
+        state: prevState,
+        commandSeqNo: prevCommandSeqNo,
+        actorPlayerId: playerId,
+      });
+      if (room.undoStack.length > MAX_UNDO_STACK) {
+        room.undoStack.shift();
+      }
+    } else {
+      // 任何抽牌、掷骰、换人、跨玩家中断或进入非回合阶段，立即清空 undoStack
+      room.undoStack = [];
+    }
+
+    // 5. 棋钟加秒（完成回合或响应中断后增加步进秒数）
+    if (
+      (boundCommand.type === 'END_TURN' || boundCommand.type === 'RESOLVE_INTERRUPT') &&
+      room.turnClockIncrementSec > 0
+    ) {
+      const curClock = room.playerClocks[playerId] ?? room.turnClockInitialSec;
+      room.playerClocks[playerId] = curClock + room.turnClockIncrementSec;
+    }
+
+    // 6. 提交状态变更并单事务落盘 SQLite (active_rooms + match_command_logs + 终局 matches)
+    const nextVersion = prevVersion + 1;
+    const nextSeqNo = prevCommandSeqNo + 1;
+    room.authState = result.state;
+    room.stateVersion = nextVersion;
+    room.commandSeqNo = nextSeqNo;
+    room.updatedAt = Date.now();
+
+    if (result.state.phase === 'GAME_OVER') {
+      room.status = 'FINISHED';
+      room.undoStack = [];
+    }
+
+    this.pushEventRing(room, prevVersion, nextVersion, result.events, result.state);
+    this.persistCommandCommit(room, nextSeqNo, boundCommand);
+
+    // 7. 返回成功 ACK 并按接收者视角分别投影下发 GAME_PATCH_EVENTS
+    const okAck: Extract<ServerMessage, { type: 'COMMAND_ACK' }> = {
+      type: 'COMMAND_ACK',
+      payload: { clientSeq, ok: true },
+    };
+    room.lastClientSeqByPlayer.set(playerId, { seq: clientSeq, ack: okAck });
+    this.send(ctx, okAck);
+
+    this.broadcastPatchToAll(room, prevVersion, nextVersion, result.events);
+    if (room.status === 'FINISHED') {
+      this.broadcastRoomUpdated(room);
+      this.broadcastLobbySnapshot();
+    } else {
+      this.driveBotTurns(room);
+    }
+  }
+
+  private handleUndoRequest(ctx: ClientSessionContext, targetVersion?: number): void {
+    const room = this.getClientRoom(ctx);
+    if (!room || !room.authState || room.status !== 'IN_GAME') return;
+
+    this.enqueueRoomWork(room, () => {
+      if (!room.authState || room.undoStack.length === 0) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: { errorCode: 'UNDO_UNAVAILABLE', message: 'No safe undo checkpoint available' },
+        });
+        return;
+      }
+
+      const state = room.authState;
+      const activePlayer = state.players[state.activePlayerIndex];
+      if (
+        state.phase !== 'PLAYER_TURN' ||
+        state.interruptStack.length > 0 ||
+        !activePlayer ||
+        activePlayer.id !== ctx.playerId
+      ) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: { errorCode: 'UNDO_FORBIDDEN', message: 'Only the active turn player can undo' },
+        });
+        return;
+      }
+
+      let checkpoint: UndoCheckpoint | undefined;
+      if (targetVersion !== undefined) {
+        const idx = room.undoStack.findIndex((c) => c.version === targetVersion);
+        if (idx === -1) {
+          this.send(ctx, {
+            type: 'ERROR',
+            payload: { errorCode: 'UNDO_UNAVAILABLE', message: 'Requested undo version not found' },
+          });
+          return;
+        }
+        checkpoint = room.undoStack[idx];
+        room.undoStack = room.undoStack.slice(0, idx);
+      } else {
+        checkpoint = room.undoStack.pop();
+      }
+
+      if (!checkpoint || checkpoint.actorPlayerId !== ctx.playerId) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: { errorCode: 'UNDO_FORBIDDEN', message: 'Undo checkpoint belongs to another player' },
+        });
+        return;
+      }
+
+      room.authState = checkpoint.state;
+      room.commandSeqNo = checkpoint.commandSeqNo;
+      room.stateVersion += 1;
+      room.eventRing = [];
+      room.updatedAt = Date.now();
+
+      this.db.runInTransaction(() => {
+        if (room.matchId) {
+          this.db.truncateMatchCommandLogsAfter(room.matchId, checkpoint.commandSeqNo);
+        }
+        this.persistRoomRaw(room);
+      });
+
+      this.broadcastSnapshotToAll(room, []);
+    });
+  }
+
+  private handleSyncRequest(ctx: ClientSessionContext, lastKnownVersion: number): void {
+    const room = this.getClientRoom(ctx);
+    if (!room || !room.authState) return;
+
+    const viewerId = this.getViewerIdForRoom(room, ctx.playerId);
+
+    // 若版本落在内存环形缓冲区间内，补发缺失的脱敏增量事件
+    if (lastKnownVersion > 0 && lastKnownVersion < room.stateVersion && room.eventRing.length > 0) {
+      const oldest = room.eventRing[0]!;
+      if (lastKnownVersion >= oldest.fromVersion) {
+        const missingEvents: DomainEvent[] = [];
+        for (const batch of room.eventRing) {
+          if (batch.toVersion > lastKnownVersion) {
+            missingEvents.push(
+              ...projectEventsForViewer(batch.events, viewerId, {
+                authState: batch.authStateAfter,
+              }),
+            );
+          }
+        }
+        const view = projectStateForViewer(room.authState, viewerId);
+        this.send(ctx, {
+          type: 'GAME_PATCH_EVENTS',
+          payload: {
+            fromVersion: lastKnownVersion,
+            stateVersion: room.stateVersion,
+            events: missingEvents,
+            view: view as unknown as Record<string, unknown>,
+            canUndo: this.canPlayerUndo(room, ctx.playerId),
+          },
+        });
+        return;
+      }
+    }
+
+    this.sendSnapshotToClient(room, ctx);
+  }
+
+  private handleChatSend(ctx: ClientSessionContext, text: string): void {
+    const room = this.getClientRoom(ctx);
+    if (!room) return;
+
+    const entry: RoomChatEntry = {
+      id: `chat_${randomBytes(4).toString('hex')}`,
+      senderId: ctx.playerId!,
+      senderName: ctx.nickname,
+      text,
+      ts: Date.now(),
+    };
+    room.recentChat.push(entry);
+    if (room.recentChat.length > MAX_CHAT_HISTORY) {
+      room.recentChat.shift();
+    }
+    this.persistRoom(room);
+
+    this.broadcastToRoom(room, {
+      type: 'CHAT_MESSAGE',
+      payload: entry,
+    });
+  }
+
+  private driveBotTurns(room: ActiveRoomRuntime): void {
+    if (room.status !== 'IN_GAME' || !room.authState) return;
+    const botIds = new Set(room.seats.filter((s) => s.isBot).map((s) => s.playerId));
+    if (botIds.size === 0) return;
+
+    let safety = 0;
+    while (room.status === 'IN_GAME' && room.authState && safety < 200) {
+      safety += 1;
+      const state = room.authState;
+      if (state.phase === 'GAME_OVER') break;
+
+      let actorBotId: string | null = null;
+      if (state.interruptStack.length > 0) {
+        const topTarget = state.interruptStack[state.interruptStack.length - 1]!.targetPlayerId;
+        if (botIds.has(topTarget)) actorBotId = topTarget;
+      } else if (state.phase === 'PRELUDE_DRAFT' && state.prelude) {
+        const waitingBot = state.players.find(
+          (p) => botIds.has(p.id) && state.prelude!.pendingDraftPicks[p.id] === null,
+        );
+        actorBotId = waitingBot?.id ?? null;
+      } else if (state.phase === 'PRELUDE_SPLIT' && state.prelude) {
+        const waitingBot = state.players.find(
+          (p) => botIds.has(p.id) && !state.prelude!.splitSubmitted[p.id],
+        );
+        actorBotId = waitingBot?.id ?? null;
+      } else {
+        const active = state.players[state.activePlayerIndex];
+        if (active && botIds.has(active.id)) actorBotId = active.id;
+      }
+
+      if (!actorBotId) break;
+
+      const legal = getLegalCommands(state, actorBotId);
+      if (legal.length === 0) break;
+      const preferred =
+        state.interruptStack.length === 0 && state.phase === 'PLAYER_TURN' && legal.length > 1
+          ? legal.filter(
+              (c) =>
+                c.type === 'SUMMON_CARD' ||
+                c.type === 'ACTIVATE_CARD' ||
+                c.type === 'USE_DIE_STAR',
+            )
+          : [];
+      const pool = preferred.length > 0 && nextRandomInt(room.botRng, 100) < 70 ? preferred : legal;
+      const cmd = pool[nextRandomInt(room.botRng, pool.length)]!;
+
+      const prevVersion = room.stateVersion;
+      const res = dispatch(state, cmd);
+      if (!res.ok) break;
+
+      const nextVersion = prevVersion + 1;
+      const nextSeqNo = room.commandSeqNo + 1;
+      room.authState = res.state;
+      room.stateVersion = nextVersion;
+      room.commandSeqNo = nextSeqNo;
+      room.undoStack = [];
+      room.updatedAt = Date.now();
+      if (res.state.phase === 'GAME_OVER') {
+        room.status = 'FINISHED';
+      }
+
+      this.pushEventRing(room, prevVersion, nextVersion, res.events, res.state);
+      this.persistCommandCommit(room, nextSeqNo, cmd);
+      this.broadcastPatchToAll(room, prevVersion, nextVersion, res.events);
+      if (room.status === 'FINISHED') {
+        this.broadcastRoomUpdated(room);
+        this.broadcastLobbySnapshot();
+      }
+    }
+  }
+
+  private persistCommandCommit(
+    room: ActiveRoomRuntime,
+    seqNo: number,
+    cmd: PlayerCommand,
+  ): void {
+    this.db.runInTransaction(() => {
+      if (room.matchId) {
+        this.db.appendMatchCommandLog({
+          matchId: room.matchId,
+          seqNo,
+          playerId: cmd.playerId,
+          commandType: cmd.type,
+          payloadJson: JSON.stringify(cmd),
+        });
+      }
+
+      if (room.authState?.phase === 'GAME_OVER' && room.matchId && room.authState.finalScores) {
+        const scores = room.authState.finalScores;
+        const winnerId = room.authState.winnerIds?.[0] ?? scores[0]?.playerId ?? null;
+        const matchPlayers: MatchPlayerRow[] = scores.map((s, idx) => {
+          const p = room.authState!.players.find((pl) => pl.id === s.playerId);
+          const seat = room.seats.find((st) => st.playerId === s.playerId);
+          return {
+            match_id: room.matchId!,
+            user_id: s.playerId,
+            seat_index: seat?.seatIndex ?? idx,
+            color: p?.color ?? 'blue',
+            final_prestige: s.totalPrestige,
+            crystals: s.crystals,
+            cards_in_play_count: s.cardsInPlayCount,
+            hand_penalty: s.handPenalty,
+            bonus_penalty: s.bonusPenalty,
+            rank: idx + 1,
+          };
+        });
+        this.db.finishMatch(room.matchId, winnerId, Date.now(), matchPlayers);
+      }
+
+      this.persistRoomRaw(room);
+    });
+  }
+
+  private persistRoom(room: ActiveRoomRuntime): void {
+    room.updatedAt = Date.now();
+    this.persistRoomRaw(room);
+  }
+
+  private persistRoomRaw(room: ActiveRoomRuntime): void {
+    const payload: PersistedRoomPayload = {
+      roomName: room.roomName,
+      seats: room.seats,
+      spectators: room.spectators,
+      playerClocks: room.playerClocks,
+      turnClockInitialSec: room.turnClockInitialSec,
+      turnClockIncrementSec: room.turnClockIncrementSec,
+      matchId: room.matchId,
+      commandSeqNo: room.commandSeqNo,
+      recentChat: room.recentChat,
+      authState: room.authState,
+    };
+
+    this.db.upsertActiveRoom({
+      room_id: room.roomId,
+      room_code: room.roomCode,
+      host_id: room.hostId,
+      status: room.status,
+      password_hash: room.passwordHash,
+      config_json: JSON.stringify(room.config),
+      state_version: room.stateVersion,
+      state_json: JSON.stringify(payload),
+      updated_at: room.updatedAt,
+    });
+  }
+
+  private pushEventRing(
+    room: ActiveRoomRuntime,
+    fromVersion: number,
+    toVersion: number,
+    events: DomainEvent[],
+    authStateAfter: GameState,
+  ): void {
+    room.eventRing.push({ fromVersion, toVersion, events, authStateAfter });
+    if (room.eventRing.length > RING_BUFFER_LIMIT) {
+      room.eventRing.shift();
+    }
+  }
+
+  private enqueueRoomWork(room: ActiveRoomRuntime, task: () => void): void {
+    room.commandQueue.push(task);
+    if (room.drainingQueue) return;
+    room.drainingQueue = true;
+    try {
+      while (room.commandQueue.length > 0) {
+        const next = room.commandQueue.shift()!;
+        next();
+      }
+    } finally {
+      room.drainingQueue = false;
+    }
+  }
+
+  private broadcastRoomUpdated(room: ActiveRoomRuntime): void {
+    const snapshot = this.toPublicSnapshot(room);
+    this.broadcastToRoom(room, {
+      type: 'ROOM_UPDATED',
+      payload: { room: snapshot as unknown as Record<string, unknown> },
+    });
+  }
+
+  private broadcastSnapshotToAll(room: ActiveRoomRuntime, rawEvents: DomainEvent[]): void {
+    if (!room.authState) return;
+    for (const client of this.getConnectedClientsInRoom(room.roomId)) {
+      this.sendSnapshotToClient(room, client, rawEvents);
+    }
+  }
+
+  private sendSnapshotToClient(
+    room: ActiveRoomRuntime,
+    client: ClientSessionContext,
+    rawEvents?: DomainEvent[],
+  ): void {
+    if (!room.authState) return;
+    const viewerId = this.getViewerIdForRoom(room, client.playerId);
+    const view = projectStateForViewer(room.authState, viewerId);
+    const eventsToProject =
+      rawEvents ??
+      room.eventRing.flatMap((batch) =>
+        projectEventsForViewer(batch.events, viewerId, { authState: batch.authStateAfter }),
+      );
+    const recentEvents = rawEvents
+      ? projectEventsForViewer(rawEvents, viewerId, { authState: room.authState })
+      : eventsToProject;
+
+    this.send(client, {
+      type: 'GAME_STATE_SNAPSHOT',
+      payload: {
+        stateVersion: room.stateVersion,
+        view: view as unknown as Record<string, unknown>,
+        recentEvents,
+        canUndo: this.canPlayerUndo(room, client.playerId),
+      },
+    });
+  }
+
+  private broadcastPatchToAll(
+    room: ActiveRoomRuntime,
+    fromVersion: number,
+    toVersion: number,
+    rawEvents: DomainEvent[],
+  ): void {
+    if (!room.authState) return;
+    for (const client of this.getConnectedClientsInRoom(room.roomId)) {
+      const viewerId = this.getViewerIdForRoom(room, client.playerId);
+      const view = projectStateForViewer(room.authState, viewerId);
+      const events = projectEventsForViewer(rawEvents, viewerId, { authState: room.authState });
+      this.send(client, {
+        type: 'GAME_PATCH_EVENTS',
+        payload: {
+          fromVersion,
+          stateVersion: toVersion,
+          events,
+          view: view as unknown as Record<string, unknown>,
+          canUndo: this.canPlayerUndo(room, client.playerId),
+        },
+      });
+    }
+  }
+
+  private canPlayerUndo(room: ActiveRoomRuntime, playerId: string | null): boolean {
+    if (!playerId || !room.authState || room.undoStack.length === 0) return false;
+    if (room.authState.phase !== 'PLAYER_TURN' || room.authState.interruptStack.length > 0) {
+      return false;
+    }
+    const active = room.authState.players[room.authState.activePlayerIndex];
+    const top = room.undoStack[room.undoStack.length - 1];
+    return Boolean(active && top && active.id === playerId && top.actorPlayerId === playerId);
+  }
+
+  private getViewerIdForRoom(room: ActiveRoomRuntime, playerId: string | null): string | null {
+    if (!playerId) return null;
+    const isSeated = room.seats.some((s) => s.playerId === playerId);
+    return isSeated ? playerId : null;
+  }
+
+  private areAllHumanSeatsOnline(room: ActiveRoomRuntime): boolean {
+    return room.seats.every((s) => s.isBot || s.online);
+  }
+
+  private requireHostInWaiting(ctx: ClientSessionContext): ActiveRoomRuntime | null {
+    const room = this.getClientRoom(ctx);
+    if (!room) {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: { errorCode: 'NOT_IN_ROOM', message: 'You are not in a room' },
+      });
+      return null;
+    }
+    if (room.hostId !== ctx.playerId) {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: { errorCode: 'FORBIDDEN', message: 'Only the host can perform this action' },
+      });
+      return null;
+    }
+    if (room.status !== 'WAITING') {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: {
+          errorCode: 'INVALID_ROOM_STATUS',
+          message: 'Action only allowed while room is WAITING',
+        },
+      });
+      return null;
+    }
+    return room;
+  }
+
+  private getClientRoom(ctx: ClientSessionContext): ActiveRoomRuntime | null {
+    if (!ctx.roomId) return null;
+    return this.roomsById.get(ctx.roomId) ?? null;
+  }
+
+  private getConnectedClientsInRoom(roomId: string): ClientSessionContext[] {
+    const clients: ClientSessionContext[] = [];
+    for (const ctx of this.connectionsById.values()) {
+      if (ctx.roomId === roomId && ctx.conn.isOpen) {
+        clients.push(ctx);
+      }
+    }
+    return clients;
+  }
+
+  private broadcastToRoom(room: ActiveRoomRuntime, msg: ServerMessage): void {
+    const encoded = JSON.stringify(msg);
+    for (const client of this.getConnectedClientsInRoom(room.roomId)) {
+      client.conn.send(encoded);
+    }
+  }
+
+  private send(ctx: ClientSessionContext, msg: ServerMessage): void {
+    if (ctx.conn.isOpen) {
+      ctx.conn.send(JSON.stringify(msg));
+    }
+  }
+
+  private getLobbySubscribers(): ClientSessionContext[] {
+    const subscribers: ClientSessionContext[] = [];
+    for (const ctx of this.activeConnByUserId.values()) {
+      if (!ctx.authenticated || !ctx.conn.isOpen) continue;
+      if (!ctx.roomId) {
+        subscribers.push(ctx);
+        continue;
+      }
+      const room = this.roomsById.get(ctx.roomId);
+      if (!room || room.status === 'WAITING' || room.status === 'FINISHED' || room.status === 'CLOSED') {
+        subscribers.push(ctx);
+      }
+    }
+    return subscribers;
+  }
+
+  private broadcastToLobbySubscribers(msg: ServerMessage): void {
+    const encoded = JSON.stringify(msg);
+    for (const client of this.getLobbySubscribers()) {
+      client.conn.send(encoded);
+    }
+  }
+
+  private broadcastLobbySnapshot(): void {
+    const subscribers = this.getLobbySubscribers();
+    if (subscribers.length === 0) return;
+    const encoded = JSON.stringify({
+      type: 'LOBBY_SNAPSHOT',
+      payload: this.getLobbySnapshot(),
+    } satisfies ServerMessage);
+    for (const client of subscribers) {
+      client.conn.send(encoded);
+    }
+  }
+
+  private toPublicSnapshot(room: ActiveRoomRuntime): RoomPublicSnapshot {
+    return {
+      roomId: room.roomId,
+      roomCode: room.roomCode,
+      roomName: room.roomName,
+      hostId: room.hostId,
+      status: room.status,
+      hasPassword: room.passwordHash !== null,
+      config: room.config,
+      seats: room.seats.map((s) => ({ ...s })),
+      spectators: room.spectators.map((s) => ({ ...s })),
+      turnClockInitialSec: room.turnClockInitialSec,
+      turnClockIncrementSec: room.turnClockIncrementSec,
+      stateVersion: room.stateVersion,
+      matchId: room.matchId,
+      recentChat: room.recentChat.slice(-MAX_CHAT_HISTORY),
+    };
+  }
+
+  private generateUniqueRoomCode(): string {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const bytes = randomBytes(6);
+      let code = '';
+      for (let i = 0; i < 6; i++) {
+        code += ROOM_CODE_ALPHABET[bytes[i]! % ROOM_CODE_ALPHABET.length]!;
+      }
+      if (!this.roomIdByCode.has(code)) {
+        return code;
+      }
+    }
+    return randomBytes(3).toString('hex').toUpperCase();
+  }
+}
