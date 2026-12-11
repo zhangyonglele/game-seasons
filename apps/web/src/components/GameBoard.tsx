@@ -49,6 +49,7 @@ import { HandCardTray } from './HandCardTray';
 import { InterruptModalRouter } from './InterruptModalRouter';
 import { OnlineChatDrawer } from './OnlineChatDrawer';
 import { PeekableModal } from './PeekableModal';
+import { PlayerLatencyBadge } from './PlayerLatencyBadge';
 import { PowerCard } from './PowerCard';
 import { PreludeStage } from './PreludeStage';
 import { SeasonDieView } from './SeasonDieView';
@@ -184,6 +185,16 @@ export function GameBoard({ state }: Props) {
     ? state.players.find((p) => p.id === online.playerId) ?? null
     : null;
   const isSpectator = isOnlineMatch && onlineSeatedPlayer === null;
+  const getOnlinePlayerNetwork = (playerId: string) => {
+    const seat = online.room?.seats.find((s) => s.playerId === playerId);
+    const isSelf = playerId === online.playerId;
+    const isOnline = seat ? seat.online : isSelf ? online.status === 'CONNECTED' : true;
+    const latencyMs =
+      online.playerLatencies[playerId] ??
+      seat?.latencyMs ??
+      (isSelf ? online.myLatencyMs : null);
+    return { isOnline, latencyMs };
+  };
   const firstHuman = state.players.find((p) => !botPlayerIds.has(p.id)) ?? state.players[0]!;
   const viewerPlayer = isOnlineMatch
     ? onlineSeatedPlayer ?? state.players[0]!
@@ -655,6 +666,7 @@ export function GameBoard({ state }: Props) {
             const isOppActing = expectedActorId === opp.id;
             const oppDie = state.board.currentRoundDice.find((d) => d.id === opp.selectedDieId);
             const oppCap = getReserveCapacity(createRuleContext(state), opp);
+            const oppNetwork = isOnlineMatch ? getOnlinePlayerNetwork(opp.id) : null;
             return (
               <div
                 key={opp.id}
@@ -665,23 +677,26 @@ export function GameBoard({ state }: Props) {
                     : 'border-slate-700/70'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${COLOR_DOT[opp.color]}`} />
-                    <span className="text-sm font-bold text-white truncate">{opp.name}</span>
-                    {botPlayerIds.has(opp.id) && <Bot className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
-                    {isOnlineMatch && !botPlayerIds.has(opp.id) && (
-                      <span
-                        title={
-                          online.room?.seats.find((s) => s.playerId === opp.id)?.online
-                            ? '在线'
-                            : '已掉线（保护中）'
-                        }
-                        className={`w-2 h-2 rounded-full shrink-0 ${
-                          online.room?.seats.find((s) => s.playerId === opp.id)?.online
-                            ? 'bg-emerald-400'
-                            : 'bg-rose-500 animate-pulse'
-                        }`}
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${COLOR_DOT[opp.color]}`} />
+                      <span className="text-sm font-bold text-white truncate">{opp.name}</span>
+                      {botPlayerIds.has(opp.id) && <Bot className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
+                      {isOnlineMatch && !botPlayerIds.has(opp.id) && oppNetwork && (
+                        <span
+                          title={oppNetwork.isOnline ? '在线' : '已掉线（保护中）'}
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            oppNetwork.isOnline ? 'bg-emerald-400' : 'bg-rose-500 animate-pulse'
+                          }`}
+                        />
+                      )}
+                    </div>
+                    {isOnlineMatch && !botPlayerIds.has(opp.id) && oppNetwork && (
+                      <PlayerLatencyBadge
+                        latencyMs={oppNetwork.latencyMs}
+                        online={oppNetwork.isOnline}
+                        className="mt-0.5 pl-[18px]"
                       />
                     )}
                   </div>
@@ -960,10 +975,22 @@ export function GameBoard({ state }: Props) {
               data-tutorial-target="player-panel"
               className="col-span-4 xl:col-span-3 flex flex-col justify-between bg-slate-900/80 border border-slate-800 rounded-2xl p-3 overflow-hidden"
             >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className={`w-3 h-3 rounded-full shrink-0 ${COLOR_DOT[viewerPlayer.color]}`} />
-                  <span className="font-bold text-sm text-white truncate">{viewerPlayer.name}</span>
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className={`w-3 h-3 rounded-full shrink-0 ${COLOR_DOT[viewerPlayer.color]}`} />
+                    <span className="font-bold text-sm text-white truncate">{viewerPlayer.name}</span>
+                  </div>
+                  {isOnlineMatch && !botPlayerIds.has(viewerPlayer.id) && (() => {
+                    const viewerNetwork = getOnlinePlayerNetwork(viewerPlayer.id);
+                    return (
+                      <PlayerLatencyBadge
+                        latencyMs={viewerNetwork.latencyMs}
+                        online={viewerNetwork.isOnline}
+                        className="mt-0.5 pl-5"
+                      />
+                    );
+                  })()}
                 </div>
                 <CrystalBadge value={viewerPlayer.crystals} size="md" />
               </div>

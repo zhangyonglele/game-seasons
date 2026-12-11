@@ -13,6 +13,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useState } from 'react';
+import { PlayerLatencyBadge } from '../PlayerLatencyBadge';
 import {
   DIFFICULTY_META,
   MageAvatar,
@@ -25,10 +26,16 @@ import {
 interface RoomTableCardProps {
   room: LobbyRoomSummary;
   myPlayerId: string | null;
+  playerLatencies?: Record<string, number>;
   onJoin: (roomCode: string, password?: string, asSpectator?: boolean) => void;
 }
 
-export function RoomTableCard({ room, myPlayerId, onJoin }: RoomTableCardProps) {
+export function RoomTableCard({
+  room,
+  myPlayerId,
+  playerLatencies = {},
+  onJoin,
+}: RoomTableCardProps) {
   const [promptMode, setPromptMode] = useState<null | 'play' | 'spectate'>(null);
   const [passwordInput, setPasswordInput] = useState('');
 
@@ -187,17 +194,20 @@ export function RoomTableCard({ room, myPlayerId, onJoin }: RoomTableCardProps) 
                           />
                         )}
                       </div>
-                      <div className="text-[10px] text-slate-400 flex items-center gap-1">
+                      <div className="text-[10px] text-slate-400 flex items-center gap-1 flex-wrap">
                         <span className={theme.accentTextClass}>{theme.seasonName}</span>
                         <span>·</span>
-                        {isMe ? (
-                          <span className="text-emerald-300 font-semibold">我</span>
-                        ) : seat.isBot ? (
+                        {isMe && <span className="text-emerald-300 font-semibold">我</span>}
+                        {seat.isBot ? (
                           <span>AI 傀儡</span>
-                        ) : seat.online ? (
-                          <span>在线</span>
                         ) : (
-                          <span className="text-rose-300">离线</span>
+                          <>
+                            {isMe && <span>·</span>}
+                            <PlayerLatencyBadge
+                              latencyMs={playerLatencies[seat.playerId] ?? seat.latencyMs}
+                              online={seat.online}
+                            />
+                          </>
                         )}
                       </div>
                     </div>

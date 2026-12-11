@@ -27,6 +27,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { PlayerLatencyBadge, getLatencyQuality } from '../PlayerLatencyBadge';
 import {
   DIFFICULTY_META,
   MageAvatar,
@@ -40,6 +41,7 @@ import {
 interface WaitingTableViewProps {
   room: RoomPublicSnapshot;
   myPlayerId: string | null;
+  playerLatencies: Record<string, number>;
   chatMessages: RoomChatEntry[];
   lobbyPlayers: LobbyPlayerPresence[];
   onLeave: () => void;
@@ -55,6 +57,7 @@ interface WaitingTableViewProps {
 export function WaitingTableView({
   room,
   myPlayerId,
+  playerLatencies,
   chatMessages,
   lobbyPlayers,
   onLeave,
@@ -278,6 +281,12 @@ export function WaitingTableView({
                 }
 
                 const isMe = seat.playerId === myPlayerId;
+                const seatLatency = seat.isBot
+                  ? null
+                  : (playerLatencies[seat.playerId] ?? seat.latencyMs ?? null);
+                const seatQuality = seat.isBot
+                  ? null
+                  : getLatencyQuality(seatLatency, seat.online);
                 return (
                   <div
                     key={seat.playerId}
@@ -310,6 +319,13 @@ export function WaitingTableView({
                               </span>
                             )}
                           </div>
+                          {!seat.isBot && (
+                            <PlayerLatencyBadge
+                              latencyMs={seatLatency}
+                              online={seat.online}
+                              className="mt-0.5"
+                            />
+                          )}
                           <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                             <span className={`text-[10px] font-bold ${theme.accentTextClass}`}>
                               {theme.seatLabel}
@@ -352,7 +368,7 @@ export function WaitingTableView({
 
                     <div className="flex items-center justify-between pt-3 mt-2 border-t border-white/5">
                       <span className="text-[11px] text-slate-400">
-                        {seat.isBot ? '随时可战' : seat.online ? '连接稳定' : '暂时离线'}
+                        {seat.isBot ? '随时可战' : seatQuality?.connectionLabel ?? '连接稳定'}
                       </span>
                       <span
                         className={`inline-flex items-center gap-1 text-xs font-extrabold px-2.5 py-0.5 rounded-full border ${
@@ -546,6 +562,11 @@ export function WaitingTableView({
                           <span>{p.nickname}</span>
                           {isMe && <span className="text-[10px] text-emerald-300">(我)</span>}
                         </div>
+                        <PlayerLatencyBadge
+                          latencyMs={playerLatencies[p.playerId] ?? p.latencyMs}
+                          online
+                          className="mt-0.5"
+                        />
                         {p.roomCode && (
                           <div className="text-[10px] text-slate-400 truncate">
                             {p.roomName ?? `#${p.roomCode}`}

@@ -26,6 +26,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { resolveDefaultWebSocketUrl } from '../adapters/WebSocketAdapter';
 import { useGameStore } from '../store/gameStore';
+import { PlayerLatencyBadge } from './PlayerLatencyBadge';
 import { CreateRoomModal } from './lobby/CreateRoomModal';
 import { RoomTableCard } from './lobby/RoomTableCard';
 import { WaitingTableView } from './lobby/WaitingTableView';
@@ -292,18 +293,25 @@ export function OnlineLobbyScreen() {
                     </button>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNameDraft(activeNickname);
-                      setEditingName(true);
-                    }}
-                    className="inline-flex items-center gap-1.5 text-xs font-bold text-white hover:text-amber-200 cursor-pointer"
-                    title="点击修改联机昵称"
-                  >
-                    <span className="max-w-[120px] truncate">{activeNickname}</span>
-                    <Pencil className="w-3 h-3 text-slate-400" />
-                  </button>
+                  <div className="min-w-0 flex flex-col">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNameDraft(activeNickname);
+                        setEditingName(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-white hover:text-amber-200 cursor-pointer"
+                      title="点击修改联机昵称"
+                    >
+                      <span className="max-w-[120px] truncate">{activeNickname}</span>
+                      <Pencil className="w-3 h-3 text-slate-400" />
+                    </button>
+                    <PlayerLatencyBadge
+                      latencyMs={online.myLatencyMs}
+                      online={online.status === 'CONNECTED'}
+                      className="mt-0.5"
+                    />
+                  </div>
                 )}
               </div>
             )}
@@ -666,6 +674,7 @@ export function OnlineLobbyScreen() {
                         key={r.roomId}
                         room={r}
                         myPlayerId={online.playerId}
+                        playerLatencies={online.playerLatencies}
                         onJoin={(code, pwd, spec) => joinOnlineRoom(code, pwd, Boolean(spec))}
                       />
                     ))}
@@ -801,6 +810,11 @@ export function OnlineLobbyScreen() {
                                   </span>
                                 )}
                               </div>
+                              <PlayerLatencyBadge
+                                latencyMs={online.playerLatencies[p.playerId] ?? p.latencyMs}
+                                online
+                                className="mt-0.5"
+                              />
                               <div className="text-[10px] text-slate-400 truncate mt-0.5">
                                 {p.roomCode
                                   ? `${p.roomName ?? '牌桌'} · #${p.roomCode}`
@@ -902,6 +916,7 @@ export function OnlineLobbyScreen() {
           <WaitingTableView
             room={room}
             myPlayerId={online.playerId}
+            playerLatencies={online.playerLatencies}
             chatMessages={online.chatMessages}
             lobbyPlayers={online.lobbyPlayers}
             onLeave={leaveOnlineRoom}

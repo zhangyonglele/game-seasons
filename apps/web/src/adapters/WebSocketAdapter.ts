@@ -39,6 +39,8 @@ export interface OnlineClientSnapshot {
   canUndo: boolean;
   playerClocks: Record<string, number>;
   clockActivePlayerIds: string[];
+  myLatencyMs: number | null;
+  playerLatencies: Record<string, number>;
   chatMessages: RoomChatEntry[];
   lastError: string | null;
 }
@@ -53,8 +55,17 @@ export interface WsLike {
 export type WsFactory = (url: string) => WsLike;
 
 const BACKOFF_DELAYS_MS = [1000, 2000, 4000, 8000];
+const INITIAL_PING_DELAY_MS = 200;
+const INITIAL_LATENCY_REPORT_DELAY_MS = 250;
+const PING_INTERVAL_MS = 4_000;
 const SESSION_TOKEN_KEY = 'seasons_online_session_token';
 const NICKNAME_KEY = 'seasons_online_nickname';
+
+function nowMonotonicMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
 
 function safeStorageGet(key: string): string | null {
   try {
@@ -86,6 +97,11 @@ export class WebSocketAdapter implements GameClientAdapter {
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private initialPingTimer: ReturnType<typeof setTimeout> | null = null;
+  private initialReportTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingPings = new Map<number, number>();
+  private lastPingTs = 0;
+  private hasReportedLatencyToServer = false;
 
   private clientSeq = 1;
   private logIdSeq = 0;
@@ -106,6 +122,8 @@ export class WebSocketAdapter implements GameClientAdapter {
     canUndo: false,
     playerClocks: {},
     clockActivePlayerIds: [],
+    myLatencyMs: null,
+    playerLatencies: {},
     chatMessages: [],
     lastError: null,
   };
@@ -220,10 +238,7 @@ export class WebSocketAdapter implements GameClientAdapter {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (this.pingTimer !== null) {
-      clearInterval(this.pingTimer);
-      this.pingTimer = null;
-    }
+    this.clearPingTimers();
     if (this.ws) {
       try {
         this.ws.close(1000, 'Client disconnect');
@@ -245,6 +260,8 @@ export class WebSocketAdapter implements GameClientAdapter {
       canUndo: false,
       playerClocks: {},
       clockActivePlayerIds: [],
+      myLatencyMs: null,
+      playerLatencies: {},
       chatMessages: [],
     });
   }
@@ -380,7 +397,51 @@ export class WebSocketAdapter implements GameClientAdapter {
     });
   }
 
+  sendPing(): void {
+    if (!this.ws || this.ws.readyState !== 1) return;
+    let ts = Date.now();
+    if (ts <= this.lastPingTs) {
+      ts = this.lastPingTs + 1;
+    }
+    this.lastPingTs = ts;
+    this.pendingPings.set(ts, nowMonotonicMs());
+    if (this.pendingPings.size > 12) {
+      const oldestKey = this.pendingPings.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.pendingPings.delete(oldestKey);
+      }
+    }
+    const rttMs = this.snapshot.myLatencyMs;
+    if (rttMs !== null && this.snapshot.playerId) {
+      this.hasReportedLatencyToServer = true;
+    }
+    this.sendRaw({
+      type: 'PING',
+      payload: {
+        ts,
+        ...(rttMs !== null ? { rttMs } : {}),
+      },
+    });
+  }
+
   // ---- 内部连接与协议解包 ----
+
+  private clearPingTimers(): void {
+    if (this.pingTimer !== null) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.initialPingTimer !== null) {
+      clearTimeout(this.initialPingTimer);
+      this.initialPingTimer = null;
+    }
+    if (this.initialReportTimer !== null) {
+      clearTimeout(this.initialReportTimer);
+      this.initialReportTimer = null;
+    }
+    this.pendingPings.clear();
+    this.hasReportedLatencyToServer = false;
+  }
 
   private openSocket(): void {
     if (this.ws) {
@@ -408,12 +469,14 @@ export class WebSocketAdapter implements GameClientAdapter {
         },
       });
 
-      if (this.pingTimer !== null) clearInterval(this.pingTimer);
+      this.clearPingTimers();
+      this.initialPingTimer = setTimeout(() => {
+        this.initialPingTimer = null;
+        this.sendPing();
+      }, INITIAL_PING_DELAY_MS);
       this.pingTimer = setInterval(() => {
-        if (this.ws && this.ws.readyState === 1) {
-          this.sendRaw({ type: 'PING', payload: { ts: Date.now() } });
-        }
-      }, 25_000);
+        this.sendPing();
+      }, PING_INTERVAL_MS);
     });
 
     ws.addEventListener('message', (ev) => {
@@ -429,19 +492,16 @@ export class WebSocketAdapter implements GameClientAdapter {
     ws.addEventListener('close', () => {
       if (this.ws !== ws) return;
       this.ws = null;
-      if (this.pingTimer !== null) {
-        clearInterval(this.pingTimer);
-        this.pingTimer = null;
-      }
+      this.clearPingTimers();
       if (!this.shouldReconnect) {
-        this.patchSnapshot({ status: 'DISCONNECTED' });
+        this.patchSnapshot({ status: 'DISCONNECTED', myLatencyMs: null });
         return;
       }
 
       const delay =
         BACKOFF_DELAYS_MS[Math.min(this.reconnectAttempt, BACKOFF_DELAYS_MS.length - 1)]!;
       this.reconnectAttempt += 1;
-      this.patchSnapshot({ status: 'RECONNECTING' });
+      this.patchSnapshot({ status: 'RECONNECTING', myLatencyMs: null });
       this.reconnectTimer = setTimeout(() => {
         this.reconnectTimer = null;
         if (this.shouldReconnect) {
@@ -464,10 +524,18 @@ export class WebSocketAdapter implements GameClientAdapter {
         if (resolvedNickname) {
           safeStorageSet(NICKNAME_KEY, resolvedNickname);
         }
+        const nextLatencies =
+          this.snapshot.myLatencyMs !== null
+            ? {
+                ...this.snapshot.playerLatencies,
+                [msg.payload.playerId]: this.snapshot.myLatencyMs,
+              }
+            : this.snapshot.playerLatencies;
         this.patchSnapshot({
           playerId: msg.payload.playerId,
           sessionToken: msg.payload.sessionToken,
           nickname: resolvedNickname,
+          playerLatencies: nextLatencies,
           lastError: null,
         });
         // 若断线前已有版本号且服务端提示仍在原房，主动发 SYNC_REQUEST 追帧
@@ -478,11 +546,41 @@ export class WebSocketAdapter implements GameClientAdapter {
       }
 
       case 'LOBBY_SNAPSHOT': {
+        const myId = this.snapshot.playerId;
+        const nextLatencies: Record<string, number> = { ...this.snapshot.playerLatencies };
+        for (const p of msg.payload.players) {
+          if (p.latencyMs !== undefined) {
+            nextLatencies[p.playerId] = p.latencyMs;
+          }
+        }
+        for (const r of msg.payload.rooms) {
+          for (const s of r.seats) {
+            if (!s.isBot && s.online && s.latencyMs !== undefined) {
+              nextLatencies[s.playerId] = s.latencyMs;
+            }
+          }
+        }
+        if (myId && this.snapshot.myLatencyMs !== null) {
+          nextLatencies[myId] = this.snapshot.myLatencyMs;
+        }
+        const players = msg.payload.players.map((p) => {
+          const ms = nextLatencies[p.playerId];
+          return ms !== undefined ? { ...p, latencyMs: ms } : p;
+        });
+        const rooms = msg.payload.rooms.map((r) => ({
+          ...r,
+          seats: r.seats.map((s) => {
+            if (s.isBot || !s.online) return s;
+            const ms = nextLatencies[s.playerId];
+            return ms !== undefined ? { ...s, latencyMs: ms } : s;
+          }),
+        }));
         this.patchSnapshot({
-          lobbyRooms: msg.payload.rooms,
-          lobbyPlayers: msg.payload.players,
+          lobbyRooms: rooms,
+          lobbyPlayers: players,
           lobbyChatMessages: msg.payload.lobbyChat,
           lobbyLastUpdatedAt: msg.payload.serverTs,
+          playerLatencies: nextLatencies,
         });
         break;
       }
@@ -498,10 +596,35 @@ export class WebSocketAdapter implements GameClientAdapter {
       }
 
       case 'ROOM_UPDATED': {
-        const room = msg.payload.room as unknown as RoomPublicSnapshot;
+        const rawRoom = msg.payload.room as unknown as RoomPublicSnapshot;
+        const myId = this.snapshot.playerId;
+        const nextLatencies: Record<string, number> = { ...this.snapshot.playerLatencies };
+        for (const s of rawRoom.seats) {
+          if (s.isBot) continue;
+          if (!s.online) {
+            delete nextLatencies[s.playerId];
+          } else if (s.latencyMs !== undefined) {
+            nextLatencies[s.playerId] = s.latencyMs;
+          }
+        }
+        if (myId && this.snapshot.myLatencyMs !== null) {
+          nextLatencies[myId] = this.snapshot.myLatencyMs;
+        }
+        const room: RoomPublicSnapshot = {
+          ...rawRoom,
+          seats: rawRoom.seats.map((s) => {
+            if (s.isBot || !s.online) {
+              const { latencyMs: _drop, ...rest } = s;
+              return rest;
+            }
+            const ms = nextLatencies[s.playerId];
+            return ms !== undefined ? { ...s, latencyMs: ms } : s;
+          }),
+        };
         const resetGame = room.status === 'WAITING';
         this.patchSnapshot({
           room,
+          playerLatencies: nextLatencies,
           chatMessages: room.recentChat ?? this.snapshot.chatMessages,
           ...(resetGame
             ? {
@@ -564,16 +687,22 @@ export class WebSocketAdapter implements GameClientAdapter {
 
       case 'PLAYER_PRESENCE': {
         if (!this.snapshot.room) break;
+        const nextLatencies = { ...this.snapshot.playerLatencies };
+        if (!msg.payload.online) {
+          delete nextLatencies[msg.payload.playerId];
+        }
         const nextSeats = this.snapshot.room.seats.map((s) =>
           s.playerId === msg.payload.playerId
             ? {
                 ...s,
                 online: msg.payload.online,
                 reconnectDeadlineTs: msg.payload.reconnectDeadlineTs,
+                ...(!msg.payload.online ? { latencyMs: undefined } : {}),
               }
             : s,
         );
         this.patchSnapshot({
+          playerLatencies: nextLatencies,
           room: {
             ...this.snapshot.room,
             seats: nextSeats,
@@ -602,8 +731,98 @@ export class WebSocketAdapter implements GameClientAdapter {
         break;
       }
 
-      case 'PONG':
+      case 'PLAYER_LATENCIES': {
+        const myId = this.snapshot.playerId;
+        const nextLatencies: Record<string, number> = { ...this.snapshot.playerLatencies };
+        for (const [pid, ms] of Object.entries(msg.payload.latencies)) {
+          if (pid === myId && this.snapshot.myLatencyMs !== null) {
+            nextLatencies[pid] = this.snapshot.myLatencyMs;
+          } else {
+            nextLatencies[pid] = ms;
+          }
+        }
+        const nextRoom = this.snapshot.room
+          ? {
+              ...this.snapshot.room,
+              seats: this.snapshot.room.seats.map((s) => {
+                if (s.isBot || !s.online) return s;
+                const ms = nextLatencies[s.playerId];
+                return ms !== undefined ? { ...s, latencyMs: ms } : s;
+              }),
+            }
+          : null;
+        const nextLobbyPlayers = this.snapshot.lobbyPlayers.map((p) => {
+          const ms = nextLatencies[p.playerId];
+          return ms !== undefined ? { ...p, latencyMs: ms } : p;
+        });
+        const nextLobbyRooms = this.snapshot.lobbyRooms.map((r) => ({
+          ...r,
+          seats: r.seats.map((s) => {
+            if (s.isBot || !s.online) return s;
+            const ms = nextLatencies[s.playerId];
+            return ms !== undefined ? { ...s, latencyMs: ms } : s;
+          }),
+        }));
+        this.patchSnapshot({
+          playerLatencies: nextLatencies,
+          room: nextRoom,
+          lobbyPlayers: nextLobbyPlayers,
+          lobbyRooms: nextLobbyRooms,
+        });
         break;
+      }
+
+      case 'PONG': {
+        const startedAt = this.pendingPings.get(msg.payload.ts);
+        this.pendingPings.delete(msg.payload.ts);
+        const rawRtt =
+          startedAt !== undefined
+            ? nowMonotonicMs() - startedAt
+            : Date.now() - msg.payload.ts;
+        const rttMs = Math.max(0, Math.min(99999, Math.round(rawRtt)));
+        const myId = this.snapshot.playerId;
+        const nextLatencies = myId
+          ? { ...this.snapshot.playerLatencies, [myId]: rttMs }
+          : this.snapshot.playerLatencies;
+        const nextRoom =
+          myId && this.snapshot.room
+            ? {
+                ...this.snapshot.room,
+                seats: this.snapshot.room.seats.map((s) =>
+                  s.playerId === myId && !s.isBot && s.online ? { ...s, latencyMs: rttMs } : s,
+                ),
+              }
+            : this.snapshot.room;
+        const nextLobbyPlayers = myId
+          ? this.snapshot.lobbyPlayers.map((p) =>
+              p.playerId === myId ? { ...p, latencyMs: rttMs } : p,
+            )
+          : this.snapshot.lobbyPlayers;
+        const nextLobbyRooms = myId
+          ? this.snapshot.lobbyRooms.map((r) => ({
+              ...r,
+              seats: r.seats.map((s) =>
+                s.playerId === myId && !s.isBot && s.online ? { ...s, latencyMs: rttMs } : s,
+              ),
+            }))
+          : this.snapshot.lobbyRooms;
+
+        this.patchSnapshot({
+          myLatencyMs: rttMs,
+          playerLatencies: nextLatencies,
+          room: nextRoom,
+          lobbyPlayers: nextLobbyPlayers,
+          lobbyRooms: nextLobbyRooms,
+        });
+
+        if (!this.hasReportedLatencyToServer && myId && this.initialReportTimer === null) {
+          this.initialReportTimer = setTimeout(() => {
+            this.initialReportTimer = null;
+            this.sendPing();
+          }, INITIAL_LATENCY_REPORT_DELAY_MS);
+        }
+        break;
+      }
     }
   }
 

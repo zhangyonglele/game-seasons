@@ -3,6 +3,7 @@ import { getCardDefinition } from '@seasons/game-data';
 import { ArrowRight, BookOpen, Bot, CheckCircle2, Layers, Sparkles, Wand2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useGameStore } from '../store/gameStore';
+import { PlayerLatencyBadge } from './PlayerLatencyBadge';
 import { PowerCard } from './PowerCard';
 
 interface Props {
@@ -15,8 +16,22 @@ type YearBucket = 0 | 1 | 2 | 3; // 0 = 未分配
 
 export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
   const sendCommand = useGameStore((s) => s.sendCommand);
+  const isOnlineMatch = useGameStore((s) => s.isOnlineMatch);
+  const online = useGameStore((s) => s.online);
+  const botPlayerIds = useGameStore((s) => s.botPlayerIds);
   const prelude = state.prelude;
   const viewerPlayer = state.players.find((p) => p.id === viewerPlayerId)!;
+
+  const getOnlinePlayerNetwork = (playerId: string) => {
+    const seat = online.room?.seats.find((s) => s.playerId === playerId);
+    const isSelf = playerId === online.playerId;
+    const isOnline = seat ? seat.online : isSelf ? online.status === 'CONNECTED' : true;
+    const latencyMs =
+      online.playerLatencies[playerId] ??
+      seat?.latencyMs ??
+      (isSelf ? online.myLatencyMs : null);
+    return { isOnline, latencyMs };
+  };
 
   // Draft UI state
   const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null);
@@ -147,10 +162,12 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
           <div className="flex flex-wrap items-center gap-2">
             {state.players.map((p) => {
               const locked = prelude.pendingDraftPicks[p.id] !== null;
+              const showLatency = isOnlineMatch && !botPlayerIds.has(p.id);
+              const net = showLatency ? getOnlinePlayerNetwork(p.id) : null;
               return (
-                <span
+                <div
                   key={p.id}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-semibold border ${
+                  className={`inline-flex flex-col px-2.5 py-1 rounded-xl text-xs font-semibold border ${
                     locked
                       ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
                       : p.id === viewerPlayerId
@@ -158,10 +175,19 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
                         : 'bg-slate-800/80 border-slate-700 text-slate-400'
                   }`}
                 >
-                  {locked ? <CheckCircle2 className="w-3.5 h-3.5" /> : null}
-                  {p.name}
-                  <span className="text-[10px] opacity-80">{locked ? '已锁' : '待选'}</span>
-                </span>
+                  <span className="inline-flex items-center gap-1">
+                    {locked ? <CheckCircle2 className="w-3.5 h-3.5" /> : null}
+                    {p.name}
+                    <span className="text-[10px] opacity-80">{locked ? '已锁' : '待选'}</span>
+                  </span>
+                  {showLatency && net && (
+                    <PlayerLatencyBadge
+                      latencyMs={net.latencyMs}
+                      online={net.isOnline}
+                      className="mt-0.5"
+                    />
+                  )}
+                </div>
               );
             })}
           </div>
@@ -349,6 +375,40 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
             </kbd>{' '}
             快速分配。
           </p>
+          {isOnlineMatch && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {state.players.map((p) => {
+                const submitted = Boolean(prelude.splitSubmitted[p.id]);
+                const showLatency = !botPlayerIds.has(p.id);
+                const net = showLatency ? getOnlinePlayerNetwork(p.id) : null;
+                return (
+                  <div
+                    key={p.id}
+                    className={`inline-flex flex-col px-2.5 py-1 rounded-xl text-xs font-semibold border ${
+                      submitted
+                        ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
+                        : p.id === viewerPlayerId
+                          ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                          : 'bg-slate-800/80 border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      {submitted ? <CheckCircle2 className="w-3.5 h-3.5" /> : null}
+                      {p.name}
+                      <span className="text-[10px] opacity-80">{submitted ? '已锁' : '分堆中'}</span>
+                    </span>
+                    {showLatency && net && (
+                      <PlayerLatencyBadge
+                        latencyMs={net.latencyMs}
+                        online={net.isOnline}
+                        className="mt-0.5"
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

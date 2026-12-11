@@ -845,4 +845,61 @@ describe('M5 Authoritative Multiplayer Server, Fog of War, Clocks, Undo & SQLite
     expect(afterDisconnect.payload.players).toHaveLength(1);
     expect(afterDisconnect.payload.players[0]!.playerId).toBe(bob.playerId);
   });
+
+  it('tracks reported PING rttMs, broadcasts PLAYER_LATENCIES to room & lobby, and clears on disconnect', () => {
+    const server = createSeasonsServer({
+      dbPath: ':memory:',
+      disableBackgroundTimers: true,
+    });
+    activeServers.push(server);
+
+    const alice = connectMockClient(server, 'lat_alice', 'Alice');
+    const bob = connectMockClient(server, 'lat_bob', 'Bob');
+    const lobbyWatcher = connectMockClient(server, 'lat_watcher', 'Watcher');
+
+    // Alice 创建房间并加入 Bob + 一个 AI Bot
+    alice.ws.emitClientMessage({
+      type: 'ROOM_CREATE',
+      payload: {
+        config: createDefaultGameConfig({ playerCount: 3, difficulty: 'APPRENTICE' }),
+      },
+    });
+    const roomSnap = alice.ws.lastMessageOfType('ROOM_UPDATED')!.payload
+      .room as unknown as RoomPublicSnapshot;
+    bob.ws.emitClientMessage({
+      type: 'ROOM_JOIN',
+      payload: { roomCode: roomSnap.roomCode },
+    });
+    alice.ws.emitClientMessage({ type: 'ROOM_ADD_BOT', payload: { nickname: 'Bot-1' } });
+
+    // Alice 与 Bob 分别上报延迟
+    alice.ws.emitClientMessage({ type: 'PING', payload: { ts: 1001, rttMs: 28 } });
+    expect(alice.ws.lastMessageOfType('PONG')?.payload.ts).toBe(1001);
+    expect(bob.ws.lastMessageOfType('PLAYER_LATENCIES')?.payload.latencies[alice.playerId]).toBe(28);
+    expect(
+      lobbyWatcher.ws.lastMessageOfType('PLAYER_LATENCIES')?.payload.latencies[alice.playerId],
+    ).toBe(28);
+
+    bob.ws.emitClientMessage({ type: 'PING', payload: { ts: 1002, rttMs: 145 } });
+    const aliceLatMsg = alice.ws.lastMessageOfType('PLAYER_LATENCIES')!;
+    expect(aliceLatMsg.payload.latencies[alice.playerId]).toBe(28);
+    expect(aliceLatMsg.payload.latencies[bob.playerId]).toBe(145);
+
+    // 房间公开快照与大厅快照应包含真人延迟，且不包含 Bot 延迟
+    const publicRoom = server.roomManager.getRoomPublicSnapshotByCode(roomSnap.roomCode)!;
+    expect(publicRoom.seats.find((s) => s.playerId === alice.playerId)?.latencyMs).toBe(28);
+    expect(publicRoom.seats.find((s) => s.playerId === bob.playerId)?.latencyMs).toBe(145);
+    expect(publicRoom.seats.find((s) => s.isBot)?.latencyMs).toBeUndefined();
+
+    const lobbySnap = server.roomManager.getLobbySnapshot();
+    expect(lobbySnap.players.find((p) => p.playerId === alice.playerId)?.latencyMs).toBe(28);
+    expect(lobbySnap.players.find((p) => p.playerId === bob.playerId)?.latencyMs).toBe(145);
+
+    // Bob 掉线后座位延迟被清除
+    bob.ws.close();
+    const afterBobDisconnect = server.roomManager.getRoomPublicSnapshotByCode(roomSnap.roomCode)!;
+    const bobSeat = afterBobDisconnect.seats.find((s) => s.playerId === bob.playerId)!;
+    expect(bobSeat.online).toBe(false);
+    expect(bobSeat.latencyMs).toBeUndefined();
+  });
 });

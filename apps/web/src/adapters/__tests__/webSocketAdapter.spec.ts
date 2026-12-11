@@ -166,4 +166,119 @@ describe('WebSocketAdapter client protocol & state materialization', () => {
     expect(adapter.getOnlineSnapshot().status).toBe('DISCONNECTED');
     expect(adapter.getOnlineSnapshot().lobbyRooms).toHaveLength(0);
   });
+
+  it('measures local RTT via PING/PONG, merges PLAYER_LATENCIES broadcasts, and clears offline latency', () => {
+    const sockets: FakeClientWs[] = [];
+    const adapter = new WebSocketAdapter(() => {
+      const ws = new FakeClientWs();
+      sockets.push(ws);
+      return ws;
+    });
+
+    adapter.connect('ws://localhost:3001/ws', '冬之法师');
+    const ws = sockets[0]!;
+    ws.emit('open', {});
+    ws.receiveServer({
+      type: 'AUTH_WELCOME',
+      payload: {
+        playerId: 'usr_alpha',
+        nickname: '冬之法师',
+        sessionToken: 'signed.token.abc',
+      },
+    });
+    ws.receiveServer({
+      type: 'ROOM_UPDATED',
+      payload: {
+        room: {
+          roomId: 'rm_1',
+          roomCode: 'ABCD12',
+          roomName: '测试牌桌',
+          hostId: 'usr_alpha',
+          status: 'WAITING',
+          hasPassword: false,
+          config: createDefaultGameConfig({ playerCount: 2, difficulty: 'ARCHMAGE' }),
+          seats: [
+            {
+              seatIndex: 0,
+              playerId: 'usr_alpha',
+              nickname: '冬之法师',
+              ready: true,
+              online: true,
+              isHost: true,
+              isBot: false,
+            },
+            {
+              seatIndex: 1,
+              playerId: 'usr_beta',
+              nickname: '夏之法师',
+              ready: false,
+              online: true,
+              isHost: false,
+              isBot: false,
+              latencyMs: 92,
+            },
+          ],
+          spectators: [],
+          turnClockInitialSec: 600,
+          turnClockIncrementSec: 15,
+          stateVersion: 0,
+          matchId: null,
+          recentChat: [],
+        },
+      },
+    });
+
+    // 房间快照中的对手延迟应自动同步
+    expect(adapter.getOnlineSnapshot().playerLatencies['usr_beta']).toBe(92);
+
+    // 主动发一次 PING 并收到 PONG 后应计算出本人延迟，下次 PING 携带 rttMs 上报
+    adapter.sendPing();
+    const firstPing = JSON.parse(ws.sent[ws.sent.length - 1]!) as {
+      type: string;
+      payload: { ts: number; rttMs?: number };
+    };
+    expect(firstPing.type).toBe('PING');
+    expect(firstPing.payload.rttMs).toBeUndefined();
+
+    ws.receiveServer({
+      type: 'PONG',
+      payload: { ts: firstPing.payload.ts, serverTs: Date.now() },
+    });
+    const myRtt = adapter.getOnlineSnapshot().myLatencyMs;
+    expect(myRtt).not.toBeNull();
+    expect(myRtt!).toBeGreaterThanOrEqual(0);
+    expect(adapter.getOnlineSnapshot().playerLatencies['usr_alpha']).toBe(myRtt);
+
+    adapter.sendPing();
+    const secondPing = JSON.parse(ws.sent[ws.sent.length - 1]!) as {
+      type: string;
+      payload: { ts: number; rttMs?: number };
+    };
+    expect(secondPing.payload.rttMs).toBe(myRtt);
+
+    // 收到服务端广播更新其他玩家延迟，且不覆盖本人本地最新测速值
+    ws.receiveServer({
+      type: 'PLAYER_LATENCIES',
+      payload: { latencies: { usr_alpha: 999, usr_beta: 136 } },
+    });
+    expect(adapter.getOnlineSnapshot().playerLatencies['usr_alpha']).toBe(myRtt);
+    expect(adapter.getOnlineSnapshot().playerLatencies['usr_beta']).toBe(136);
+    expect(
+      adapter.getOnlineSnapshot().room?.seats.find((s) => s.playerId === 'usr_beta')?.latencyMs,
+    ).toBe(136);
+
+    // 对手掉线后清除其延迟
+    ws.receiveServer({
+      type: 'PLAYER_PRESENCE',
+      payload: { playerId: 'usr_beta', online: false },
+    });
+    expect(adapter.getOnlineSnapshot().playerLatencies['usr_beta']).toBeUndefined();
+    expect(
+      adapter.getOnlineSnapshot().room?.seats.find((s) => s.playerId === 'usr_beta')?.latencyMs,
+    ).toBeUndefined();
+
+    adapter.disconnect();
+    expect(adapter.getOnlineSnapshot().myLatencyMs).toBeNull();
+    expect(adapter.getOnlineSnapshot().playerLatencies).toEqual({});
+  });
 });

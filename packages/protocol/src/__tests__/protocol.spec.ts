@@ -4,6 +4,7 @@ import {
   DomainEventSchema,
   InterruptTypeSchema,
   PlayerCommandSchema,
+  ServerMessageSchema,
   createDefaultGameConfig,
 } from '../index';
 
@@ -79,5 +80,17 @@ describe('packages/protocol Zod schemas', () => {
       },
     });
     expect(msg.success).toBe(true);
+
+    const pingWithRtt = ClientMessageSchema.safeParse({
+      type: 'PING',
+      payload: { ts: 1700000000000, rttMs: 42 },
+    });
+    expect(pingWithRtt.success).toBe(true);
+
+    const latenciesBroadcast = ServerMessageSchema.safeParse({
+      type: 'PLAYER_LATENCIES',
+      payload: { latencies: { usr_a: 35, usr_b: 128 } },
+    });
+    expect(latenciesBroadcast.success).toBe(true);
   });
 });

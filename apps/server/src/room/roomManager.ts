@@ -107,6 +107,8 @@ interface ClientSessionContext {
   nickname: string;
   sessionToken: string | null;
   roomId: string | null;
+  latencyMs: number | null;
+  lastLatencyBroadcastAt: number;
   commandLimiter: TokenBucketRateLimiter;
   chatLimiter: TokenBucketRateLimiter;
 }
@@ -176,6 +178,7 @@ export class RoomManager {
         const seats: RoomSeat[] = (payload.seats ?? []).map((s) => ({
           ...s,
           online: s.isBot ? true : false,
+          latencyMs: undefined,
         }));
         const spectators: RoomSpectator[] = (payload.spectators ?? []).map((s) => ({
           ...s,
@@ -273,7 +276,7 @@ export class RoomManager {
         status: room.status,
         hasPassword: room.passwordHash !== null,
         config: room.config,
-        seats: room.seats.map((s) => ({ ...s })),
+        seats: room.seats.map((s) => this.serializeSeat(s)),
         spectatorCount: room.spectators.filter((sp) => sp.online).length,
         turnClockInitialSec: room.turnClockInitialSec,
         turnClockIncrementSec: room.turnClockIncrementSec,
@@ -315,6 +318,7 @@ export class RoomManager {
         status,
         roomCode: room && room.status !== 'CLOSED' ? room.roomCode : null,
         roomName: room && room.status !== 'CLOSED' ? room.roomName : null,
+        ...(ctx.latencyMs !== null ? { latencyMs: ctx.latencyMs } : {}),
       });
     }
 
@@ -365,6 +369,8 @@ export class RoomManager {
       nickname: 'Guest',
       sessionToken: null,
       roomId: null,
+      latencyMs: null,
+      lastLatencyBroadcastAt: 0,
       commandLimiter: new TokenBucketRateLimiter(
         this.commandRateLimit.capacity,
         this.commandRateLimit.refillPerSec,
@@ -484,6 +490,9 @@ export class RoomManager {
         type: 'PONG',
         payload: { ts: msg.payload.ts, serverTs: Date.now() },
       });
+      if (msg.payload.rttMs !== undefined && ctx.authenticated && ctx.playerId) {
+        this.handleLatencyReport(ctx, msg.payload.rttMs);
+      }
       return;
     }
 
@@ -790,6 +799,7 @@ export class RoomManager {
     const seat = room.seats.find((s) => s.playerId === ctx.playerId);
     if (seat) {
       seat.online = false;
+      seat.latencyMs = undefined;
       if (room.status === 'IN_GAME' || room.status === 'PAUSED') {
         const deadline = Date.now() + this.disconnectGraceMs;
         seat.reconnectDeadlineTs = deadline;
@@ -1741,7 +1751,7 @@ export class RoomManager {
   private persistRoomRaw(room: ActiveRoomRuntime): void {
     const payload: PersistedRoomPayload = {
       roomName: room.roomName,
-      seats: room.seats,
+      seats: room.seats.map(({ latencyMs: _latencyMs, ...rest }) => rest),
       spectators: room.spectators,
       playerClocks: room.playerClocks,
       turnClockInitialSec: room.turnClockInitialSec,
@@ -1971,6 +1981,71 @@ export class RoomManager {
     }
   }
 
+  private handleLatencyReport(ctx: ClientSessionContext, rttMs: number): void {
+    if (!ctx.authenticated || !ctx.playerId) return;
+    const clamped = Math.max(0, Math.min(99999, Math.round(rttMs)));
+    ctx.latencyMs = clamped;
+
+    const now = Date.now();
+    if (ctx.lastLatencyBroadcastAt > 0 && now - ctx.lastLatencyBroadcastAt < 1000) {
+      return;
+    }
+    ctx.lastLatencyBroadcastAt = now;
+
+    const notifiedConnIds = new Set<string>();
+    const room = this.getClientRoom(ctx);
+    if (room) {
+      const seat = room.seats.find((s) => s.playerId === ctx.playerId);
+      if (seat && !seat.isBot) {
+        seat.latencyMs = clamped;
+      }
+      const roomLatencies: Record<string, number> = {};
+      for (const s of room.seats) {
+        if (s.isBot || !s.online) continue;
+        const live = this.activeConnByUserId.get(s.playerId)?.latencyMs;
+        if (live !== null && live !== undefined) {
+          roomLatencies[s.playerId] = live;
+        }
+      }
+      if (roomLatencies[ctx.playerId] === undefined) {
+        roomLatencies[ctx.playerId] = clamped;
+      }
+      const roomClients = this.getConnectedClientsInRoom(room.roomId);
+      const encoded = JSON.stringify({
+        type: 'PLAYER_LATENCIES',
+        payload: { latencies: roomLatencies },
+      } satisfies ServerMessage);
+      for (const client of roomClients) {
+        client.conn.send(encoded);
+        notifiedConnIds.add(client.conn.id);
+      }
+    }
+
+    const lobbyClients = this.getLobbySubscribers().filter(
+      (c) => !notifiedConnIds.has(c.conn.id),
+    );
+    if (lobbyClients.length > 0) {
+      const encoded = JSON.stringify({
+        type: 'PLAYER_LATENCIES',
+        payload: { latencies: { [ctx.playerId]: clamped } },
+      } satisfies ServerMessage);
+      for (const client of lobbyClients) {
+        client.conn.send(encoded);
+      }
+    }
+  }
+
+  private serializeSeat(seat: RoomSeat): RoomSeat {
+    const { latencyMs: _stored, ...rest } = seat;
+    if (seat.isBot || !seat.online) {
+      return rest;
+    }
+    const liveLatency = this.activeConnByUserId.get(seat.playerId)?.latencyMs;
+    return liveLatency !== null && liveLatency !== undefined
+      ? { ...rest, latencyMs: liveLatency }
+      : rest;
+  }
+
   private toPublicSnapshot(room: ActiveRoomRuntime): RoomPublicSnapshot {
     return {
       roomId: room.roomId,
@@ -1980,7 +2055,7 @@ export class RoomManager {
       status: room.status,
       hasPassword: room.passwordHash !== null,
       config: room.config,
-      seats: room.seats.map((s) => ({ ...s })),
+      seats: room.seats.map((s) => this.serializeSeat(s)),
       spectators: room.spectators.map((s) => ({ ...s })),
       turnClockInitialSec: room.turnClockInitialSec,
       turnClockIncrementSec: room.turnClockIncrementSec,

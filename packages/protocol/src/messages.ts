@@ -23,6 +23,7 @@ export const RoomSeatSchema = z.object({
   isHost: z.boolean(),
   isBot: z.boolean(),
   reconnectDeadlineTs: z.number().int().optional(),
+  latencyMs: z.number().int().min(0).max(99999).optional(),
 });
 export type RoomSeat = z.infer<typeof RoomSeatSchema>;
 
@@ -91,6 +92,7 @@ export const LobbyPlayerPresenceSchema = z.object({
   status: LobbyPlayerStatusSchema,
   roomCode: z.string().nullable(),
   roomName: z.string().nullable(),
+  latencyMs: z.number().int().min(0).max(99999).optional(),
 });
 export type LobbyPlayerPresence = z.infer<typeof LobbyPlayerPresenceSchema>;
 
@@ -216,6 +218,7 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('PING'),
     payload: z.object({
       ts: z.number().int(),
+      rttMs: z.number().int().min(0).max(99999).optional(),
     }),
   }),
 ]);
@@ -299,6 +302,12 @@ export const ServerMessageSchema = z.discriminatedUnion('type', [
     payload: z.object({
       errorCode: z.string(),
       message: z.string(),
+    }),
+  }),
+  z.object({
+    type: z.literal('PLAYER_LATENCIES'),
+    payload: z.object({
+      latencies: z.record(z.number().int().min(0).max(99999)),
     }),
   }),
   z.object({

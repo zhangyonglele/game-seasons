@@ -142,6 +142,8 @@ const EMPTY_ONLINE_SNAPSHOT: OnlineClientSnapshot = {
   canUndo: false,
   playerClocks: {},
   clockActivePlayerIds: [],
+  myLatencyMs: null,
+  playerLatencies: {},
   chatMessages: [],
   lastError: null,
 };
