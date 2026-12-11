@@ -294,6 +294,110 @@ describe('M2 Apprentice Cards 01–30 Spec Matrix', () => {
       expect(res.state.interruptStack[0]!.type).toBe('CHOOSE_GAIN_ENERGY');
     });
 
+    it('2x #30 Yjang Forgotten Vase (or #06 + #30): do NOT prompt RESOLVE_SIMULTANEOUS_TRIGGERS when opponent summons or on free summon, and auto-resolve identical Vases on own hand summon', () => {
+      const s = setupTurnSandbox();
+      // p1 has TWO #30 Yjang's Forgotten Vases + #06 Staff of Spring; p2 is the active player
+      s.activePlayerIndex = 1;
+      s.players[0]!.inPlay = [
+        makeCard(30, 'p1', 'v1'),
+        makeCard(30, 'p1', 'v2'),
+        makeCard(6, 'p1', 's1'),
+      ];
+      s.players[1]!.hand = [makeCard(7, 'p2', 'boots')];
+
+      // p2 summons #07 Boots from hand -> only p2's CHOOSE_TEMPORAL_SHIFT, NO interrupt for p1!
+      let res = dispatch(s, {
+        playerId: 'p2',
+        type: 'SUMMON_CARD',
+        cardInstanceId: 'test_c_7_boots',
+      });
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.state.interruptStack).toHaveLength(1);
+      expect(res.state.interruptStack[0]!.type).toBe('CHOOSE_TEMPORAL_SHIFT');
+      expect(res.state.interruptStack[0]!.targetPlayerId).toBe('p2');
+      expect(res.state.pendingTriggers).toHaveLength(0);
+
+      res = dispatch(res.state, {
+        playerId: 'p2',
+        type: 'RESOLVE_INTERRUPT',
+        interruptId: res.state.interruptStack[0]!.id,
+        choice: { delta: 1 },
+      });
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.state.interruptStack).toHaveLength(0);
+      expect(res.state.players[0]!.crystals).toBe(0);
+      expect(res.state.players[0]!.reserve).toHaveLength(0);
+
+      // Now test p1's own turn with 2x #30 Yjang's Forgotten Vase:
+      // 1) Free summon via #24 Potion of Dreams -> NO RESOLVE_SIMULTANEOUS_TRIGGERS!
+      const sFree = setupTurnSandbox();
+      sFree.players[0]!.inPlay = [
+        makeCard(30, 'p1', 'v1'),
+        makeCard(30, 'p1', 'v2'),
+        makeCard(6, 'p1', 's1'),
+        makeCard(24, 'p1', 'dream'),
+      ];
+      sFree.players[0]!.hand = [makeCard(22, 'p1', 'cube')];
+      res = dispatch(sFree, {
+        playerId: 'p1',
+        type: 'ACTIVATE_CARD',
+        cardInstanceId: 'test_c_24_dream',
+      });
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.state.interruptStack[0]!.type).toBe('CHOOSE_CARD_MODE_OR_OPTION');
+      res = dispatch(res.state, {
+        playerId: 'p1',
+        type: 'RESOLVE_INTERRUPT',
+        interruptId: res.state.interruptStack[0]!.id,
+        choice: { cardInstanceId: 'test_c_22_cube' },
+      });
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.state.interruptStack).toHaveLength(0);
+      expect(res.state.pendingTriggers).toHaveLength(0);
+      expect(res.state.players[0]!.crystals).toBe(0);
+
+      // 2) Normal hand summon with 2x identical #30 -> directly prompts 2x CHOOSE_GAIN_ENERGY without pointless order prompt
+      const sOwn = setupTurnSandbox();
+      sOwn.players[0]!.crystals = 20;
+      sOwn.players[0]!.inPlay = [makeCard(30, 'p1', 'v1'), makeCard(30, 'p1', 'v2')];
+      sOwn.players[0]!.hand = [makeCard(22, 'p1', 'cube')];
+      res = dispatch(sOwn, {
+        playerId: 'p1',
+        type: 'SUMMON_CARD',
+        cardInstanceId: 'test_c_22_cube',
+      });
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.state.interruptStack).toHaveLength(1);
+      expect(res.state.interruptStack[0]!.type).toBe('CHOOSE_GAIN_ENERGY');
+
+      res = dispatch(res.state, {
+        playerId: 'p1',
+        type: 'RESOLVE_INTERRUPT',
+        interruptId: res.state.interruptStack[0]!.id,
+        choice: { elements: ['water'] },
+      });
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.state.interruptStack).toHaveLength(1);
+      expect(res.state.interruptStack[0]!.type).toBe('CHOOSE_GAIN_ENERGY');
+
+      res = dispatch(res.state, {
+        playerId: 'p1',
+        type: 'RESOLVE_INTERRUPT',
+        interruptId: res.state.interruptStack[0]!.id,
+        choice: { elements: ['fire'] },
+      });
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.state.interruptStack).toHaveLength(0);
+      expect(res.state.players[0]!.reserve).toEqual(['water', 'fire']);
+    });
+
     it('#13 Wondrous Chest & #14 Beggar Horn: check ONLY player.reserve (ignore #04 Amulet of Water)', () => {
       const s = setupTurnSandbox();
       s.activePlayerIndex = 1;

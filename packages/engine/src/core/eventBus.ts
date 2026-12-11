@@ -13,6 +13,61 @@ import {
 } from './state';
 
 /**
+ * 判断某张场上常时牌是否匹配指定事件（具备对应监听器，非自身入场，且通过可选前置过滤）。
+ */
+function matchesEventListener(
+  ctx: ActionContext,
+  card: CardInstance,
+  eventType: TriggerEventType,
+  eventPayload: Record<string, unknown>,
+): boolean {
+  const script = ctx.getCardScript(card.cardId);
+  if (!script.onEvent?.[eventType]) return false;
+
+  // 防止刚召唤入场的常时牌触发自身入场事件（如 #06 春神权杖、#30 杨格的遗忘花瓶）
+  if (
+    eventType === 'CARD_SUMMONED' &&
+    eventPayload.cardInstanceId === card.instanceId
+  ) {
+    return false;
+  }
+
+  const predicate = script.shouldTriggerEvent;
+  if (!predicate) return true;
+
+  switch (eventType) {
+    case 'CARD_SUMMONED':
+      return (
+        predicate.CARD_SUMMONED?.(
+          ctx,
+          card,
+          eventPayload as unknown as CardSummonedEventPayload,
+        ) ?? true
+      );
+    case 'CARD_ACTIVATED':
+      return (
+        predicate.CARD_ACTIVATED?.(
+          ctx,
+          card,
+          eventPayload as unknown as CardActivatedEventPayload,
+        ) ?? true
+      );
+    case 'ROUND_END':
+      return predicate.ROUND_END?.(ctx, card) ?? true;
+    case 'SEASON_CHANGED':
+      return (
+        predicate.SEASON_CHANGED?.(
+          ctx,
+          card,
+          eventPayload as unknown as SeasonChangedEventPayload,
+        ) ?? true
+      );
+    case 'GAME_END_SCORING':
+      return predicate.GAME_END_SCORING?.(ctx, card) ?? true;
+  }
+}
+
+/**
  * 收集某事件在所有玩家场上的常时监听牌（按顺时针顺序排入 pendingTriggers 队列）。
  */
 export function enqueueEventListeners(
@@ -28,18 +83,7 @@ export function enqueueEventListeners(
   for (const player of clockwisePlayers) {
     const listeningCardIds: string[] = [];
     for (const card of player.inPlay) {
-      const script = ctx.getCardScript(card.cardId);
-      const listener = script.onEvent?.[eventType];
-      if (!listener) continue;
-
-      // 防止刚召唤入场的常时牌触发自身入场事件（如 #06 春神权杖、#30 杨格的遗忘花瓶）
-      if (
-        eventType === 'CARD_SUMMONED' &&
-        eventPayload.cardInstanceId === card.instanceId
-      ) {
-        continue;
-      }
-
+      if (!matchesEventListener(ctx, card, eventType, eventPayload)) continue;
       listeningCardIds.push(card.instanceId);
     }
 
@@ -119,15 +163,20 @@ export function drainPendingTriggers(ctx: ActionContext): void {
     const player = getPlayerById(ctx.state, entry.playerId);
 
     // 过滤仍在场上的卡牌
-    const stillInPlayIds = entry.cardInstanceIds.filter((id) =>
-      player.inPlay.some((c) => c.instanceId === id),
-    );
-    if (stillInPlayIds.length === 0) {
+    const stillInPlayCards = entry.cardInstanceIds
+      .map((id) => player.inPlay.find((c) => c.instanceId === id))
+      .filter((c): c is CardInstance => c !== undefined);
+    if (stillInPlayCards.length === 0) {
       continue;
     }
 
-    // 同一玩家若只有 1 张监听牌，或处于无需人工排序的 GAME_END_SCORING，直接依次结算
-    if (stillInPlayIds.length === 1 || entry.eventType === 'GAME_END_SCORING') {
+    const stillInPlayIds = stillInPlayCards.map((c) => c.instanceId);
+    const allSameCardId = stillInPlayCards.every(
+      (c) => c.cardId === stillInPlayCards[0]!.cardId,
+    );
+
+    // 同一玩家若只有 1 张监听牌、全为同名卡（结算顺序无差异），或处于无需人工排序的 GAME_END_SCORING，直接依次结算
+    if (stillInPlayIds.length === 1 || allSameCardId || entry.eventType === 'GAME_END_SCORING') {
       for (const cid of stillInPlayIds) {
         executeSingleCardEventListener(ctx, entry.playerId, cid, entry.eventType, entry.eventPayload);
         if (ctx.state.interruptStack.length > 0) {

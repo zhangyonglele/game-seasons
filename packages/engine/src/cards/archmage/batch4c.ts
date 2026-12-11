@@ -177,6 +177,9 @@ export function registerBatch4CCards(
 
   // #41 窃贼仙灵：每当对手激活卡牌，偷取其 1 水晶并额外 +1 水晶（对手 0 水晶仍可激活且仙灵持有者仍 +1）
   registry.register(41, {
+    shouldTriggerEvent: {
+      CARD_ACTIVATED: (_ctx, self, ev) => ev.playerId !== self.ownerId,
+    },
     onEvent: {
       CARD_ACTIVATED: (ctx, self, ev) => {
         if (ev.playerId === self.ownerId) return;

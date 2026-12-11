@@ -815,5 +815,49 @@ describe('M4 Archmage Cards (31–50) Comprehensive Matrix', () => {
       expect(res.state.players[2]!.crystals).toBe(Math.max(0, p3AfterDie - 3));
       expect(p3CrystalsBeforeEnd).toBe(3);
     });
+
+    it('2x #41 Thieving Fairies: does NOT prompt RESOLVE_SIMULTANEOUS_TRIGGERS when owner activates a card, and auto-resolves both on opponent activation', () => {
+      const s = createTurnState({ playerCount: 2 });
+      const ownKairn = makeCard(16, 1, 'p1');
+      s.players[0]!.inPlay.push(makeCard(41, 1, 'p1'), makeCard(41, 2, 'p1'), ownKairn);
+      s.players[0]!.crystals = 10;
+      setReserve(s, 'p1', ['fire']);
+
+      // Owner activates own card -> neither #41 should enqueue or prompt
+      let res = dispatch(s, {
+        playerId: 'p1',
+        type: 'ACTIVATE_CARD',
+        cardInstanceId: ownKairn.instanceId,
+        payload: { energySource: { source: 'RESERVE', element: 'fire' } },
+      });
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.state.pendingTriggers).toHaveLength(0);
+      expect(res.state.interruptStack).toHaveLength(0);
+      expect(res.state.players[0]!.crystals).toBe(10);
+
+      // Opponent activates a card -> both identical #41 resolve automatically (+2c +2c = +4c to p1, -2c to p2)
+      const sOpp = createTurnState({ playerCount: 2 });
+      sOpp.activePlayerIndex = 1;
+      const oppKairn = makeCard(16, 1, 'p2');
+      sOpp.players[0]!.inPlay.push(makeCard(41, 1, 'p1'), makeCard(41, 2, 'p1'));
+      sOpp.players[0]!.crystals = 10;
+      sOpp.players[1]!.inPlay.push(oppKairn);
+      sOpp.players[1]!.crystals = 5;
+      setReserve(sOpp, 'p2', ['fire']);
+
+      res = dispatch(sOpp, {
+        playerId: 'p2',
+        type: 'ACTIVATE_CARD',
+        cardInstanceId: oppKairn.instanceId,
+        payload: { energySource: { source: 'RESERVE', element: 'fire' } },
+      });
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.state.interruptStack).toHaveLength(0);
+      // p1 starts 10 -> Kairn -4 = 6 -> 2x #41 (+2 each) = 10; p2 starts 5 -> -2 = 3
+      expect(res.state.players[0]!.crystals).toBe(10);
+      expect(res.state.players[1]!.crystals).toBe(3);
+    });
   });
 });

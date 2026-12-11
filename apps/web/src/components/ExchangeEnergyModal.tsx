@@ -1,8 +1,10 @@
 import { getAvailableEnergyInPool, type GameState, type PlayerState } from '@seasons/engine';
-import { ELEMENTS_ORDER, type ElementType } from '@seasons/game-data';
+import { ELEMENTS_ORDER, MAX_BONUSES_PER_GAME, type ElementType } from '@seasons/game-data';
 import type { EnergySourceSlot } from '@seasons/protocol';
+import { ArrowRight } from 'lucide-react';
 import { useState } from 'react';
 import { ELEMENT_LABELS } from '../data/cardTexts';
+import { getBonusActionPenaltyPreview } from '../utils/bonusActions';
 import { ElementIcon } from './ElementIcon';
 import { PeekableModal } from './PeekableModal';
 
@@ -64,6 +66,7 @@ export function ExchangeEnergyModal({
     .filter((s): s is EnergySourceSlot => Boolean(s));
 
   const ready = selectedOutSlots.length === 2 && inElements.length === 2;
+  const penalty = getBonusActionPenaltyPreview(player.bonusesUsed);
 
   return (
     <PeekableModal
@@ -105,6 +108,23 @@ export function ExchangeEnergyModal({
                 ✕
               </button>
             </div>
+          </div>
+
+          {/* 奖励槽位与终局罚分提示 */}
+          <div className="rounded-xl border border-rose-400/35 bg-rose-950/30 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="font-bold text-rose-200">
+                第 {penalty.nextUsed}/{MAX_BONUSES_PER_GAME} 次奖励行动
+              </span>
+              <span className="text-slate-300">
+                终局扣分 -{penalty.currentPenalty}
+                <ArrowRight className="inline w-3 h-3 mx-1 text-slate-400" />
+                <strong className="text-rose-300">-{penalty.nextPenalty} 分</strong>
+              </span>
+            </div>
+            <span className="px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/45 text-rose-200 font-bold text-[11px]">
+              本次净扣 -{penalty.deltaPenalty} 分
+            </span>
           </div>
 
         <div>
@@ -193,7 +213,7 @@ export function ExchangeEnergyModal({
             }}
             className="px-5 py-2 rounded-xl font-bold text-sm bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
           >
-            确认转换
+            确认转换（-{penalty.deltaPenalty} 分）
           </button>
         </div>
         </>

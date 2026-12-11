@@ -69,6 +69,17 @@
   - [x] 协议与权威服务端扩展（`packages/protocol` + `apps/server`）：`PING` 新增可选 `rttMs` 上报，`RoomSeat` 与 `LobbyPlayerPresence` 携带实时 `latencyMs`，服务端以轻量级 `PLAYER_LATENCIES` 广播同步给同桌与大厅订阅者（限频防刷、离线自动清除、AI 傀儡不展示）
   - [x] 前端心跳测速与同步（`WebSocketAdapter.ts` + `gameStore.ts`）：建连首包快速测速 + 每 4 秒基于单调时钟计算 RTT，首测后即时上报并维护 `myLatencyMs` 与 `playerLatencies`
   - [x] 联机玩家名称下方实时展示（`PlayerLatencyBadge.tsx`）：四格信号柱 + 毫秒数并按延迟四档着色（`<80ms` 绿 / `<160ms` 黄 / `<300ms` 橙 / `>=300ms` 红，掉线显示 `已掉线`），覆盖联机对战对手栏与己方控制台、序章轮抽/分堆状态条、备战房间席位及联机大厅在线名录与牌桌卡片（本地模式与 AI 不显示）
+- [x] **SF-7 — 侧边竖装奥术卡兜、抽牌飞行音效与手牌悬浮浮出预览**
+  - [x] 桌面右侧「竖装奥术卡兜与暗置弃牌槽」（`CardDeckPouch.tsx` + `CardBackView.tsx`）：随季节与牌库余量动态渲染立体叠层卡缘，骰面带 🃏 时顶张牌微探发光并支持直接点击抽牌或触发强化抽牌
+  - [x] 全链路抽牌/翻面/弃牌飞行动画与纸牌音效（`CardDrawFlightLayer.tsx` + `useCardDrawAnimations.ts` + `cardSound.ts`）：覆盖普通抽牌、亮牌选卡（火之护符/强化抽牌/圣杯/水晶球/娜莉亚分牌）从卡兜抽出、3D 翻面及飞入手牌/弃牌袋的物理轨迹与 Web Audio 程序化纸牌音效
+  - [x] 手牌悬停浮出预览（`HandCardTray.tsx` + `PowerCard.tsx`）：指针选中手牌平滑上浮放大检视，弹窗展开期间自动退让防遮挡，收起观察战局时自动解锁
+- [x] **SF-8 — 本轮玩家行动位次展示与序章藏书分堆联机同步加固**
+  - [x] 顺时针执行位次计算与可视化组件（`turnOrder.ts` + `TurnOrderBar.tsx` + `turnOrder.spec.ts`）：按引擎 `firstPlayerIndex` 顺时针顺序在主桌面顶部展示 `#1先手 → #2 → … → #n` 全员位次条与实时状态（已行动/行动中/待行动/中断响应中/下轮先手），并在对手卡片、己方控制台与序章轮抽/分堆状态条统一挂载位次徽章
+  - [x] 序章三年藏书分堆联机同步防重置（`preludeSplit.ts` + `PreludeStage.tsx` + `preludeSplit.spec.ts`）：基于待分堆卡牌稳定签名触发本地分堆初始化，修复多人联机时其他玩家锁定藏书推送全量状态导致未提交玩家已选分堆被重置的问题；已提交玩家等待期间直接渲染权威状态中的已锁定藏书，避免看板清空
+- [x] **SF-9 — 奖励行动二次确认与激活态全链路视觉反馈**
+  - [x] 全部 4 项奖励行动确认与罚分/收益预览（`BonusActionConfirmModal.tsx` + `ExchangeEnergyModal.tsx` + `bonusActions.ts`）：点击「强化晶化」「召唤等级 +1」「强化抽牌」（含底部面板与奥术卡兜入口）弹出可暂隐观察的确认弹窗，展示 3 格奖励槽消耗、终局扣分变化（`-0 → -5 → -12 → -20`）及当季晶化单价/召唤上限/不可撤销实时预览；「元素转换」弹窗同步补齐奖励扣分预览
+  - [x] 激活即时反馈与常驻视觉提示（`GameBoard.tsx` + `GameLogDrawer.tsx` + `index.css`）：基于新增 `BONUS_ACTION_USED` 事件在本地与联机统一触发顶部主题反馈横幅与受影响区域脉冲动效（撤销自动清理）；强化晶化激活后在按钮（`已激活+N`）、战场状态条、右下角晶化按钮（`+N/枚`）、顶栏汇率徽章（`强化+N`）及对手卡片同步常驻高亮，并补充「已激活强化晶化却未晶化」回合结束防呆提醒与中文日志格式化
+  - [x] 奖励行动纯函数单元测试（`apps/web/src/utils/__tests__/bonusActions.spec.ts`）
 
 ### 二期（Phase 2）：大法师完整基础版（M4）
 > **目标**：补全序章 9 选 9 轮抽与 3+3+3 藏书分堆、31–50 大法师进阶卡池、精确 30 面季节骰精校及 500 局全卡池 Fuzz 压测。
@@ -89,7 +100,7 @@
   - [x] Task 5.3：序章同步屏障、中断感知棋钟（中断栈非空自动暂停回合玩家转扣栈顶目标）、签名 `sessionToken` 断线重连追帧（`SYNC_REQUEST` + 90s 掉线保护）与信息熵安全 Undo
   - [x] Task 5.4：Node 原生 `node:sqlite`（WAL 模式）零配置单文件持久化（`users` / `sessions` / `active_rooms` / `matches` / `match_players` / `match_command_logs`）+ 服务端重启热恢复
   - [x] Task 5.5：前端 `WebSocketAdapter`、`OnlineLobbyScreen` 实时联机大厅（自动接入/实时牌桌浏览/在线法师名录/酒馆公屏/在线改名/具象化备战桌/邀请链接/AI 补位/房间聊天）、棋钟/在线状态灯/断线暂停提示，以及 `npm run dev` 一键拉起前后端联机
-- [ ] **M6 — 动效音效、录像回放、启发式 AI 与单容器部署**（Tasks 6.1 – 6.4）
+- [ ] **M6 — 动效音效、录像回放、启发式 AI 与单容器部署**（Tasks 6.1 – 6.4；已完成单容器 `Dockerfile` 与前后端同源静态托管，其余排期中）
 
 ### 待办优化点（Backlog）
 - [ ] **用户身份与登录态维度优化**：当前前端使用 `sessionStorage` 保存 `sessionToken` 与昵称，以「单个浏览器标签页」作为游客维度（方便单机双开自测，但关闭重开或新开标签页会被视为新用户）。后续按需升级为：
@@ -116,7 +127,7 @@ seasons/
 npm run dev        # 一键同时启动权威联机服务端（3001）与前端（5173），零外部中间件依赖
 npm run dev:web    # 仅启动前端本地试玩（支持新手引导局、单人 vs Bot 与本地热座）
 npm run dev:server # 仅启动权威联机服务端（自动初始化 ./data/seasons.db WAL 数据库）
-npm test           # 运行全仓单元测试、9 域视野隔离安全测试、权威服务端/实时大厅/延迟同步/WAL 热恢复测试与回归 Fuzz 压测（13 文件 / 97 用例全绿）
+npm test           # 运行全仓单元测试、9 域视野隔离安全测试、权威服务端/实时大厅/延迟同步/WAL 热恢复/前端交互工具测试与回归 Fuzz 压测（16 文件 / 109 用例全绿）
 npm run test:fuzz  # 运行 500 局 2/3/4 人大法师全卡池 Fuzz 压测（覆盖全部 50 张基础版卡牌）
 npm run typecheck  # 全 Workspace 严格 TypeScript 类型检查
 npm run build      # 构建服务端与前端生产产物

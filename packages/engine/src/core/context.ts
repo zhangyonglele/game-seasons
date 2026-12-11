@@ -134,6 +134,30 @@ export interface CardScript {
     reason: 'SACRIFICE' | 'BOUNCE',
   ) => void;
 
+  /**
+   * 可选的事件监听前置匹配谓词（用于过滤事件归属、召唤来源等静态条件，避免无关常时牌进入 pendingTriggers 误弹排序）。
+   * 未提供时，只要注册了对应 onEvent 处理器即视为匹配。
+   */
+  shouldTriggerEvent?: {
+    CARD_SUMMONED?: (
+      ctx: RuleContext,
+      self: CardInstance,
+      ev: CardSummonedEventPayload,
+    ) => boolean;
+    CARD_ACTIVATED?: (
+      ctx: RuleContext,
+      self: CardInstance,
+      ev: CardActivatedEventPayload,
+    ) => boolean;
+    ROUND_END?: (ctx: RuleContext, self: CardInstance) => boolean;
+    SEASON_CHANGED?: (
+      ctx: RuleContext,
+      self: CardInstance,
+      ev: SeasonChangedEventPayload,
+    ) => boolean;
+    GAME_END_SCORING?: (ctx: RuleContext, self: CardInstance) => boolean;
+  };
+
   onEvent?: {
     CARD_SUMMONED?: (
       ctx: ActionContext,

@@ -294,3 +294,58 @@
 .modal-dock-pulse {
   animation: modal-dock-pulse 2.4s ease-in-out infinite;
 }
+
+/* ==================== 奖励行动激活反馈与常驻光效 ==================== */
+@keyframes bonus-activated-flash {
+  0% {
+    transform: scale(0.97);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.85);
+  }
+  30% {
+    transform: scale(1.03);
+    box-shadow:
+      0 0 0 4px rgba(251, 191, 36, 0.65),
+      0 0 22px rgba(232, 121, 249, 0.55);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0);
+  }
+}
+
+.bonus-activated-flash {
+  animation: bonus-activated-flash 0.85s cubic-bezier(0.22, 1, 0.36, 1) 2;
+}
+
+@keyframes bonus-transmute-glow {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px rgba(232, 121, 249, 0.6),
+      0 0 14px rgba(232, 121, 249, 0.32);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px rgba(240, 171, 252, 0.95),
+      0 0 24px rgba(232, 121, 249, 0.62);
+  }
+}
+
+.bonus-transmute-glow {
+  animation: bonus-transmute-glow 2s ease-in-out infinite;
+}
+
+@keyframes bonus-banner-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.bonus-banner-enter {
+  animation: bonus-banner-enter 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}

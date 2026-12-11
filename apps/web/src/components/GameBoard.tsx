@@ -13,11 +13,13 @@ import {
   MAX_SUMMONING_GAUGE,
   getSeasonFromMonth,
   getSeasonTransmutationChart,
+  type BonusActionType,
 } from '@seasons/game-data';
 import {
   AlertTriangle,
   BookOpen,
   Bot,
+  CheckCircle2,
   Clock,
   Compass,
   Eye,
@@ -30,13 +32,22 @@ import {
   Undo2,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SEASON_LABELS } from '../data/cardTexts';
 import { useGameStore } from '../store/gameStore';
 import { useCardDrawAnimations } from '../hooks/useCardDrawAnimations';
+import {
+  buildBonusActivationFeedback,
+  countTurnBonusUsage,
+  hasRegularTransmutedThisRound,
+  type BonusActivationFeedback,
+  type ConfirmableBonusActionType,
+} from '../utils/bonusActions';
 import { computeTimeDieAdvancePreview } from '../utils/timeTrackPreview';
 import { buildTurnOrderLookup, computeRoundTurnOrder } from '../utils/turnOrder';
+import { BonusActionConfirmModal } from './BonusActionConfirmModal';
 import { CardDeckPouch } from './CardDeckPouch';
 import { CardDrawFlightLayer } from './CardDrawFlightLayer';
 import { CardHoverInspector } from './CardHoverInspector';
@@ -106,21 +117,34 @@ export function GameBoard({ state }: Props) {
   const [showChat, setShowChat] = useState(false);
   const [showTransmute, setShowTransmute] = useState(false);
   const [showExchange, setShowExchange] = useState(false);
+  const [pendingBonusConfirm, setPendingBonusConfirm] =
+    useState<ConfirmableBonusActionType | null>(null);
   const [elementalAmuletCard, setElementalAmuletCard] = useState<CardInstance | null>(null);
   const [peekLibrary, setPeekLibrary] = useState<2 | 3 | null>(null);
   const [endTurnWarnings, setEndTurnWarnings] = useState<string[] | null>(null);
   const [isTimeDieSealBeat, setIsTimeDieSealBeat] = useState(false);
+  const [bonusBanner, setBonusBanner] = useState<(BonusActivationFeedback & { id: number }) | null>(
+    null,
+  );
+  const [recentBonusFlash, setRecentBonusFlash] = useState<{
+    bonusType: BonusActionType;
+    id: number;
+  } | null>(null);
 
   // 各二级悬浮弹窗的“观察战局（侧边收起）”状态
   const [isInterruptMinimized, setIsInterruptMinimized] = useState(false);
   const [isTransmuteMinimized, setIsTransmuteMinimized] = useState(false);
   const [isExchangeMinimized, setIsExchangeMinimized] = useState(false);
+  const [isBonusConfirmMinimized, setIsBonusConfirmMinimized] = useState(false);
   const [isElementalAmuletMinimized, setIsElementalAmuletMinimized] = useState(false);
   const [isPeekLibraryMinimized, setIsPeekLibraryMinimized] = useState(false);
   const [isEndTurnWarningsMinimized, setIsEndTurnWarningsMinimized] = useState(false);
   const [isGameOverMinimized, setIsGameOverMinimized] = useState(false);
 
   const prevPhaseRef = useRef(state.phase);
+  const lastProcessedBonusLogIdRef = useRef<number>(
+    logs.length > 0 ? logs[logs.length - 1]!.id : 0,
+  );
   const pouchCardAnchorRef = useRef<HTMLDivElement | null>(null);
   const pouchLipAnchorRef = useRef<HTMLDivElement | null>(null);
   const discardAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -294,11 +318,62 @@ export function GameBoard({ state }: Props) {
     setIsTransmuteMinimized(false);
     setShowExchange(false);
     setIsExchangeMinimized(false);
+    setPendingBonusConfirm(null);
+    setIsBonusConfirmMinimized(false);
     setElementalAmuletCard(null);
     setIsElementalAmuletMinimized(false);
     setEndTurnWarnings(null);
     setIsEndTurnWarningsMinimized(false);
   }, [state.version]);
+
+  // 监听新增奖励行动事件，给出即时横幅与局部高亮脉冲反馈（本地与联机统一生效，撤销时自动清除）
+  useEffect(() => {
+    const latestId = logs.length > 0 ? logs[logs.length - 1]!.id : 0;
+    const prevId = lastProcessedBonusLogIdRef.current;
+
+    if (latestId < prevId) {
+      // 撤销或新对局导致日志回退，重置游标并清理旧提示
+      lastProcessedBonusLogIdRef.current = latestId;
+      setBonusBanner(null);
+      setRecentBonusFlash(null);
+      return;
+    }
+
+    if (latestId === prevId) return;
+
+    let latestViewerBonus: { id: number; bonusType: BonusActionType } | null = null;
+    for (const entry of logs) {
+      if (entry.id <= prevId) continue;
+      if (entry.event.type === 'BONUS_ACTION_USED' && entry.event.playerId === viewerPlayer.id) {
+        latestViewerBonus = { id: entry.id, bonusType: entry.event.bonusType };
+      }
+    }
+
+    lastProcessedBonusLogIdRef.current = latestId;
+
+    if (latestViewerBonus) {
+      const feedback = buildBonusActivationFeedback(latestViewerBonus.bonusType, viewerPlayer);
+      setBonusBanner({ ...feedback, id: latestViewerBonus.id });
+      setRecentBonusFlash({
+        bonusType: latestViewerBonus.bonusType,
+        id: latestViewerBonus.id,
+      });
+    }
+  }, [logs, viewerPlayer]);
+
+  // 自动清除奖励激活顶部反馈条
+  useEffect(() => {
+    if (!bonusBanner) return;
+    const timer = window.setTimeout(() => setBonusBanner(null), 4200);
+    return () => window.clearTimeout(timer);
+  }, [bonusBanner]);
+
+  // 自动清除奖励激活高亮脉冲
+  useEffect(() => {
+    if (!recentBonusFlash) return;
+    const timer = window.setTimeout(() => setRecentBonusFlash(null), 2200);
+    return () => window.clearTimeout(timer);
+  }, [recentBonusFlash]);
 
   // 进入终局时重置终局面板收起态
   useEffect(() => {
@@ -310,6 +385,7 @@ export function GameBoard({ state }: Props) {
   const hasAnyModalOpen = Boolean(
     showTransmute ||
       showExchange ||
+      pendingBonusConfirm !== null ||
       elementalAmuletCard !== null ||
       peekLibrary !== null ||
       endTurnWarnings !== null ||
@@ -321,6 +397,7 @@ export function GameBoard({ state }: Props) {
   const hasExpandedBlockingModal = Boolean(
     (showTransmute && !isTransmuteMinimized) ||
       (showExchange && !isExchangeMinimized) ||
+      (pendingBonusConfirm !== null && !isBonusConfirmMinimized) ||
       (elementalAmuletCard !== null && !isElementalAmuletMinimized) ||
       (peekLibrary !== null && !isPeekLibraryMinimized) ||
       (endTurnWarnings !== null && !isEndTurnWarningsMinimized) ||
@@ -333,6 +410,7 @@ export function GameBoard({ state }: Props) {
   const hasMinimizedActionModal = Boolean(
     (showTransmute && isTransmuteMinimized) ||
       (showExchange && isExchangeMinimized) ||
+      (pendingBonusConfirm !== null && isBonusConfirmMinimized) ||
       (elementalAmuletCard !== null && isElementalAmuletMinimized) ||
       (endTurnWarnings !== null && isEndTurnWarningsMinimized),
   );
@@ -374,6 +452,30 @@ export function GameBoard({ state }: Props) {
       .filter((c) => c.cardId === 4)
       .reduce((sum, c) => sum + c.storedEnergies.length, 0);
 
+  const turnBonusCounts = useMemo(
+    () => countTurnBonusUsage(logs, state.board.round, viewerPlayer.id),
+    [logs, state.board.round, viewerPlayer.id],
+  );
+  const hasTransmutedThisRound = useMemo(
+    () => hasRegularTransmutedThisRound(logs, state.board.round, viewerPlayer.id),
+    [logs, state.board.round, viewerPlayer.id],
+  );
+  const enhancedTransmuteStacks = viewerPlayer.turnFlags.transmuteBonusFromAction;
+  const isEnhancedTransmuteActive = enhancedTransmuteStacks > 0;
+
+  const openBonusConfirm = useCallback(
+    (bonusType: ConfirmableBonusActionType) => {
+      if (pendingBonusConfirm === bonusType && isBonusConfirmMinimized) {
+        setIsBonusConfirmMinimized(false);
+        return;
+      }
+      if (guardMinimizedAction()) return;
+      setPendingBonusConfirm(bonusType);
+      setIsBonusConfirmMinimized(false);
+    },
+    [pendingBonusConfirm, isBonusConfirmMinimized, guardMinimizedAction],
+  );
+
   const handleRequestEndTurn = () => {
     if (endTurnWarnings !== null && isEndTurnWarningsMinimized) {
       setIsEndTurnWarningsMinimized(false);
@@ -386,6 +488,11 @@ export function GameBoard({ state }: Props) {
     }
     if (selectedDieFace && selectedDieFace.drawCard && !viewerPlayer.turnFlags.dieDrawUsed) {
       warnings.push('本轮季节骰上的【🃏 抽 1 张牌】尚未使用');
+    }
+    if (isEnhancedTransmuteActive && spendableEnergyTotal > 0 && !hasTransmutedThisRound) {
+      warnings.push(
+        `本回合已激活【◯ 强化晶化 (+${enhancedTransmuteStacks}/枚)】，但尚未晶化任何能量`,
+      );
     }
     if (warnings.length > 0) {
       setEndTurnWarnings(warnings);
@@ -494,26 +601,48 @@ export function GameBoard({ state }: Props) {
         <div className="flex items-center gap-3 text-xs">
           <div
             data-tutorial-target="transmute-rates"
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-900/80 border border-slate-700/80"
-            title="当季晶化转化谱（1 / 2 / 3 水晶）"
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl border transition-all ${
+              isEnhancedTransmuteActive
+                ? 'bg-fuchsia-950/70 border-fuchsia-400/75 shadow-[0_0_12px_rgba(232,121,249,0.28)]'
+                : 'bg-slate-900/80 border-slate-700/80'
+            } ${
+              recentBonusFlash?.bonusType === 'ENHANCED_TRANSMUTATION'
+                ? 'bonus-activated-flash'
+                : ''
+            }`}
+            title={
+              isEnhancedTransmuteActive
+                ? `当季基础晶化汇率 + 本回合强化晶化 (+${enhancedTransmuteStacks}/枚)`
+                : '当季晶化转化谱（1 / 2 / 3 水晶）'
+            }
           >
             <span className="text-slate-400 hidden xl:inline">汇率:</span>
-            {ELEMENTS_ORDER.map((el) => (
-              <span key={el} className="inline-flex items-center gap-0.5">
-                <ElementIcon element={el} size="xs" />
-                <span
-                  className={`font-bold ${
-                    chart[el] === 3
-                      ? 'text-amber-300'
-                      : chart[el] === 2
+            {ELEMENTS_ORDER.map((el) => {
+              const rate = chart[el] + enhancedTransmuteStacks;
+              return (
+                <span key={el} className="inline-flex items-center gap-0.5">
+                  <ElementIcon element={el} size="xs" />
+                  <span
+                    className={`font-bold ${
+                      isEnhancedTransmuteActive
                         ? 'text-fuchsia-200'
-                        : 'text-slate-400'
-                  }`}
-                >
-                  {chart[el]}
+                        : chart[el] === 3
+                          ? 'text-amber-300'
+                          : chart[el] === 2
+                            ? 'text-fuchsia-200'
+                            : 'text-slate-400'
+                    }`}
+                  >
+                    {rate}
+                  </span>
                 </span>
+              );
+            })}
+            {isEnhancedTransmuteActive && (
+              <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-fuchsia-500/30 border border-fuchsia-300/60 text-fuchsia-100 text-[10px] font-extrabold whitespace-nowrap">
+                强化+{enhancedTransmuteStacks}
               </span>
-            ))}
+            )}
           </div>
 
           <div className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-xl bg-slate-900/80 border border-slate-700/80 text-slate-300">
@@ -753,6 +882,13 @@ export function GameBoard({ state }: Props) {
                   </div>
                 </div>
 
+                {opp.turnFlags.transmuteBonusFromAction > 0 && (
+                  <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-fuchsia-500/20 border border-fuchsia-400/50 text-fuchsia-200 text-[10px] font-bold">
+                    <Sparkles className="w-3 h-3 text-fuchsia-300" />
+                    本回合强化晶化 +{opp.turnFlags.transmuteBonusFromAction}/枚
+                  </div>
+                )}
+
                 {/* 对手储备区 + 本轮选骰 */}
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1 min-h-[22px]">
@@ -919,6 +1055,12 @@ export function GameBoard({ state }: Props) {
                         财富之手减费生效 (-{handOfFortuneCount} 能量，最低 1)
                       </span>
                     )}
+                    {isEnhancedTransmuteActive && (
+                      <span className="px-2 py-0.5 rounded-full bg-fuchsia-500/25 text-fuchsia-100 border border-fuchsia-400/70 text-[10px] font-extrabold inline-flex items-center gap-1 bonus-transmute-glow">
+                        <Sparkles className="w-3 h-3 text-fuchsia-300" />
+                        强化晶化已激活（常规晶化每枚 +{enhancedTransmuteStacks} 水晶）
+                      </span>
+                    )}
                   </h3>
                   <span className="text-[11px] text-slate-400">
                     金色呼吸边框卡牌可点击直接激活（横置 90°）
@@ -991,12 +1133,7 @@ export function GameBoard({ state }: Props) {
               sendCommand({ playerId: viewerPlayer.id, type: 'USE_DIE_DRAW' });
             }}
             onEnhancedDraw={() => {
-              if (guardMinimizedAction()) return;
-              sendCommand({
-                playerId: viewerPlayer.id,
-                type: 'USE_BONUS_ACTION',
-                bonusType: 'ENHANCED_DRAW',
-              });
+              openBonusConfirm('ENHANCED_DRAW');
             }}
           />
           </div>
@@ -1040,10 +1177,23 @@ export function GameBoard({ state }: Props) {
               </div>
 
               {/* 能量储备槽 (7 或 10 格) */}
-              <div className="space-y-1">
+              <div
+                className={`space-y-1 rounded-xl transition-all ${
+                  recentBonusFlash?.bonusType === 'EXCHANGE_ENERGY'
+                    ? 'ring-2 ring-emerald-400/80 bg-emerald-500/10 px-1.5 py-1 -mx-1.5 bonus-activated-flash'
+                    : ''
+                }`}
+              >
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-slate-400">
-                    能量储备 ({viewerPlayer.reserve.length}/{reserveCap})
+                  <span className="text-slate-400 inline-flex items-center gap-1.5">
+                    <span>
+                      能量储备 ({viewerPlayer.reserve.length}/{reserveCap})
+                    </span>
+                    {recentBonusFlash?.bonusType === 'EXCHANGE_ENERGY' && (
+                      <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/25 border border-emerald-400/60 text-emerald-200 text-[9px] font-extrabold">
+                        转换完成 ✓
+                      </span>
+                    )}
                   </span>
                   {reserveCap === 10 && (
                     <span className="text-[10px] text-violet-300">附魔魔典封顶 10</span>
@@ -1070,9 +1220,22 @@ export function GameBoard({ state }: Props) {
               </div>
 
               {/* 召唤等级条 (0–15) */}
-              <div className="space-y-1">
+              <div
+                className={`space-y-1 rounded-xl transition-all ${
+                  recentBonusFlash?.bonusType === 'INCREASE_SUMMONING_GAUGE'
+                    ? 'ring-2 ring-amber-400/85 bg-amber-500/15 px-1.5 py-1 -mx-1.5 bonus-activated-flash'
+                    : ''
+                }`}
+              >
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-slate-400">召唤等级</span>
+                  <span className="text-slate-400 inline-flex items-center gap-1.5">
+                    <span>召唤等级</span>
+                    {turnBonusCounts.INCREASE_SUMMONING_GAUGE > 0 && (
+                      <span className="px-1.5 py-0.2 rounded-full bg-amber-500/25 border border-amber-400/60 text-amber-200 text-[9px] font-extrabold">
+                        奖励 +{turnBonusCounts.INCREASE_SUMMONING_GAUGE}
+                      </span>
+                    )}
+                  </span>
                   <span className="font-bold text-amber-300">
                     已用 {viewerPlayer.inPlay.length} / 上限 {viewerPlayer.summoningGauge} (满 {MAX_SUMMONING_GAUGE})
                   </span>
@@ -1093,12 +1256,28 @@ export function GameBoard({ state }: Props) {
 
               {/* 4 项奖励行动 */}
               <div data-tutorial-target="bonus-actions" className="space-y-1">
-                <div className="flex items-center justify-between text-[10px] text-slate-400">
-                  <span>奖励行动 ({viewerPlayer.bonusesUsed}/{MAX_BONUSES_PER_GAME})</span>
-                  <span className="text-rose-300">
-                    当前扣 -{BONUS_ACTION_PENALTIES[viewerPlayer.bonusesUsed]} 分
+                <div className="flex items-center justify-between text-[10px] text-slate-400 gap-1">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>
+                      奖励行动 ({viewerPlayer.bonusesUsed}/{MAX_BONUSES_PER_GAME})
+                    </span>
+                    <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                      {Array.from({ length: MAX_BONUSES_PER_GAME }, (_, idx) => (
+                        <span
+                          key={idx}
+                          className={`w-2 h-2 rounded-full border ${
+                            idx < viewerPlayer.bonusesUsed
+                              ? 'bg-rose-400 border-rose-200 shadow-[0_0_6px_rgba(251,113,133,0.65)]'
+                              : 'bg-slate-800 border-slate-600'
+                          }`}
+                        />
+                      ))}
+                    </span>
+                  </span>
+                  <span className="text-rose-300 truncate">
+                    当前 -{BONUS_ACTION_PENALTIES[viewerPlayer.bonusesUsed]} 分
                     {viewerPlayer.bonusesUsed < 3
-                      ? ` → 下次 -${BONUS_ACTION_PENALTIES[viewerPlayer.bonusesUsed + 1]}`
+                      ? ` → -${BONUS_ACTION_PENALTIES[viewerPlayer.bonusesUsed + 1]}`
                       : '（已满）'}
                   </span>
                 </div>
@@ -1119,24 +1298,52 @@ export function GameBoard({ state }: Props) {
                       setShowExchange(true);
                       setIsExchangeMinimized(false);
                     }}
-                    className="px-1.5 py-1 rounded-lg text-[10px] font-semibold bg-slate-800 border border-slate-700 hover:border-amber-400/70 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                    className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold border transition-all flex items-center justify-between gap-1 cursor-pointer disabled:cursor-not-allowed ${
+                      turnBonusCounts.EXCHANGE_ENERGY > 0
+                        ? 'bg-emerald-500/20 border-emerald-400/75 text-emerald-100 hover:border-emerald-300 disabled:opacity-65'
+                        : 'bg-slate-800 border-slate-700 hover:border-amber-400/70 disabled:opacity-35'
+                    } ${
+                      recentBonusFlash?.bonusType === 'EXCHANGE_ENERGY'
+                        ? 'bonus-activated-flash'
+                        : ''
+                    }`}
                   >
-                    ⇄ 元素转换 (2换2)
+                    <span className="truncate">⇄ 元素转换 (2换2)</span>
+                    {turnBonusCounts.EXCHANGE_ENERGY > 0 && (
+                      <span className="shrink-0 px-1 rounded bg-emerald-400/30 text-emerald-100 text-[9px] font-extrabold">
+                        ✓{turnBonusCounts.EXCHANGE_ENERGY > 1 ? `×${turnBonusCounts.EXCHANGE_ENERGY}` : ''}
+                      </span>
+                    )}
                   </button>
                   <button
                     type="button"
                     disabled={!isViewerFreeTurn || viewerPlayer.bonusesUsed >= 3}
                     onClick={() => {
-                      if (guardMinimizedAction()) return;
-                      sendCommand({
-                        playerId: viewerPlayer.id,
-                        type: 'USE_BONUS_ACTION',
-                        bonusType: 'ENHANCED_TRANSMUTATION',
-                      });
+                      openBonusConfirm('ENHANCED_TRANSMUTATION');
                     }}
-                    className="px-1.5 py-1 rounded-lg text-[10px] font-semibold bg-slate-800 border border-slate-700 hover:border-amber-400/70 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                    title={
+                      isEnhancedTransmuteActive
+                        ? `本回合强化晶化已生效（每枚 +${enhancedTransmuteStacks} 水晶），再次确认可继续叠加`
+                        : '点击确认激活：开启本回合晶化权限并使每次常规晶化每枚 +1 水晶'
+                    }
+                    className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold border transition-all flex items-center justify-between gap-1 cursor-pointer disabled:cursor-not-allowed ${
+                      isEnhancedTransmuteActive
+                        ? 'bg-fuchsia-500/25 border-fuchsia-400 text-fuchsia-100 ring-1 ring-fuchsia-400/60 shadow-[0_0_10px_rgba(232,121,249,0.3)] hover:bg-fuchsia-500/35 disabled:opacity-80'
+                        : 'bg-slate-800 border-slate-700 hover:border-amber-400/70 disabled:opacity-35'
+                    } ${
+                      recentBonusFlash?.bonusType === 'ENHANCED_TRANSMUTATION'
+                        ? 'bonus-activated-flash'
+                        : ''
+                    }`}
                   >
-                    ◯ 强化晶化 (+1/枚)
+                    <span className="truncate">
+                      {isEnhancedTransmuteActive ? '◯ 强化晶化' : '◯ 强化晶化 (+1/枚)'}
+                    </span>
+                    {isEnhancedTransmuteActive && (
+                      <span className="shrink-0 px-1 rounded bg-fuchsia-400/35 text-white text-[9px] font-extrabold">
+                        已激活+{enhancedTransmuteStacks}
+                      </span>
+                    )}
                   </button>
                   <button
                     type="button"
@@ -1146,16 +1353,24 @@ export function GameBoard({ state }: Props) {
                       viewerPlayer.summoningGauge >= MAX_SUMMONING_GAUGE
                     }
                     onClick={() => {
-                      if (guardMinimizedAction()) return;
-                      sendCommand({
-                        playerId: viewerPlayer.id,
-                        type: 'USE_BONUS_ACTION',
-                        bonusType: 'INCREASE_SUMMONING_GAUGE',
-                      });
+                      openBonusConfirm('INCREASE_SUMMONING_GAUGE');
                     }}
-                    className="px-1.5 py-1 rounded-lg text-[10px] font-semibold bg-slate-800 border border-slate-700 hover:border-amber-400/70 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                    className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold border transition-all flex items-center justify-between gap-1 cursor-pointer disabled:cursor-not-allowed ${
+                      turnBonusCounts.INCREASE_SUMMONING_GAUGE > 0
+                        ? 'bg-amber-500/20 border-amber-400/75 text-amber-100 hover:border-amber-300 disabled:opacity-65'
+                        : 'bg-slate-800 border-slate-700 hover:border-amber-400/70 disabled:opacity-35'
+                    } ${
+                      recentBonusFlash?.bonusType === 'INCREASE_SUMMONING_GAUGE'
+                        ? 'bonus-activated-flash'
+                        : ''
+                    }`}
                   >
-                    ★ 召唤等级 +1
+                    <span className="truncate">★ 召唤等级 +1</span>
+                    {turnBonusCounts.INCREASE_SUMMONING_GAUGE > 0 && (
+                      <span className="shrink-0 px-1 rounded bg-amber-400/30 text-amber-100 text-[9px] font-extrabold">
+                        ✓+{turnBonusCounts.INCREASE_SUMMONING_GAUGE}
+                      </span>
+                    )}
                   </button>
                   <button
                     type="button"
@@ -1166,17 +1381,25 @@ export function GameBoard({ state }: Props) {
                       viewerPlayer.turnFlags.dieDrawUsed
                     }
                     onClick={() => {
-                      if (guardMinimizedAction()) return;
-                      sendCommand({
-                        playerId: viewerPlayer.id,
-                        type: 'USE_BONUS_ACTION',
-                        bonusType: 'ENHANCED_DRAW',
-                      });
+                      openBonusConfirm('ENHANCED_DRAW');
                     }}
-                    title="前置条件：所选季节骰必须带有抽牌图标且尚未抽牌"
-                    className="px-1.5 py-1 rounded-lg text-[10px] font-semibold bg-slate-800 border border-slate-700 hover:border-amber-400/70 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                    title="前置条件：所选季节骰必须带有抽牌图标且尚未抽牌（点击后需确认）"
+                    className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold border transition-all flex items-center justify-between gap-1 cursor-pointer disabled:cursor-not-allowed ${
+                      turnBonusCounts.ENHANCED_DRAW > 0
+                        ? 'bg-violet-500/20 border-violet-400/75 text-violet-100 disabled:opacity-70'
+                        : 'bg-slate-800 border-slate-700 hover:border-amber-400/70 disabled:opacity-35'
+                    } ${
+                      recentBonusFlash?.bonusType === 'ENHANCED_DRAW'
+                        ? 'bonus-activated-flash'
+                        : ''
+                    }`}
                   >
-                    🃏 强化抽牌 (2选1)
+                    <span className="truncate">🃏 强化抽牌 (2选1)</span>
+                    {turnBonusCounts.ENHANCED_DRAW > 0 && (
+                      <span className="shrink-0 px-1 rounded bg-violet-400/30 text-violet-100 text-[9px] font-extrabold">
+                        ✓
+                      </span>
+                    )}
                   </button>
                 </div>
               </div>
@@ -1334,16 +1557,35 @@ export function GameBoard({ state }: Props) {
                     setShowTransmute(true);
                     setIsTransmuteMinimized(false);
                   }}
-                  className={`w-full py-2 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed ${
+                  className={`w-full py-2 px-2 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:cursor-not-allowed ${
                     isViewerFreeTurn &&
                     viewerPlayer.turnFlags.canTransmuteThisTurn &&
                     spendableEnergyTotal > 0
-                      ? 'bg-fuchsia-500/25 border-fuchsia-400 text-fuchsia-100 hover:bg-fuchsia-500/35'
-                      : 'bg-slate-800 border-slate-700 text-slate-500 opacity-50'
+                      ? isEnhancedTransmuteActive
+                        ? 'bg-gradient-to-r from-fuchsia-500/35 via-pink-500/30 to-amber-500/30 border-fuchsia-300 text-white hover:brightness-115 bonus-transmute-glow'
+                        : 'bg-fuchsia-500/25 border-fuchsia-400 text-fuchsia-100 hover:bg-fuchsia-500/35'
+                      : isEnhancedTransmuteActive
+                        ? 'bg-fuchsia-950/60 border-fuchsia-400/60 text-fuchsia-200 opacity-85'
+                        : 'bg-slate-800 border-slate-700 text-slate-500 opacity-50'
+                  } ${
+                    recentBonusFlash?.bonusType === 'ENHANCED_TRANSMUTATION'
+                      ? 'bonus-activated-flash'
+                      : ''
                   }`}
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  ◯ 晶化能量（本回合持续有效）
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  {isEnhancedTransmuteActive ? (
+                    <>
+                      <span>
+                        {spendableEnergyTotal > 0 ? '◯ 晶化能量' : '◯ 强化晶化生效中（暂无能量）'}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded-full bg-fuchsia-400/35 border border-fuchsia-200/70 text-white text-[10px] font-extrabold leading-none">
+                        +{enhancedTransmuteStacks}/枚
+                      </span>
+                    </>
+                  ) : (
+                    <span>◯ 晶化能量（本回合持续有效）</span>
+                  )}
                 </button>
 
                 <button
@@ -1371,10 +1613,46 @@ export function GameBoard({ state }: Props) {
         hasBlockingModal={hasAnyModalOpen}
       />
 
-      {/* 顶部错误/反馈 Toast */}
-      {toastMessage && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-rose-950/95 border border-rose-400/60 text-rose-100 text-xs font-semibold shadow-2xl">
-          {toastMessage}
+      {/* 顶部错误/奖励激活反馈浮层 */}
+      {(toastMessage || bonusBanner) && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 max-w-[92vw]">
+          {bonusBanner && (
+            <div
+              key={bonusBanner.id}
+              role="status"
+              className={`bonus-banner-enter flex items-center gap-2.5 px-4 py-2.5 rounded-2xl border backdrop-blur-md shadow-2xl ${
+                bonusBanner.accent === 'fuchsia'
+                  ? 'bg-fuchsia-950/95 border-fuchsia-400/80 text-fuchsia-100 shadow-fuchsia-500/20'
+                  : bonusBanner.accent === 'emerald'
+                    ? 'bg-emerald-950/95 border-emerald-400/80 text-emerald-100 shadow-emerald-500/20'
+                    : bonusBanner.accent === 'violet'
+                      ? 'bg-violet-950/95 border-violet-400/80 text-violet-100 shadow-violet-500/20'
+                      : 'bg-amber-950/95 border-amber-400/80 text-amber-100 shadow-amber-500/20'
+              }`}
+            >
+              <CheckCircle2 className="w-4.5 h-4.5 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold leading-tight">{bonusBanner.title}</div>
+                <div className="text-[11px] opacity-85 leading-snug mt-0.5">
+                  {bonusBanner.detail}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBonusBanner(null)}
+                aria-label="关闭提示"
+                className="p-1 rounded-lg hover:bg-white/10 opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {toastMessage && (
+            <div className="px-4 py-2 rounded-xl bg-rose-950/95 border border-rose-400/60 text-rose-100 text-xs font-semibold shadow-2xl">
+              {toastMessage}
+            </div>
+          )}
         </div>
       )}
 
@@ -1398,6 +1676,7 @@ export function GameBoard({ state }: Props) {
             !visibleInterrupt &&
             !showTransmute &&
             !showExchange &&
+            pendingBonusConfirm === null &&
             elementalAmuletCard === null &&
             endTurnWarnings === null
           }
@@ -1498,6 +1777,36 @@ export function GameBoard({ state }: Props) {
             });
             setElementalAmuletCard(null);
             setIsElementalAmuletMinimized(false);
+          }}
+        />
+      )}
+
+      {/* 奖励行动确认弹窗（强化晶化 / 召唤等级 +1 / 强化抽牌） */}
+      {pendingBonusConfirm && (
+        <BonusActionConfirmModal
+          state={state}
+          player={viewerPlayer}
+          bonusType={pendingBonusConfirm}
+          spendableEnergyTotal={spendableEnergyTotal}
+          minimized={isBonusConfirmMinimized}
+          onMinimizedChange={(next) => {
+            setIsBonusConfirmMinimized(next);
+            if (!next) setPeekLibrary(null);
+          }}
+          enableShortcut={shortcutAllowedBase && !visibleInterrupt && peekLibrary === null}
+          onClose={() => {
+            setPendingBonusConfirm(null);
+            setIsBonusConfirmMinimized(false);
+          }}
+          onConfirm={() => {
+            const confirmedType = pendingBonusConfirm;
+            setPendingBonusConfirm(null);
+            setIsBonusConfirmMinimized(false);
+            sendCommand({
+              playerId: viewerPlayer.id,
+              type: 'USE_BONUS_ACTION',
+              bonusType: confirmedType,
+            });
           }}
         />
       )}

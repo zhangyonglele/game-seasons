@@ -3,6 +3,7 @@ import { getCardDefinition } from '@seasons/game-data';
 import type { DomainEvent } from '@seasons/protocol';
 import type { StructuredLogEntry } from '../adapters/GameClientAdapter';
 import { ELEMENT_LABELS, SEASON_LABELS } from '../data/cardTexts';
+import { BONUS_ACTION_META } from '../utils/bonusActions';
 
 interface Props {
   state: GameState;
@@ -41,7 +42,7 @@ function formatEventText(state: GameState, ev: DomainEvent): string | null {
     case 'SUMMONING_GAUGE_CHANGED':
       return `${nameOf(ev.playerId)} 召唤等级 ${ev.delta >= 0 ? `+${ev.delta}` : ev.delta}（当前 ${ev.newGauge}）`;
     case 'BONUS_ACTION_USED':
-      return `${nameOf(ev.playerId)} 使用了第 ${ev.bonusesUsed} 次奖励行动（${ev.bonusType}）`;
+      return `${nameOf(ev.playerId)} 使用了第 ${ev.bonusesUsed} 次奖励行动（${BONUS_ACTION_META[ev.bonusType]?.label ?? ev.bonusType}）`;
     case 'CARD_SUMMONED':
       return `${nameOf(ev.playerId)} ${ev.source === 'FREE_EFFECT' ? '免费' : ''}召唤了 ${cardName(ev.cardId)}`;
     case 'CARD_ACTIVATED':

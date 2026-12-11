@@ -237,6 +237,12 @@ export function registerBatch2BCards(
 
   // #06 春神权杖：每当自己从手牌常规召唤一张牌，获得 3 水晶（不触发自身与免费召唤）
   registry.register(6, {
+    shouldTriggerEvent: {
+      CARD_SUMMONED: (_ctx, self, ev) =>
+        ev.playerId === self.ownerId &&
+        ev.source === 'HAND' &&
+        ev.cardInstanceId !== self.instanceId,
+    },
     onEvent: {
       CARD_SUMMONED: (ctx, self, ev) => {
         if (
@@ -434,6 +440,12 @@ export function registerBatch2BCards(
 
   // #30 杨格的遗忘花瓶：每当自己从手牌常规召唤一张牌，获得 1 枚任意能量（不触发自身与免费召唤）
   registry.register(30, {
+    shouldTriggerEvent: {
+      CARD_SUMMONED: (_ctx, self, ev) =>
+        ev.playerId === self.ownerId &&
+        ev.source === 'HAND' &&
+        ev.cardInstanceId !== self.instanceId,
+    },
     onEvent: {
       CARD_SUMMONED: (ctx, self, ev) => {
         if (
