@@ -19,12 +19,19 @@ import { useEffect, useState } from 'react';
 import { ELEMENT_LABELS, SEASON_LABELS } from '../data/cardTexts';
 import { useGameStore } from '../store/gameStore';
 import { ElementIcon } from './ElementIcon';
+import { PeekableModal } from './PeekableModal';
 import { PowerCard } from './PowerCard';
 import { SeasonDieView } from './SeasonDieView';
 
 interface Props {
   state: GameState;
   task: InterruptTask;
+  /** 是否暂时收起至侧边以观察战局 */
+  minimized: boolean;
+  /** 切换侧边收起状态回调 */
+  onMinimizedChange: (minimized: boolean) => void;
+  /** 是否响应快捷键 V 切换收起 */
+  enableShortcut?: boolean;
   /** 正在从侧边卡兜飞入亮牌展示区的卡牌 instanceId（暂隐占位避免重影） */
   hiddenRevealCardIds?: ReadonlySet<string>;
   /** 刚落入亮牌展示区、触发落地微光的卡牌 instanceId */
@@ -46,6 +53,9 @@ function getInitialSelectedRevealIds(task: InterruptTask): string[] {
 export function InterruptModalRouter({
   state,
   task,
+  minimized,
+  onMinimizedChange,
+  enableShortcut = true,
   hiddenRevealCardIds,
   arrivedRevealCardIds,
   onBeforeResolveReveal,
@@ -94,26 +104,85 @@ export function InterruptModalRouter({
     });
   };
 
+  const dockSubtitle = (() => {
+    switch (task.type) {
+      case 'DISCARD_EXCESS_ENERGY': {
+        const cap = getReserveCapacity(createRuleContext(state), targetPlayer);
+        const excess = Math.max(0, targetPlayer.reserve.length - cap);
+        return `已选 ${selectedIndices.length}/${excess} 枚弃置 · 点击展开`;
+      }
+      case 'CHOOSE_GAIN_ENERGY': {
+        const req = Math.min(Number(task.payload.count ?? 1), getTotalAvailableEnergiesInPool(state));
+        return `已选 ${chosenElements.length}/${req} 枚能量 · 点击展开`;
+      }
+      case 'CHOOSE_CARDS_FROM_REVEAL': {
+        const revealed = (task.payload.revealedCards as CardInstance[] | undefined) ?? [];
+        const maxSelect = Math.min(Number(task.payload.maxSelect ?? 1), revealed.length);
+        return `已选 ${selectedCardIds.length}/${maxSelect} 张牌 · 点击展开`;
+      }
+      case 'DISTRIBUTE_CARDS': {
+        const recipients = (task.payload.recipientPlayerIds as string[] | undefined) ?? [];
+        const assigned = Object.values(nariaMap).filter(Boolean).length;
+        return `已指派 ${assigned}/${recipients.length} 位玩家 · 点击展开`;
+      }
+      case 'CHOOSE_SACRIFICE_CARDS':
+        if (task.onResolveEffectId === 'CARD_37_DRAGON_SKULL') {
+          return `已选 ${selectedCardIds.length}/3 张献祭 · 点击展开`;
+        }
+        return '点击展开继续决策';
+      case 'CHOOSE_CARD_MODE_OR_OPTION':
+        if (task.onResolveEffectId === 'CARD_34_CRYSTAL_ORB_PEEK_DECISION') {
+          return orbSelectedSlots.length > 0
+            ? `已选 ${orbSelectedSlots.length}/4 枚能量 · 点击展开`
+            : '点击展开决定放回或召唤';
+        }
+        return '点击展开继续选择';
+      default:
+        return '点击展开继续决策';
+    }
+  })();
+
+  const dockBadge =
+    state.interruptStack.length > 1
+      ? `待响应中断 · 栈深 ${state.interruptStack.length}`
+      : `待响应中断 · ${targetPlayer.name}`;
+
   return (
-    <div
-      className={`fixed inset-0 z-40 flex items-center justify-center p-4 ${
+    <PeekableModal
+      minimized={minimized}
+      onMinimizedChange={onMinimizedChange}
+      dockTitle={getInterruptTitle(task)}
+      dockBadge={dockBadge}
+      dockSubtitle={dockSubtitle}
+      accent="amber"
+      enableShortcut={enableShortcut}
+      backdropClassName={`z-40 ${
         isDeckRevealModal
           ? 'bg-slate-950/55 backdrop-blur-[2px] pr-[156px]'
           : 'bg-slate-950/75 backdrop-blur-sm'
       }`}
+      panelClassName="w-full max-w-3xl max-h-[88vh] overflow-y-auto rounded-2xl border border-amber-400/40 bg-slate-900 shadow-2xl p-6 text-slate-100"
     >
-      <div className="w-full max-w-3xl max-h-[88vh] overflow-y-auto rounded-2xl border border-amber-400/40 bg-slate-900 shadow-2xl p-6 text-slate-100">
-        <div className="flex items-center justify-between gap-2 pb-3 mb-4 border-b border-slate-700/80">
-          <div>
-            <span className="text-xs font-semibold uppercase tracking-wider text-amber-300">
-              待响应中断 · {targetPlayer.name}
-            </span>
-            <h3 className="text-lg font-bold text-white mt-0.5">{getInterruptTitle(task)}</h3>
+      {({ peekButton, dragHeaderProps }) => (
+        <>
+          <div
+            onPointerDown={dragHeaderProps.onPointerDown}
+            title={dragHeaderProps.title}
+            className={`flex items-center justify-between gap-2 pb-3 mb-4 border-b border-slate-700/80 ${dragHeaderProps.className}`}
+          >
+            <div className="min-w-0">
+              <span className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+                待响应中断 · {targetPlayer.name}
+              </span>
+              <h3 className="text-lg font-bold text-white mt-0.5">{getInterruptTitle(task)}</h3>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-xs px-2.5 py-1 rounded-full bg-slate-800 border border-slate-600 text-slate-300">
+                栈深度：{state.interruptStack.length}
+              </span>
+              {peekButton}
+            </div>
           </div>
-          <span className="text-xs px-2.5 py-1 rounded-full bg-slate-800 border border-slate-600 text-slate-300">
-            栈深度：{state.interruptStack.length}
-          </span>
-        </div>
 
         {/* 1. 储备区能量溢出弃置 */}
         {task.type === 'DISCARD_EXCESS_ENERGY' && (() => {
@@ -1249,8 +1318,9 @@ export function InterruptModalRouter({
             </div>
           );
         })()}
-      </div>
-    </div>
+        </>
+      )}
+    </PeekableModal>
   );
 }
 

@@ -10,16 +10,29 @@ import { ELEMENTS_ORDER, type ElementType } from '@seasons/game-data';
 import { useState } from 'react';
 import { ELEMENT_LABELS } from '../data/cardTexts';
 import { ElementIcon } from './ElementIcon';
+import { PeekableModal } from './PeekableModal';
 
 interface Props {
   state: GameState;
   player: PlayerState;
   card: CardInstance;
+  minimized: boolean;
+  onMinimizedChange: (minimized: boolean) => void;
+  enableShortcut?: boolean;
   onClose: () => void;
   onConfirm: (chosenElements: ElementType[]) => void;
 }
 
-export function ElementalAmuletModal({ state, player, card, onClose, onConfirm }: Props) {
+export function ElementalAmuletModal({
+  state,
+  player,
+  card,
+  minimized,
+  onMinimizedChange,
+  enableShortcut = true,
+  onClose,
+  onConfirm,
+}: Props) {
   const [selected, setSelected] = useState<ElementType[]>([]);
 
   const effectLabel: Record<ElementType, string> = {
@@ -45,21 +58,42 @@ export function ElementalAmuletModal({ state, player, card, onClose, onConfirm }
   const totalTax = computed.opponentTaxes.reduce((s, t) => s + t.crystals, 0);
 
   return (
-    <div className="fixed inset-0 z-40 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-xl rounded-2xl border border-sky-400/50 bg-slate-900 shadow-2xl p-6 text-slate-100 space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-700 pb-3">
-          <div>
-            <div className="text-xs font-bold text-sky-300">#31 元素护符 · 动态自选费用</div>
-            <h3 className="text-lg font-extrabold text-white">选择本次要支付的 1–4 种不同元素</h3>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-slate-400 hover:text-white px-2 py-1 cursor-pointer"
+    <PeekableModal
+      minimized={minimized}
+      onMinimizedChange={onMinimizedChange}
+      dockTitle="元素护符 · 自选费用"
+      dockBadge="观察战局中"
+      dockSubtitle={
+        selected.length > 0 ? `已选 ${selected.length} 种元素 · 点击展开` : '点击展开选择支付元素'
+      }
+      accent="sky"
+      onClose={onClose}
+      enableShortcut={enableShortcut}
+      backdropClassName="z-40 bg-slate-950/75 backdrop-blur-sm"
+      panelClassName="w-full max-w-xl rounded-2xl border border-sky-400/50 bg-slate-900 shadow-2xl p-6 text-slate-100 space-y-4"
+    >
+      {({ peekButton, dragHeaderProps }) => (
+        <>
+          <div
+            onPointerDown={dragHeaderProps.onPointerDown}
+            title={dragHeaderProps.title}
+            className={`flex items-center justify-between gap-2 border-b border-slate-700 pb-3 ${dragHeaderProps.className}`}
           >
-            ✕
-          </button>
-        </div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-sky-300">#31 元素护符 · 动态自选费用</div>
+              <h3 className="text-lg font-extrabold text-white">选择本次要支付的 1–4 种不同元素</h3>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {peekButton}
+              <button
+                type="button"
+                onClick={onClose}
+                className="text-slate-400 hover:text-white px-2 py-1 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
 
         <p className="text-xs text-slate-300 leading-relaxed">
           须先一次性扣清全部选定费用再触发效果（不可用水效果刚得的 2 能量反付本次费用）。
@@ -143,7 +177,8 @@ export function ElementalAmuletModal({ state, player, card, onClose, onConfirm }
             确认召唤《元素护符》
           </button>
         </div>
-      </div>
-    </div>
+        </>
+      )}
+    </PeekableModal>
   );
 }

@@ -4,10 +4,14 @@ import type { EnergySourceSlot } from '@seasons/protocol';
 import { useState } from 'react';
 import { ELEMENT_LABELS } from '../data/cardTexts';
 import { ElementIcon } from './ElementIcon';
+import { PeekableModal } from './PeekableModal';
 
 interface Props {
   state: GameState;
   player: PlayerState;
+  minimized: boolean;
+  onMinimizedChange: (minimized: boolean) => void;
+  enableShortcut?: boolean;
   onClose: () => void;
   onConfirm: (
     outSlots: [EnergySourceSlot, EnergySourceSlot],
@@ -15,7 +19,15 @@ interface Props {
   ) => void;
 }
 
-export function ExchangeEnergyModal({ state, player, onClose, onConfirm }: Props) {
+export function ExchangeEnergyModal({
+  state,
+  player,
+  minimized,
+  onMinimizedChange,
+  enableShortcut = true,
+  onClose,
+  onConfirm,
+}: Props) {
   const [outKeys, setOutKeys] = useState<string[]>([]);
   const [inElements, setInElements] = useState<ElementType[]>([]);
 
@@ -54,23 +66,46 @@ export function ExchangeEnergyModal({ state, player, onClose, onConfirm }: Props
   const ready = selectedOutSlots.length === 2 && inElements.length === 2;
 
   return (
-    <div className="fixed inset-0 z-30 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-xl rounded-2xl border border-amber-400/40 bg-slate-900 shadow-2xl p-6 space-y-5">
-        <div className="flex items-center justify-between border-b border-slate-700 pb-3">
-          <div>
-            <h3 className="text-lg font-bold text-white">奖励行动：元素转换（2 换 2）</h3>
-            <p className="text-xs text-slate-400 mt-0.5">
-              弃置任意 2 枚能量（储备区/水之护符），换取 2 枚任意能量进入<strong>个人储备区</strong>
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-slate-400 hover:text-white text-sm px-2 py-1 cursor-pointer"
+    <PeekableModal
+      minimized={minimized}
+      onMinimizedChange={onMinimizedChange}
+      dockTitle="元素转换 (2换2)"
+      dockBadge="观察战局中"
+      dockSubtitle={
+        outKeys.length > 0 || inElements.length > 0
+          ? `弃 ${outKeys.length}/2 · 换入 ${inElements.length}/2`
+          : '点击展开继续转换'
+      }
+      accent="amber"
+      onClose={onClose}
+      enableShortcut={enableShortcut}
+      backdropClassName="z-30 bg-slate-950/75 backdrop-blur-sm"
+      panelClassName="w-full max-w-xl rounded-2xl border border-amber-400/40 bg-slate-900 shadow-2xl p-6 space-y-5"
+    >
+      {({ peekButton, dragHeaderProps }) => (
+        <>
+          <div
+            onPointerDown={dragHeaderProps.onPointerDown}
+            title={dragHeaderProps.title}
+            className={`flex items-center justify-between gap-2 border-b border-slate-700 pb-3 ${dragHeaderProps.className}`}
           >
-            ✕
-          </button>
-        </div>
+            <div className="min-w-0">
+              <h3 className="text-lg font-bold text-white">奖励行动：元素转换（2 换 2）</h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                弃置任意 2 枚能量（储备区/水之护符），换取 2 枚任意能量进入<strong>个人储备区</strong>
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {peekButton}
+              <button
+                type="button"
+                onClick={onClose}
+                className="text-slate-400 hover:text-white text-sm px-2 py-1 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
 
         <div>
           <div className="text-xs font-semibold text-slate-300 mb-2">
@@ -161,7 +196,8 @@ export function ExchangeEnergyModal({ state, player, onClose, onConfirm }: Props
             确认转换
           </button>
         </div>
-      </div>
-    </div>
+        </>
+      )}
+    </PeekableModal>
   );
 }

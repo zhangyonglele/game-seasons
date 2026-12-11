@@ -48,6 +48,7 @@ import { GameOverScreen } from './GameOverScreen';
 import { HandCardTray } from './HandCardTray';
 import { InterruptModalRouter } from './InterruptModalRouter';
 import { OnlineChatDrawer } from './OnlineChatDrawer';
+import { PeekableModal } from './PeekableModal';
 import { PowerCard } from './PowerCard';
 import { PreludeStage } from './PreludeStage';
 import { SeasonDieView } from './SeasonDieView';
@@ -88,6 +89,7 @@ export function GameBoard({ state }: Props) {
   const returnToHome = useGameStore((s) => s.returnToHome);
   const coachEnabled = useGameStore((s) => s.coachEnabled);
   const toggleCoach = useGameStore((s) => s.toggleCoach);
+  const showRulebook = useGameStore((s) => s.showRulebook);
   const setShowRulebook = useGameStore((s) => s.setShowRulebook);
   const coachHighlightTarget = useGameStore((s) => s.coachHighlightTarget);
   const poolDrawRitualDone = useGameStore((s) => s.poolDrawRitualDone);
@@ -105,6 +107,15 @@ export function GameBoard({ state }: Props) {
   const [peekLibrary, setPeekLibrary] = useState<2 | 3 | null>(null);
   const [endTurnWarnings, setEndTurnWarnings] = useState<string[] | null>(null);
   const [isTimeDieSealBeat, setIsTimeDieSealBeat] = useState(false);
+
+  // 各二级悬浮弹窗的“观察战局（侧边收起）”状态
+  const [isInterruptMinimized, setIsInterruptMinimized] = useState(false);
+  const [isTransmuteMinimized, setIsTransmuteMinimized] = useState(false);
+  const [isExchangeMinimized, setIsExchangeMinimized] = useState(false);
+  const [isElementalAmuletMinimized, setIsElementalAmuletMinimized] = useState(false);
+  const [isPeekLibraryMinimized, setIsPeekLibraryMinimized] = useState(false);
+  const [isEndTurnWarningsMinimized, setIsEndTurnWarningsMinimized] = useState(false);
+  const [isGameOverMinimized, setIsGameOverMinimized] = useState(false);
 
   const prevPhaseRef = useRef(state.phase);
   const pouchCardAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -245,6 +256,72 @@ export function GameBoard({ state }: Props) {
       ? topInterrupt
       : null;
 
+  // 新中断任务到达或切换时自动展开，避免玩家漏看新决策
+  useEffect(() => {
+    setIsInterruptMinimized(false);
+  }, [visibleInterrupt?.id]);
+
+  // 牌局状态演进（含撤销/联机同步）时自动关闭已过期的可选操作弹窗
+  useEffect(() => {
+    setShowTransmute(false);
+    setIsTransmuteMinimized(false);
+    setShowExchange(false);
+    setIsExchangeMinimized(false);
+    setElementalAmuletCard(null);
+    setIsElementalAmuletMinimized(false);
+    setEndTurnWarnings(null);
+    setIsEndTurnWarningsMinimized(false);
+  }, [state.version]);
+
+  // 进入终局时重置终局面板收起态
+  useEffect(() => {
+    if (state.phase === 'GAME_OVER') {
+      setIsGameOverMinimized(false);
+    }
+  }, [state.phase]);
+
+  const hasAnyModalOpen = Boolean(
+    showTransmute ||
+      showExchange ||
+      elementalAmuletCard !== null ||
+      peekLibrary !== null ||
+      endTurnWarnings !== null ||
+      privacyShieldForPlayerId !== null ||
+      (topInterrupt && !botPlayerIds.has(topInterrupt.targetPlayerId)),
+  );
+
+  // 仅当悬浮弹窗处于“展开态”时才阻断手牌浮出预览；收起观察战局时放开全部手牌与战场悬停检视
+  const hasExpandedBlockingModal = Boolean(
+    (showTransmute && !isTransmuteMinimized) ||
+      (showExchange && !isExchangeMinimized) ||
+      (elementalAmuletCard !== null && !isElementalAmuletMinimized) ||
+      (peekLibrary !== null && !isPeekLibraryMinimized) ||
+      (endTurnWarnings !== null && !isEndTurnWarningsMinimized) ||
+      privacyShieldForPlayerId !== null ||
+      (visibleInterrupt !== null && !isInterruptMinimized) ||
+      (topInterrupt && !visibleInterrupt && !botPlayerIds.has(topInterrupt.targetPlayerId)) ||
+      (state.phase === 'GAME_OVER' && !isGameOverMinimized),
+  );
+
+  const hasMinimizedActionModal = Boolean(
+    (showTransmute && isTransmuteMinimized) ||
+      (showExchange && isExchangeMinimized) ||
+      (elementalAmuletCard !== null && isElementalAmuletMinimized) ||
+      (endTurnWarnings !== null && isEndTurnWarningsMinimized),
+  );
+
+  const guardMinimizedAction = useCallback((): boolean => {
+    if (!hasMinimizedActionModal) return false;
+    setToast('当前处于观察战局模式，请先展开完成或关闭右侧已收起的操作窗口');
+    return true;
+  }, [hasMinimizedActionModal, setToast]);
+
+  const shortcutAllowedBase = !showRulebook && privacyShieldForPlayerId === null;
+  const peekLibraryDockIndex =
+    (visibleInterrupt && isInterruptMinimized ? 1 : 0) +
+    (hasMinimizedActionModal ? 1 : 0) +
+    (state.phase === 'GAME_OVER' && isGameOverMinimized ? 1 : 0);
+
   const {
     flights: cardDrawFlights,
     hiddenHandCardIds,
@@ -271,6 +348,11 @@ export function GameBoard({ state }: Props) {
       .reduce((sum, c) => sum + c.storedEnergies.length, 0);
 
   const handleRequestEndTurn = () => {
+    if (endTurnWarnings !== null && isEndTurnWarningsMinimized) {
+      setIsEndTurnWarningsMinimized(false);
+      return;
+    }
+    if (guardMinimizedAction()) return;
     const warnings: string[] = [];
     if (selectedDieFace && selectedDieFace.summonGauge > 0 && !viewerPlayer.turnFlags.dieStarUsed) {
       warnings.push('本轮季节骰上的【★ 召唤等级 +1】尚未使用');
@@ -280,6 +362,7 @@ export function GameBoard({ state }: Props) {
     }
     if (warnings.length > 0) {
       setEndTurnWarnings(warnings);
+      setIsEndTurnWarningsMinimized(false);
     } else {
       sendCommand({ playerId: viewerPlayer.id, type: 'END_TURN' });
     }
@@ -813,12 +896,14 @@ export function GameBoard({ state }: Props) {
                           disabledReason={actCheck.canActivate ? undefined : actCheck.reason}
                           onClick={
                             isViewerFreeTurn && actCheck.canActivate
-                              ? () =>
+                              ? () => {
+                                  if (guardMinimizedAction()) return;
                                   sendCommand({
                                     playerId: viewerPlayer.id,
                                     type: 'ACTIVATE_CARD',
                                     cardInstanceId: card.instanceId,
-                                  })
+                                  });
+                                }
                               : undefined
                           }
                         />
@@ -844,6 +929,7 @@ export function GameBoard({ state }: Props) {
               !showLog &&
                 !showChat &&
                 visibleInterrupt &&
+                !isInterruptMinimized &&
                 (visibleInterrupt.type === 'CHOOSE_CARDS_FROM_REVEAL' ||
                   visibleInterrupt.type === 'DISTRIBUTE_CARDS' ||
                   (visibleInterrupt.type === 'CHOOSE_CARD_MODE_OR_OPTION' &&
@@ -852,14 +938,18 @@ export function GameBoard({ state }: Props) {
             pouchCardAnchorRef={pouchCardAnchorRef}
             pouchLipAnchorRef={pouchLipAnchorRef}
             discardAnchorRef={discardAnchorRef}
-            onDieDraw={() => sendCommand({ playerId: viewerPlayer.id, type: 'USE_DIE_DRAW' })}
-            onEnhancedDraw={() =>
+            onDieDraw={() => {
+              if (guardMinimizedAction()) return;
+              sendCommand({ playerId: viewerPlayer.id, type: 'USE_DIE_DRAW' });
+            }}
+            onEnhancedDraw={() => {
+              if (guardMinimizedAction()) return;
               sendCommand({
                 playerId: viewerPlayer.id,
                 type: 'USE_BONUS_ACTION',
                 bonusType: 'ENHANCED_DRAW',
-              })
-            }
+              });
+            }}
           />
           </div>
 
@@ -949,7 +1039,15 @@ export function GameBoard({ state }: Props) {
                       viewerPlayer.bonusesUsed >= 3 ||
                       spendableEnergyTotal < 2
                     }
-                    onClick={() => setShowExchange(true)}
+                    onClick={() => {
+                      if (showExchange && isExchangeMinimized) {
+                        setIsExchangeMinimized(false);
+                        return;
+                      }
+                      if (guardMinimizedAction()) return;
+                      setShowExchange(true);
+                      setIsExchangeMinimized(false);
+                    }}
                     className="px-1.5 py-1 rounded-lg text-[10px] font-semibold bg-slate-800 border border-slate-700 hover:border-amber-400/70 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
                   >
                     ⇄ 元素转换 (2换2)
@@ -957,13 +1055,14 @@ export function GameBoard({ state }: Props) {
                   <button
                     type="button"
                     disabled={!isViewerFreeTurn || viewerPlayer.bonusesUsed >= 3}
-                    onClick={() =>
+                    onClick={() => {
+                      if (guardMinimizedAction()) return;
                       sendCommand({
                         playerId: viewerPlayer.id,
                         type: 'USE_BONUS_ACTION',
                         bonusType: 'ENHANCED_TRANSMUTATION',
-                      })
-                    }
+                      });
+                    }}
                     className="px-1.5 py-1 rounded-lg text-[10px] font-semibold bg-slate-800 border border-slate-700 hover:border-amber-400/70 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
                   >
                     ◯ 强化晶化 (+1/枚)
@@ -975,13 +1074,14 @@ export function GameBoard({ state }: Props) {
                       viewerPlayer.bonusesUsed >= 3 ||
                       viewerPlayer.summoningGauge >= MAX_SUMMONING_GAUGE
                     }
-                    onClick={() =>
+                    onClick={() => {
+                      if (guardMinimizedAction()) return;
                       sendCommand({
                         playerId: viewerPlayer.id,
                         type: 'USE_BONUS_ACTION',
                         bonusType: 'INCREASE_SUMMONING_GAUGE',
-                      })
-                    }
+                      });
+                    }}
                     className="px-1.5 py-1 rounded-lg text-[10px] font-semibold bg-slate-800 border border-slate-700 hover:border-amber-400/70 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
                   >
                     ★ 召唤等级 +1
@@ -994,13 +1094,14 @@ export function GameBoard({ state }: Props) {
                       !selectedDieFace?.drawCard ||
                       viewerPlayer.turnFlags.dieDrawUsed
                     }
-                    onClick={() =>
+                    onClick={() => {
+                      if (guardMinimizedAction()) return;
                       sendCommand({
                         playerId: viewerPlayer.id,
                         type: 'USE_BONUS_ACTION',
                         bonusType: 'ENHANCED_DRAW',
-                      })
-                    }
+                      });
+                    }}
                     title="前置条件：所选季节骰必须带有抽牌图标且尚未抽牌"
                     className="px-1.5 py-1 rounded-lg text-[10px] font-semibold bg-slate-800 border border-slate-700 hover:border-amber-400/70 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
                   >
@@ -1026,7 +1127,10 @@ export function GameBoard({ state }: Props) {
                   <button
                     type="button"
                     data-library-btn="2"
-                    onClick={() => setPeekLibrary(2)}
+                    onClick={() => {
+                      setPeekLibrary(2);
+                      setIsPeekLibraryMinimized(false);
+                    }}
                     disabled={viewerPlayer.libraryYear2.length === 0}
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-slate-800 border border-slate-700 hover:border-sky-400/60 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
                   >
@@ -1036,7 +1140,10 @@ export function GameBoard({ state }: Props) {
                   <button
                     type="button"
                     data-library-btn="3"
-                    onClick={() => setPeekLibrary(3)}
+                    onClick={() => {
+                      setPeekLibrary(3);
+                      setIsPeekLibraryMinimized(false);
+                    }}
                     disabled={viewerPlayer.libraryYear3.length === 0}
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-slate-800 border border-slate-700 hover:border-amber-400/60 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
                   >
@@ -1055,18 +1162,20 @@ export function GameBoard({ state }: Props) {
                 opponentArcanoLeechTax={opponentArcanoLeechTax}
                 hiddenHandCardIds={hiddenHandCardIds}
                 arrivedHandCardIds={arrivedHandCardIds}
-                hasBlockingModal={Boolean(
-                  showTransmute ||
-                    showExchange ||
-                    elementalAmuletCard !== null ||
-                    peekLibrary !== null ||
-                    endTurnWarnings !== null ||
-                    privacyShieldForPlayerId !== null ||
-                    (topInterrupt && !botPlayerIds.has(topInterrupt.targetPlayerId)),
-                )}
+                hasBlockingModal={hasExpandedBlockingModal}
                 onSummonCard={(card) => {
+                  if (
+                    card.cardId === 31 &&
+                    elementalAmuletCard?.instanceId === card.instanceId &&
+                    isElementalAmuletMinimized
+                  ) {
+                    setIsElementalAmuletMinimized(false);
+                    return;
+                  }
+                  if (guardMinimizedAction()) return;
                   if (card.cardId === 31) {
                     setElementalAmuletCard(card);
+                    setIsElementalAmuletMinimized(false);
                   } else {
                     sendCommand({
                       playerId: viewerPlayer.id,
@@ -1097,7 +1206,10 @@ export function GameBoard({ state }: Props) {
                       !selectedDieFace?.summonGauge ||
                       viewerPlayer.turnFlags.dieStarUsed
                     }
-                    onClick={() => sendCommand({ playerId: viewerPlayer.id, type: 'USE_DIE_STAR' })}
+                    onClick={() => {
+                      if (guardMinimizedAction()) return;
+                      sendCommand({ playerId: viewerPlayer.id, type: 'USE_DIE_STAR' });
+                    }}
                     className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-bold border text-left transition-all cursor-pointer disabled:cursor-not-allowed ${
                       isViewerFreeTurn &&
                       selectedDieFace?.summonGauge &&
@@ -1116,7 +1228,10 @@ export function GameBoard({ state }: Props) {
                       !selectedDieFace?.drawCard ||
                       viewerPlayer.turnFlags.dieDrawUsed
                     }
-                    onClick={() => sendCommand({ playerId: viewerPlayer.id, type: 'USE_DIE_DRAW' })}
+                    onClick={() => {
+                      if (guardMinimizedAction()) return;
+                      sendCommand({ playerId: viewerPlayer.id, type: 'USE_DIE_DRAW' });
+                    }}
                     className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-bold border text-left transition-all cursor-pointer disabled:cursor-not-allowed ${
                       isViewerFreeTurn &&
                       selectedDieFace?.drawCard &&
@@ -1139,7 +1254,15 @@ export function GameBoard({ state }: Props) {
                     !viewerPlayer.turnFlags.canTransmuteThisTurn ||
                     spendableEnergyTotal === 0
                   }
-                  onClick={() => setShowTransmute(true)}
+                  onClick={() => {
+                    if (showTransmute && isTransmuteMinimized) {
+                      setIsTransmuteMinimized(false);
+                      return;
+                    }
+                    if (guardMinimizedAction()) return;
+                    setShowTransmute(true);
+                    setIsTransmuteMinimized(false);
+                  }}
                   className={`w-full py-2 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed ${
                     isViewerFreeTurn &&
                     viewerPlayer.turnFlags.canTransmuteThisTurn &&
@@ -1174,15 +1297,7 @@ export function GameBoard({ state }: Props) {
       <TutorialSpotlightOverlay
         state={state}
         hideForSealBeat={isTimeDieSealBeat}
-        hasBlockingModal={Boolean(
-          showTransmute ||
-            showExchange ||
-            elementalAmuletCard !== null ||
-            peekLibrary !== null ||
-            endTurnWarnings !== null ||
-            privacyShieldForPlayerId !== null ||
-            (topInterrupt && !botPlayerIds.has(topInterrupt.targetPlayerId)),
-        )}
+        hasBlockingModal={hasAnyModalOpen}
       />
 
       {/* 顶部错误/反馈 Toast */}
@@ -1194,35 +1309,70 @@ export function GameBoard({ state }: Props) {
 
       {/* 藏书 II / III 私密检视弹窗 */}
       {peekLibrary !== null && (
-        <div className="fixed inset-0 z-30 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl rounded-2xl border border-slate-700 bg-slate-900 p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-700 pb-3">
-              <h3 className="font-bold text-white">
-                {viewerPlayer.name} 的藏书 {peekLibrary === 2 ? 'II（第 2 年解锁）' : 'III（第 3 年解锁）'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setPeekLibrary(null)}
-                className="text-slate-400 hover:text-white px-2 py-1 cursor-pointer"
+        <PeekableModal
+          minimized={isPeekLibraryMinimized}
+          onMinimizedChange={setIsPeekLibraryMinimized}
+          dockTitle={`藏书 ${peekLibrary === 2 ? 'II（第 2 年）' : 'III（第 3 年）'}`}
+          dockBadge="观察战局中"
+          dockSubtitle="点击展开查看藏书"
+          accent={peekLibrary === 2 ? 'sky' : 'amber'}
+          dockStackIndex={peekLibraryDockIndex}
+          onClose={() => {
+            setPeekLibrary(null);
+            setIsPeekLibraryMinimized(false);
+          }}
+          enableShortcut={
+            shortcutAllowedBase &&
+            state.phase !== 'GAME_OVER' &&
+            !visibleInterrupt &&
+            !showTransmute &&
+            !showExchange &&
+            elementalAmuletCard === null &&
+            endTurnWarnings === null
+          }
+          backdropClassName="z-30 bg-slate-950/75 backdrop-blur-sm"
+          panelClassName="w-full max-w-2xl rounded-2xl border border-slate-700 bg-slate-900 p-6 space-y-4 shadow-2xl"
+        >
+          {({ peekButton, dragHeaderProps }) => (
+            <>
+              <div
+                onPointerDown={dragHeaderProps.onPointerDown}
+                title={dragHeaderProps.title}
+                className={`flex items-center justify-between gap-2 border-b border-slate-700 pb-3 ${dragHeaderProps.className}`}
               >
-                ✕
-              </button>
-            </div>
-            <div className="flex flex-wrap justify-center gap-3">
-              {(peekLibrary === 2 ? viewerPlayer.libraryYear2 : viewerPlayer.libraryYear3).map(
-                (card) => (
-                  <PowerCard
-                    key={card.instanceId}
-                    cardId={card.cardId}
-                    instance={card}
-                    playerCount={state.config.playerCount}
-                    useBgaBalanceErrata={state.config.useBgaBalanceErrata}
-                  />
-                ),
-              )}
-            </div>
-          </div>
-        </div>
+                <h3 className="font-bold text-white">
+                  {viewerPlayer.name} 的藏书 {peekLibrary === 2 ? 'II（第 2 年解锁）' : 'III（第 3 年解锁）'}
+                </h3>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {peekButton}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPeekLibrary(null);
+                      setIsPeekLibraryMinimized(false);
+                    }}
+                    className="text-slate-400 hover:text-white px-2 py-1 cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+              <div className="flex flex-wrap justify-center gap-3">
+                {(peekLibrary === 2 ? viewerPlayer.libraryYear2 : viewerPlayer.libraryYear3).map(
+                  (card) => (
+                    <PowerCard
+                      key={card.instanceId}
+                      cardId={card.cardId}
+                      instance={card}
+                      playerCount={state.config.playerCount}
+                      useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                    />
+                  ),
+                )}
+              </div>
+            </>
+          )}
+        </PeekableModal>
       )}
 
       {/* 晶化计算器弹窗 */}
@@ -1230,7 +1380,16 @@ export function GameBoard({ state }: Props) {
         <TransmuteModal
           state={state}
           player={viewerPlayer}
-          onClose={() => setShowTransmute(false)}
+          minimized={isTransmuteMinimized}
+          onMinimizedChange={(next) => {
+            setIsTransmuteMinimized(next);
+            if (!next) setPeekLibrary(null);
+          }}
+          enableShortcut={shortcutAllowedBase && !visibleInterrupt && peekLibrary === null}
+          onClose={() => {
+            setShowTransmute(false);
+            setIsTransmuteMinimized(false);
+          }}
           onConfirm={(items) => {
             sendCommand({
               playerId: viewerPlayer.id,
@@ -1238,6 +1397,7 @@ export function GameBoard({ state }: Props) {
               items,
             });
             setShowTransmute(false);
+            setIsTransmuteMinimized(false);
           }}
         />
       )}
@@ -1248,7 +1408,16 @@ export function GameBoard({ state }: Props) {
           state={state}
           player={viewerPlayer}
           card={elementalAmuletCard}
-          onClose={() => setElementalAmuletCard(null)}
+          minimized={isElementalAmuletMinimized}
+          onMinimizedChange={(next) => {
+            setIsElementalAmuletMinimized(next);
+            if (!next) setPeekLibrary(null);
+          }}
+          enableShortcut={shortcutAllowedBase && !visibleInterrupt && peekLibrary === null}
+          onClose={() => {
+            setElementalAmuletCard(null);
+            setIsElementalAmuletMinimized(false);
+          }}
           onConfirm={(chosenElements) => {
             sendCommand({
               playerId: viewerPlayer.id,
@@ -1257,6 +1426,7 @@ export function GameBoard({ state }: Props) {
               payment: { chosenElements },
             });
             setElementalAmuletCard(null);
+            setIsElementalAmuletMinimized(false);
           }}
         />
       )}
@@ -1266,7 +1436,16 @@ export function GameBoard({ state }: Props) {
         <ExchangeEnergyModal
           state={state}
           player={viewerPlayer}
-          onClose={() => setShowExchange(false)}
+          minimized={isExchangeMinimized}
+          onMinimizedChange={(next) => {
+            setIsExchangeMinimized(next);
+            if (!next) setPeekLibrary(null);
+          }}
+          enableShortcut={shortcutAllowedBase && !visibleInterrupt && peekLibrary === null}
+          onClose={() => {
+            setShowExchange(false);
+            setIsExchangeMinimized(false);
+          }}
           onConfirm={(exchangeOut, exchangeIn) => {
             sendCommand({
               playerId: viewerPlayer.id,
@@ -1276,44 +1455,75 @@ export function GameBoard({ state }: Props) {
               exchangeIn,
             });
             setShowExchange(false);
+            setIsExchangeMinimized(false);
           }}
         />
       )}
 
       {/* 回合结束防呆检查弹窗 */}
       {endTurnWarnings && (
-        <div className="fixed inset-0 z-40 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl border border-amber-400/50 bg-slate-900 p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center gap-2 text-amber-300 font-bold">
-              <AlertTriangle className="w-5 h-5" />
-              回合结束防呆提醒
-            </div>
-            <ul className="space-y-1.5 text-sm text-slate-200 list-disc pl-5">
-              {endTurnWarnings.map((w, i) => (
-                <li key={i}>{w}</li>
-              ))}
-            </ul>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setEndTurnWarnings(null)}
-                className="px-4 py-2 rounded-xl text-sm font-semibold bg-slate-700 hover:bg-slate-600 cursor-pointer"
+        <PeekableModal
+          minimized={isEndTurnWarningsMinimized}
+          onMinimizedChange={(next) => {
+            setIsEndTurnWarningsMinimized(next);
+            if (!next) setPeekLibrary(null);
+          }}
+          dockTitle="回合结束确认"
+          dockBadge="观察战局中"
+          dockSubtitle={`有 ${endTurnWarnings.length} 项未用效果 · 点击展开`}
+          accent="amber"
+          onClose={() => {
+            setEndTurnWarnings(null);
+            setIsEndTurnWarningsMinimized(false);
+          }}
+          enableShortcut={shortcutAllowedBase && !visibleInterrupt && peekLibrary === null}
+          backdropClassName="z-40 bg-slate-950/75 backdrop-blur-sm"
+          panelClassName="w-full max-w-md rounded-2xl border border-amber-400/50 bg-slate-900 p-6 space-y-4 shadow-2xl"
+        >
+          {({ peekButton, dragHeaderProps }) => (
+            <>
+              <div
+                onPointerDown={dragHeaderProps.onPointerDown}
+                title={dragHeaderProps.title}
+                className={`flex items-center justify-between gap-2 ${dragHeaderProps.className}`}
               >
-                返回继续操作
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setEndTurnWarnings(null);
-                  sendCommand({ playerId: viewerPlayer.id, type: 'END_TURN' });
-                }}
-                className="px-4 py-2 rounded-xl text-sm font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
-              >
-                确认结束回合
-              </button>
-            </div>
-          </div>
-        </div>
+                <div className="flex items-center gap-2 text-amber-300 font-bold">
+                  <AlertTriangle className="w-5 h-5" />
+                  回合结束防呆提醒
+                </div>
+                {peekButton}
+              </div>
+              <ul className="space-y-1.5 text-sm text-slate-200 list-disc pl-5">
+                {endTurnWarnings.map((w, i) => (
+                  <li key={i}>{w}</li>
+                ))}
+              </ul>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEndTurnWarnings(null);
+                    setIsEndTurnWarningsMinimized(false);
+                  }}
+                  className="px-4 py-2 rounded-xl text-sm font-semibold bg-slate-700 hover:bg-slate-600 cursor-pointer"
+                >
+                  返回继续操作
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEndTurnWarnings(null);
+                    setIsEndTurnWarningsMinimized(false);
+                    sendCommand({ playerId: viewerPlayer.id, type: 'END_TURN' });
+                  }}
+                  className="px-4 py-2 rounded-xl text-sm font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+                >
+                  确认结束回合
+                </button>
+              </div>
+            </>
+          )}
+        </PeekableModal>
       )}
 
       {/* 对局日志抽屉 */}
@@ -1335,6 +1545,12 @@ export function GameBoard({ state }: Props) {
         <InterruptModalRouter
           state={state}
           task={visibleInterrupt}
+          minimized={isInterruptMinimized}
+          onMinimizedChange={(next) => {
+            setIsInterruptMinimized(next);
+            if (!next) setPeekLibrary(null);
+          }}
+          enableShortcut={shortcutAllowedBase && peekLibrary === null}
           hiddenRevealCardIds={hiddenRevealCardIds}
           arrivedRevealCardIds={arrivedRevealCardIds}
           onBeforeResolveReveal={captureRevealCardRects}
@@ -1393,7 +1609,17 @@ export function GameBoard({ state }: Props) {
       )}
 
       {/* 终局算分结算大屏 */}
-      {state.phase === 'GAME_OVER' && <GameOverScreen state={state} />}
+      {state.phase === 'GAME_OVER' && (
+        <GameOverScreen
+          state={state}
+          minimized={isGameOverMinimized}
+          onMinimizedChange={(next) => {
+            setIsGameOverMinimized(next);
+            if (!next) setPeekLibrary(null);
+          }}
+          enableShortcut={!showRulebook && peekLibrary === null}
+        />
+      )}
     </div>
   );
 }

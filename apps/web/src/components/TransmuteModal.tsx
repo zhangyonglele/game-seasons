@@ -9,10 +9,14 @@ import type { EnergySourceSlot } from '@seasons/protocol';
 import { useState } from 'react';
 import { SEASON_LABELS } from '../data/cardTexts';
 import { CrystalBadge, ElementIcon } from './ElementIcon';
+import { PeekableModal } from './PeekableModal';
 
 interface Props {
   state: GameState;
   player: PlayerState;
+  minimized: boolean;
+  onMinimizedChange: (minimized: boolean) => void;
+  enableShortcut?: boolean;
   onClose: () => void;
   onConfirm: (items: EnergySourceSlot[]) => void;
 }
@@ -23,7 +27,15 @@ interface IndexedSlot {
   label: string;
 }
 
-export function TransmuteModal({ state, player, onClose, onConfirm }: Props) {
+export function TransmuteModal({
+  state,
+  player,
+  minimized,
+  onMinimizedChange,
+  enableShortcut = true,
+  onClose,
+  onConfirm,
+}: Props) {
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
 
   const allSlots: IndexedSlot[] = [
@@ -63,30 +75,53 @@ export function TransmuteModal({ state, player, onClose, onConfirm }: Props) {
   );
 
   return (
-    <div className="fixed inset-0 z-30 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-xl rounded-2xl border border-amber-400/40 bg-slate-900 shadow-2xl p-6 space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-700 pb-3">
-          <div>
-            <h3 className="text-lg font-bold text-white">能量晶化计算器</h3>
-            <p className="text-xs text-slate-400 mt-0.5">
-              当前季节：{SEASON_LABELS[state.board.season].zh}
-              {extraPerEnergy > 0 && (
-                <span className="text-emerald-300 ml-2">
-                  （额外加成：每枚 +{extraPerEnergy} 水晶
-                  {actionBonus > 0 ? `，强化晶化 +${actionBonus}` : ''}
-                  {cardBonus > 0 ? `，伊奥钱袋 +${cardBonus}` : ''}）
-                </span>
-              )}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-slate-400 hover:text-white text-sm px-2 py-1 cursor-pointer"
+    <PeekableModal
+      minimized={minimized}
+      onMinimizedChange={onMinimizedChange}
+      dockTitle="能量晶化计算器"
+      dockBadge="观察战局中"
+      dockSubtitle={
+        selectedSlots.length > 0
+          ? `已选 ${selectedSlots.length} 枚 · 预计 +${totalYield} 水晶`
+          : '点击展开继续晶化'
+      }
+      accent="amber"
+      onClose={onClose}
+      enableShortcut={enableShortcut}
+      backdropClassName="z-30 bg-slate-950/75 backdrop-blur-sm"
+      panelClassName="w-full max-w-xl rounded-2xl border border-amber-400/40 bg-slate-900 shadow-2xl p-6 space-y-4"
+    >
+      {({ peekButton, dragHeaderProps }) => (
+        <>
+          <div
+            onPointerDown={dragHeaderProps.onPointerDown}
+            title={dragHeaderProps.title}
+            className={`flex items-center justify-between gap-2 border-b border-slate-700 pb-3 ${dragHeaderProps.className}`}
           >
-            ✕
-          </button>
-        </div>
+            <div className="min-w-0">
+              <h3 className="text-lg font-bold text-white">能量晶化计算器</h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                当前季节：{SEASON_LABELS[state.board.season].zh}
+                {extraPerEnergy > 0 && (
+                  <span className="text-emerald-300 ml-2">
+                    （额外加成：每枚 +{extraPerEnergy} 水晶
+                    {actionBonus > 0 ? `，强化晶化 +${actionBonus}` : ''}
+                    {cardBonus > 0 ? `，伊奥钱袋 +${cardBonus}` : ''}）
+                  </span>
+                )}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {peekButton}
+              <button
+                type="button"
+                onClick={onClose}
+                className="text-slate-400 hover:text-white text-sm px-2 py-1 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
 
         {allSlots.length === 0 ? (
           <p className="text-sm text-slate-400 py-6 text-center">当前没有可晶化的能量。</p>
@@ -138,7 +173,8 @@ export function TransmuteModal({ state, player, onClose, onConfirm }: Props) {
             </button>
           </div>
         </div>
-      </div>
-    </div>
+        </>
+      )}
+    </PeekableModal>
   );
 }

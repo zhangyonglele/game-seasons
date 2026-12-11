@@ -1,12 +1,21 @@
 import type { GameState } from '@seasons/engine';
 import { Crown, RotateCcw, Home } from 'lucide-react';
 import { useGameStore } from '../store/gameStore';
+import { PeekableModal } from './PeekableModal';
 
 interface Props {
   state: GameState;
+  minimized: boolean;
+  onMinimizedChange: (minimized: boolean) => void;
+  enableShortcut?: boolean;
 }
 
-export function GameOverScreen({ state }: Props) {
+export function GameOverScreen({
+  state,
+  minimized,
+  onMinimizedChange,
+  enableShortcut = true,
+}: Props) {
   const matchOptions = useGameStore((s) => s.matchOptions);
   const startLocalMatch = useGameStore((s) => s.startLocalMatch);
   const returnToHome = useGameStore((s) => s.returnToHome);
@@ -30,21 +39,39 @@ export function GameOverScreen({ state }: Props) {
     .map((s) => state.players.find((p) => p.id === s.playerId)?.name ?? s.playerId);
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
-      <div className="w-full max-w-4xl rounded-3xl border border-amber-400/40 bg-slate-900 shadow-2xl p-8 space-y-6">
-        <div className="text-center space-y-2">
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-amber-400/20 border border-amber-400/50 text-amber-300">
-            <Crown className="w-8 h-8" />
+    <PeekableModal
+      minimized={minimized}
+      onMinimizedChange={onMinimizedChange}
+      dockTitle="终局算分结算"
+      dockBadge="复盘战局中"
+      dockSubtitle={`胜者：${winnerNames.join(' & ')} · 点击返回榜单`}
+      accent="amber"
+      enableShortcut={enableShortcut}
+      backdropClassName="z-50 bg-slate-950/90 backdrop-blur-md overflow-y-auto"
+      panelClassName="w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-3xl border border-amber-400/40 bg-slate-900 shadow-2xl p-8 space-y-6"
+    >
+      {({ peekButton, dragHeaderProps }) => (
+        <>
+          <div
+            onPointerDown={dragHeaderProps.onPointerDown}
+            title={dragHeaderProps.title}
+            className={`relative text-center space-y-2 ${dragHeaderProps.className}`}
+          >
+            <div className="flex justify-end sm:absolute sm:right-0 sm:top-0">
+              {peekButton}
+            </div>
+            <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-amber-400/20 border border-amber-400/50 text-amber-300">
+              <Crown className="w-8 h-8" />
+            </div>
+            <h2 className="text-3xl font-extrabold text-white">三年锦标赛圆满落幕</h2>
+            <p className="text-lg text-amber-300 font-semibold">
+              大法师桂冠：{winnerNames.join(' & ')}
+              {winnerNames.length > 1 ? '（共享胜利）' : ''}
+            </p>
+            <p className="text-xs text-slate-400">
+              共历经 {state.board.round} 轮 · 对局种子 #{state.initialSeed} · 平局决胜依据：场上已召唤卡牌总数
+            </p>
           </div>
-          <h2 className="text-3xl font-extrabold text-white">三年锦标赛圆满落幕</h2>
-          <p className="text-lg text-amber-300 font-semibold">
-            大法师桂冠：{winnerNames.join(' & ')}
-            {winnerNames.length > 1 ? '（共享胜利）' : ''}
-          </p>
-          <p className="text-xs text-slate-400">
-            共历经 {state.board.round} 轮 · 对局种子 #{state.initialSeed} · 平局决胜依据：场上已召唤卡牌总数
-          </p>
-        </div>
 
         <div className="overflow-x-auto rounded-2xl border border-slate-700/80">
           <table className="w-full text-sm text-left">
@@ -142,7 +169,8 @@ export function GameOverScreen({ state }: Props) {
             返回首页配置
           </button>
         </div>
-      </div>
-    </div>
+        </>
+      )}
+    </PeekableModal>
   );
 }
