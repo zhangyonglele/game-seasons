@@ -263,3 +263,128 @@ export function playCardSummonLand(
     );
   });
 }
+
+/** 季节骰产出阶段 1：骰面觉醒释放能量/水晶/星辰的清朗起飞音 */
+export function playDiceResourceBurst(
+  enabled: boolean,
+  kind: 'MANDATORY' | 'STAR',
+  isOpponent = false,
+): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const vol = isOpponent ? 0.45 : 1.0;
+
+  // 轻盈魔法释放气感
+  const noise = ctx.createBufferSource();
+  noise.buffer = getNoiseBuffer(ctx);
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.setValueAtTime(kind === 'STAR' ? 1100 : 720, now);
+  filter.frequency.exponentialRampToValueAtTime(kind === 'STAR' ? 2800 : 2100, now + 0.22);
+  filter.Q.setValueAtTime(2.0, now);
+
+  const nGain = ctx.createGain();
+  nGain.gain.setValueAtTime(0.0001, now);
+  nGain.gain.linearRampToValueAtTime(0.045 * vol, now + 0.04);
+  nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+  noise.connect(filter);
+  filter.connect(nGain);
+  nGain.connect(ctx.destination);
+  noise.start(now);
+  noise.stop(now + 0.26);
+
+  // 骰面激发上扬音簇
+  const notes = kind === 'STAR' ? [587.33, 880.0, 1174.66] : [493.88, 659.25, 783.99];
+  notes.forEach((freq, idx) => {
+    playTone(
+      ctx,
+      now + idx * 0.032,
+      freq,
+      freq * 1.06,
+      0.26,
+      (0.038 - idx * 0.005) * vol,
+      'sine',
+    );
+  });
+}
+
+const ELEMENT_LAND_BASE_FREQ: Record<'water' | 'earth' | 'fire' | 'air', number> = {
+  water: 659.25, // E5 - 清澈水滴
+  earth: 440.0, // A4 - 温润共鸣
+  fire: 587.33, // D5 - 明亮跃动
+  air: 783.99, // G5 - 空灵风铃
+};
+
+/** 季节骰产出阶段 2：单枚元素球落入储备槽的清脆入槽音 */
+export function playEnergySlotLand(
+  enabled: boolean,
+  element: 'water' | 'earth' | 'fire' | 'air',
+  index: number,
+  isOpponent = false,
+): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const vol = isOpponent ? 0.42 : 1.0;
+  const base = ELEMENT_LAND_BASE_FREQ[element] * (index > 0 ? 1.12246 : 1); // 第二枚抬高全音形成双音阶
+  playTone(ctx, now, base, base * 1.03, 0.24, 0.048 * vol, 'sine');
+  playTone(ctx, now, base * 2, base * 2.02, 0.14, 0.016 * vol, 'triangle');
+}
+
+/** 季节骰星辰落地：召唤等级 +1 时的清脆炽金和弦 */
+export function playSummonStarLand(enabled: boolean, isOpponent = false): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const vol = isOpponent ? 0.45 : 1.0;
+  const chord = [523.25, 659.25, 783.99, 1046.5]; // C5 E5 G5 C6
+  chord.forEach((freq, idx) => {
+    playTone(
+      ctx,
+      now + idx * 0.028,
+      freq,
+      freq * 1.01,
+      0.34,
+      (0.044 - idx * 0.005) * vol,
+      idx % 2 === 0 ? 'sine' : 'triangle',
+    );
+  });
+}
+
+/** 选骰落槽定格声：树脂骰子轻盈稳稳落入个人骰槽的触感共鸣 */
+export function playDiePickLand(enabled: boolean, isOpponent = false): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const vol = isOpponent ? 0.45 : 1.0;
+
+  // 1. 骰子落入木/石质骰槽的清脆短促触击
+  const noise = ctx.createBufferSource();
+  noise.buffer = getNoiseBuffer(ctx);
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.frequency.setValueAtTime(1650, now);
+  bp.Q.setValueAtTime(2.4, now);
+  const nGain = ctx.createGain();
+  nGain.gain.setValueAtTime(0.0001, now);
+  nGain.gain.linearRampToValueAtTime(0.062 * vol, now + 0.005);
+  nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.068);
+  noise.connect(bp);
+  bp.connect(nGain);
+  nGain.connect(ctx.destination);
+  noise.start(now);
+  noise.stop(now + 0.08);
+
+  // 2. 低频稳重落座回响 + 高频微光锁定音
+  playTone(ctx, now, 240, 125, 0.095, 0.065 * vol, 'triangle');
+  playTone(ctx, now + 0.015, 783.99, 1046.5, 0.24, 0.036 * vol, 'sine');
+}

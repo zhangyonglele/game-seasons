@@ -438,3 +438,91 @@
 .card-summon-land-familiar {
   animation: card-summon-land-familiar 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
+
+/* ==================== 季节骰资源获取：骰面发光、入槽弹跳与召唤轨脉冲 ==================== */
+@keyframes die-resource-emit {
+  0% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(251, 191, 36, 0));
+  }
+  28% {
+    transform: scale(1.09);
+    filter: drop-shadow(0 0 18px rgba(253, 224, 71, 0.92));
+  }
+  100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(251, 191, 36, 0));
+  }
+}
+
+.die-resource-emit {
+  animation: die-resource-emit 0.72s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes reserve-slot-land {
+  0% {
+    transform: scale(0.55);
+    box-shadow:
+      0 0 0 0 rgba(125, 211, 252, 0.95),
+      0 0 18px rgba(255, 255, 255, 0.85);
+  }
+  42% {
+    transform: scale(1.26);
+    box-shadow:
+      0 0 0 4px rgba(125, 211, 252, 0.55),
+      0 0 18px rgba(56, 189, 248, 0.85);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(125, 211, 252, 0);
+  }
+}
+
+.reserve-slot-land {
+  animation: reserve-slot-land 0.64s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes gauge-gain-pulse {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.85);
+  }
+  32% {
+    transform: scale(1.03);
+    box-shadow:
+      0 0 0 3px rgba(251, 191, 36, 0.65),
+      0 0 22px rgba(253, 224, 71, 0.7);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0);
+  }
+}
+
+.gauge-gain-pulse {
+  animation: gauge-gain-pulse 0.78s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* ==================== 选骰飞入个人骰槽落座光效 ==================== */
+@keyframes die-pick-land {
+  0% {
+    transform: scale(1.16);
+    filter: drop-shadow(0 0 22px rgba(253, 224, 71, 0.95));
+  }
+  42% {
+    transform: scale(0.94);
+    filter: drop-shadow(0 0 14px rgba(251, 191, 36, 0.72));
+  }
+  72% {
+    transform: scale(1.03);
+    filter: drop-shadow(0 0 8px rgba(251, 191, 36, 0.4));
+  }
+  100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(251, 191, 36, 0));
+  }
+}
+
+.die-pick-land {
+  animation: die-pick-land 0.62s cubic-bezier(0.22, 1, 0.36, 1) both;
+}

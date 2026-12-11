@@ -5,8 +5,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { StructuredLogEntry } from '../adapters/GameClientAdapter';
 import type { SimpleRect } from '../components/CardDrawFlightLayer';
 import type { CardSummonFlightItem } from '../components/CardSummonFlightLayer';
+import type {
+  DiceResourceVfxItem,
+  GaugePulseInfo,
+  ReservePulseInfo,
+} from '../components/DiceResourceVfxLayer';
+import type { DiePickFlightItem } from '../components/DiePickFlightLayer';
 import type { Point2D, TransmuteVfxItem } from '../components/TransmuteVfxLayer';
-import { extractNewVfxEvents } from '../utils/gameVfxEvents';
+import {
+  extractNewVfxEvents,
+  type ParsedDiceResourceVfxEvent,
+} from '../utils/gameVfxEvents';
 
 export interface CrystalPulseInfo {
   playerId: string;
@@ -18,22 +27,52 @@ export interface CrystalPulseInfo {
 export interface UseGameVfxAnimationsResult {
   transmuteEffects: readonly TransmuteVfxItem[];
   summonFlights: readonly CardSummonFlightItem[];
+  diceResourceEffects: readonly DiceResourceVfxItem[];
+  diePickFlights: readonly DiePickFlightItem[];
   /** 正在飞向战场的卡牌 instanceId（在战场中暂以 opacity-0 占位避免重影） */
   hiddenInPlayCardIds: ReadonlySet<string>;
   /** 刚刚落阵的卡牌 instanceId -> 类别（用于触发紫金/炽金落阵微光） */
   arrivedInPlayCards: ReadonlyMap<string, 'ITEM' | 'FAMILIAR'>;
-  /** 正在接收晶化水晶的玩家 ID -> 脉冲信息（用于水晶计数弹跳与 +N 浮字） */
+  /** 正在接收水晶的玩家 ID -> 脉冲信息（用于水晶计数弹跳与 +N 浮字） */
   pulsingCrystalPlayers: ReadonlyMap<string, CrystalPulseInfo>;
+  /** 正在释放资源的季节骰所属玩家 ID -> 脉冲 key */
+  pulsingDiePlayers: ReadonlyMap<string, number>;
+  /** 正在从丝绒盘飞入个人骰槽的玩家 ID（飞行期间槽内真实骰子暂隐避免重影） */
+  hiddenPickedDiePlayerIds: ReadonlySet<string>;
+  /** 刚刚有选中季节骰落槽的玩家 ID -> 脉冲 key（触发落槽弹性发光） */
+  arrivedPickedDiePlayers: ReadonlyMap<string, number>;
+  /** 正在从季节骰飞入的储备槽索引（飞行期间暂隐，落地瞬间点亮显现） */
+  hiddenReserveSlotsByPlayer: ReadonlyMap<string, ReadonlySet<number>>;
+  /** 刚刚有骰子能量落入的储备槽索引 -> key（触发入槽光环弹跳） */
+  arrivedReserveSlotsByPlayer: ReadonlyMap<string, ReadonlyMap<number, number>>;
+  /** 正在接收骰子能量的玩家储备区脉冲信息（用于 +N 元素浮字） */
+  pulsingReservePlayers: ReadonlyMap<string, ReservePulseInfo>;
+  /** 正在接收骰面星辰的玩家召唤等级脉冲信息（用于进度条发光与 ★ +1 浮字） */
+  pulsingGaugePlayers: ReadonlyMap<string, GaugePulseInfo>;
   /** 点击手牌/确认护符费用前捕获卡牌与储备槽屏幕坐标 */
   captureSummonCardRect: (cardInstanceId: string) => void;
+  /** 点击丝绒盘内季节骰前捕获骰子屏幕坐标 */
+  captureTrayDieRect: (dieId: string) => void;
   /** 点击确认晶化前捕获每枚被晶化元素所在的储备槽/容器坐标 */
   captureTransmuteSourceRects: (items?: readonly EnergySourceSlot[]) => void;
   /** 亮牌中断提交前捕获亮牌槽坐标，用于免费召唤（圣杯/水晶球）无缝起飞 */
   captureRevealCardRectsForVfx: () => void;
-  /** 晶化水晶首颗飞抵水晶徽章时触发徽章脉冲与 +N 浮字 */
-  handleTransmuteCrystalImpact: (effectId: string, playerId: string, crystalsGained: number) => void;
+  /** 水晶首颗飞抵水晶徽章时触发徽章脉冲与 +N 浮字（晶化与骰面水晶共用） */
+  handleCrystalImpact: (effectId: string, playerId: string, crystalsGained: number) => void;
   handleTransmuteComplete: (effectId: string) => void;
   handleSummonFlightComplete: (flight: CardSummonFlightItem) => void;
+  handleDiePickLand: (flight: DiePickFlightItem) => void;
+  handleDiePickComplete: (flight: DiePickFlightItem) => void;
+  handleDiceEnergySlotLand: (
+    effectId: string,
+    playerId: string,
+    slotIndex: number | null,
+    element: ElementType,
+    isFirstEnergyImpact: boolean,
+    allEnergies: readonly ElementType[],
+  ) => void;
+  handleDiceGaugeImpact: (effectId: string, playerId: string, delta: number) => void;
+  handleDiceResourceComplete: (effect: DiceResourceVfxItem) => void;
 }
 
 function queryRect(selector: string): SimpleRect | undefined {
@@ -81,19 +120,63 @@ function consumeElementPoints(
   return points.length === elements.length ? points : undefined;
 }
 
+/**
+ * 计算刚刚从骰子获得的能量在玩家储备区尾部对应的槽位索引；
+ * 仅当尾部元素序列与本次获得序列严格一致时返回精确槽位，避免快速连续操作导致误隐藏。
+ */
+function resolveTailReserveSlotIndices(
+  reserve: readonly ElementType[],
+  gained: readonly ElementType[],
+): (number | null)[] {
+  if (gained.length === 0) return [];
+  if (reserve.length < gained.length) {
+    return gained.map(() => null);
+  }
+  const startIdx = reserve.length - gained.length;
+  for (let i = 0; i < gained.length; i++) {
+    if (reserve[startIdx + i] !== gained[i]) {
+      return gained.map(() => null);
+    }
+  }
+  return gained.map((_, i) => startIdx + i);
+}
+
 export function useGameVfxAnimations(
   state: GameState,
   logs: readonly StructuredLogEntry[],
   viewerPlayer: PlayerState,
   isPreludePhase: boolean,
+  deferDiceVfx = false,
+  isPrivacyShieldOpen = false,
 ): UseGameVfxAnimationsResult {
   const [transmuteEffects, setTransmuteEffects] = useState<TransmuteVfxItem[]>([]);
   const [summonFlights, setSummonFlights] = useState<CardSummonFlightItem[]>([]);
+  const [diceResourceEffects, setDiceResourceEffects] = useState<DiceResourceVfxItem[]>([]);
+  const [diePickFlights, setDiePickFlights] = useState<DiePickFlightItem[]>([]);
   const [hiddenInPlayCardIds, setHiddenInPlayCardIds] = useState<Set<string>>(() => new Set());
   const [arrivedInPlayCards, setArrivedInPlayCards] = useState<Map<string, 'ITEM' | 'FAMILIAR'>>(
     () => new Map(),
   );
   const [pulsingCrystalPlayers, setPulsingCrystalPlayers] = useState<Map<string, CrystalPulseInfo>>(
+    () => new Map(),
+  );
+  const [pulsingDiePlayers, setPulsingDiePlayers] = useState<Map<string, number>>(() => new Map());
+  const [hiddenPickedDiePlayerIds, setHiddenPickedDiePlayerIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [arrivedPickedDiePlayers, setArrivedPickedDiePlayers] = useState<Map<string, number>>(
+    () => new Map(),
+  );
+  const [hiddenReserveSlotsByPlayer, setHiddenReserveSlotsByPlayer] = useState<
+    Map<string, Set<number>>
+  >(() => new Map());
+  const [arrivedReserveSlotsByPlayer, setArrivedReserveSlotsByPlayer] = useState<
+    Map<string, Map<number, number>>
+  >(() => new Map());
+  const [pulsingReservePlayers, setPulsingReservePlayers] = useState<Map<string, ReservePulseInfo>>(
+    () => new Map(),
+  );
+  const [pulsingGaugePlayers, setPulsingGaugePlayers] = useState<Map<string, GaugePulseInfo>>(
     () => new Map(),
   );
 
@@ -102,8 +185,12 @@ export function useGameVfxAnimations(
   const seqRef = useRef<number>(0);
   const timersRef = useRef<number[]>([]);
 
+  // 当时间骰封存仪式或热座隐私遮罩开启时暂存骰子资源动效，待桌面显现后再瞬间播放
+  const pendingDiceResourcesRef = useRef<ParsedDiceResourceVfxEvent[]>([]);
+
   // 预捕获缓存：用户点击后至状态更新之间的精准 DOM 坐标
   const capturedSummonRectsRef = useRef<Map<string, SimpleRect>>(new Map());
+  const capturedTrayDieRectsRef = useRef<Map<string, SimpleRect>>(new Map());
   const capturedRevealRectsRef = useRef<Map<string, SimpleRect>>(new Map());
   const capturedPaymentReserveRef = useRef<Map<ElementType, Point2D[]>>(new Map());
   const capturedTransmutePointsRef = useRef<Point2D[] | null>(null);
@@ -117,17 +204,120 @@ export function useGameVfxAnimations(
     };
   }, []);
 
-  const clearAllVfx = useCallback(() => {
+  const clearAllVfx = useCallback((clearPendingDice = true) => {
     setTransmuteEffects([]);
     setSummonFlights([]);
+    setDiceResourceEffects([]);
+    setDiePickFlights([]);
     setHiddenInPlayCardIds(new Set());
     setArrivedInPlayCards(new Map());
     setPulsingCrystalPlayers(new Map());
+    setPulsingDiePlayers(new Map());
+    setHiddenPickedDiePlayerIds(new Set());
+    setArrivedPickedDiePlayers(new Map());
+    setHiddenReserveSlotsByPlayer(new Map());
+    setArrivedReserveSlotsByPlayer(new Map());
+    setPulsingReservePlayers(new Map());
+    setPulsingGaugePlayers(new Map());
     capturedSummonRectsRef.current.clear();
+    capturedTrayDieRectsRef.current.clear();
     capturedRevealRectsRef.current.clear();
     capturedPaymentReserveRef.current.clear();
     capturedTransmutePointsRef.current = null;
+    if (clearPendingDice) {
+      pendingDiceResourcesRef.current = [];
+    }
   }, []);
+
+  const triggerDieEmitPulse = useCallback((playerId: string, delayMs: number) => {
+    const fire = () => {
+      seqRef.current += 1;
+      const pulseKey = seqRef.current;
+      setPulsingDiePlayers((prev) => {
+        const next = new Map(prev);
+        next.set(playerId, pulseKey);
+        return next;
+      });
+      const clearTimer = window.setTimeout(() => {
+        setPulsingDiePlayers((prev) => {
+          if (prev.get(playerId) !== pulseKey) return prev;
+          const next = new Map(prev);
+          next.delete(playerId);
+          return next;
+        });
+      }, 780);
+      timersRef.current.push(clearTimer);
+    };
+
+    if (delayMs > 0) {
+      const delayTimer = window.setTimeout(fire, delayMs);
+      timersRef.current.push(delayTimer);
+    } else {
+      fire();
+    }
+  }, []);
+
+  const launchDiceResources = useCallback(
+    (events: readonly ParsedDiceResourceVfxEvent[], currentState: GameState, viewerId: string) => {
+      if (events.length === 0) return;
+
+      const newItems: DiceResourceVfxItem[] = [];
+      const newHiddenSlots = new Map<string, number[]>();
+
+      events.forEach((ev, idx) => {
+        if (ev.energies.length === 0 && ev.crystals <= 0 && ev.summonGauge <= 0) {
+          return;
+        }
+        const actor = currentState.players.find((p) => p.id === ev.playerId);
+        const isOpponent = ev.playerId !== viewerId;
+        const targetReserveSlotIndices =
+          ev.energies.length > 0 && actor
+            ? resolveTailReserveSlotIndices(actor.reserve, ev.energies)
+            : [];
+
+        const delayMs = idx * 140;
+        seqRef.current += 1;
+        newItems.push({
+          id: `dr-${seqRef.current}`,
+          playerId: ev.playerId,
+          isOpponent,
+          dieId: ev.dieId,
+          kind: ev.kind,
+          energies: [...ev.energies],
+          targetReserveSlotIndices,
+          crystals: ev.crystals,
+          summonGauge: ev.summonGauge,
+          delayMs,
+        });
+
+        triggerDieEmitPulse(ev.playerId, delayMs);
+
+        const concreteIndices = targetReserveSlotIndices.filter((n): n is number => n !== null);
+        if (concreteIndices.length > 0) {
+          const existing = newHiddenSlots.get(ev.playerId) ?? [];
+          existing.push(...concreteIndices);
+          newHiddenSlots.set(ev.playerId, existing);
+        }
+      });
+
+      if (newHiddenSlots.size > 0) {
+        setHiddenReserveSlotsByPlayer((prev) => {
+          const next = new Map(prev);
+          newHiddenSlots.forEach((indices, pid) => {
+            const set = new Set(next.get(pid));
+            for (const idx of indices) set.add(idx);
+            next.set(pid, set);
+          });
+          return next;
+        });
+      }
+
+      if (newItems.length > 0) {
+        setDiceResourceEffects((curr) => [...curr, ...newItems]);
+      }
+    },
+    [triggerDieEmitPulse],
+  );
 
   const captureSummonCardRect = useCallback(
     (cardInstanceId: string) => {
@@ -142,6 +332,13 @@ export function useGameVfxAnimations(
     },
     [viewerPlayer.id],
   );
+
+  const captureTrayDieRect = useCallback((dieId: string) => {
+    const rect = queryRect(`[data-tray-die-id="${dieId}"]`);
+    if (rect) {
+      capturedTrayDieRectsRef.current.set(dieId, rect);
+    }
+  }, []);
 
   const captureRevealCardRectsForVfx = useCallback(() => {
     if (typeof document === 'undefined') return;
@@ -196,7 +393,7 @@ export function useGameVfxAnimations(
     [viewerPlayer.id],
   );
 
-  const handleTransmuteCrystalImpact = useCallback(
+  const handleCrystalImpact = useCallback(
     (_effectId: string, playerId: string, crystalsGained: number) => {
       if (crystalsGained <= 0) return;
       seqRef.current += 1;
@@ -258,21 +455,266 @@ export function useGameVfxAnimations(
     timersRef.current.push(timer);
   }, []);
 
+  const handleDiePickLand = useCallback((flight: DiePickFlightItem) => {
+    setHiddenPickedDiePlayerIds((prev) => {
+      if (!prev.has(flight.playerId)) return prev;
+      const next = new Set(prev);
+      next.delete(flight.playerId);
+      return next;
+    });
+
+    seqRef.current += 1;
+    const pulseKey = seqRef.current;
+    setArrivedPickedDiePlayers((prev) => {
+      const next = new Map(prev);
+      next.set(flight.playerId, pulseKey);
+      return next;
+    });
+
+    const timer = window.setTimeout(() => {
+      setArrivedPickedDiePlayers((prev) => {
+        if (prev.get(flight.playerId) !== pulseKey) return prev;
+        const next = new Map(prev);
+        next.delete(flight.playerId);
+        return next;
+      });
+    }, 680);
+    timersRef.current.push(timer);
+  }, []);
+
+  const handleDiePickComplete = useCallback((flight: DiePickFlightItem) => {
+    setDiePickFlights((prev) => prev.filter((f) => f.id !== flight.id));
+    setHiddenPickedDiePlayerIds((prev) => {
+      if (!prev.has(flight.playerId)) return prev;
+      const next = new Set(prev);
+      next.delete(flight.playerId);
+      return next;
+    });
+  }, []);
+
+  const handleDiceEnergySlotLand = useCallback(
+    (
+      _effectId: string,
+      playerId: string,
+      slotIndex: number | null,
+      _element: ElementType,
+      isFirstEnergyImpact: boolean,
+      allEnergies: readonly ElementType[],
+    ) => {
+      if (slotIndex !== null) {
+        setHiddenReserveSlotsByPlayer((prev) => {
+          const existing = prev.get(playerId);
+          if (!existing || !existing.has(slotIndex)) return prev;
+          const next = new Map(prev);
+          const nextSet = new Set(existing);
+          nextSet.delete(slotIndex);
+          if (nextSet.size === 0) {
+            next.delete(playerId);
+          } else {
+            next.set(playerId, nextSet);
+          }
+          return next;
+        });
+
+        seqRef.current += 1;
+        const arriveKey = seqRef.current;
+        setArrivedReserveSlotsByPlayer((prev) => {
+          const next = new Map(prev);
+          const slotMap = new Map(next.get(playerId));
+          slotMap.set(slotIndex, arriveKey);
+          next.set(playerId, slotMap);
+          return next;
+        });
+
+        const clearSlotTimer = window.setTimeout(() => {
+          setArrivedReserveSlotsByPlayer((prev) => {
+            const slotMap = prev.get(playerId);
+            if (!slotMap || slotMap.get(slotIndex) !== arriveKey) return prev;
+            const next = new Map(prev);
+            const nextSlotMap = new Map(slotMap);
+            nextSlotMap.delete(slotIndex);
+            if (nextSlotMap.size === 0) {
+              next.delete(playerId);
+            } else {
+              next.set(playerId, nextSlotMap);
+            }
+            return next;
+          });
+        }, 700);
+        timersRef.current.push(clearSlotTimer);
+      }
+
+      if (isFirstEnergyImpact && allEnergies.length > 0) {
+        seqRef.current += 1;
+        const pulseKey = seqRef.current;
+        const rect = queryRect(`[data-reserve-anchor="${playerId}"]`);
+        const anchorPoint = rect
+          ? { x: rect.left + rect.width / 2, y: rect.top }
+          : undefined;
+
+        setPulsingReservePlayers((prev) => {
+          const next = new Map(prev);
+          next.set(playerId, {
+            playerId,
+            energies: [...allEnergies],
+            key: pulseKey,
+            anchorPoint,
+          });
+          return next;
+        });
+
+        const clearReserveTimer = window.setTimeout(() => {
+          setPulsingReservePlayers((prev) => {
+            const curr = prev.get(playerId);
+            if (!curr || curr.key !== pulseKey) return prev;
+            const next = new Map(prev);
+            next.delete(playerId);
+            return next;
+          });
+        }, 1220);
+        timersRef.current.push(clearReserveTimer);
+      }
+    },
+    [],
+  );
+
+  const handleDiceGaugeImpact = useCallback(
+    (_effectId: string, playerId: string, delta: number) => {
+      if (delta <= 0) return;
+      seqRef.current += 1;
+      const pulseKey = seqRef.current;
+
+      const rect = queryRect(`[data-gauge-anchor="${playerId}"]`);
+      const anchorPoint = rect
+        ? { x: rect.left + rect.width / 2, y: rect.top }
+        : undefined;
+
+      setPulsingGaugePlayers((prev) => {
+        const next = new Map(prev);
+        next.set(playerId, { playerId, delta, key: pulseKey, anchorPoint });
+        return next;
+      });
+
+      const timer = window.setTimeout(() => {
+        setPulsingGaugePlayers((prev) => {
+          const curr = prev.get(playerId);
+          if (!curr || curr.key !== pulseKey) return prev;
+          const next = new Map(prev);
+          next.delete(playerId);
+          return next;
+        });
+      }, 1220);
+      timersRef.current.push(timer);
+    },
+    [],
+  );
+
+  const handleDiceResourceComplete = useCallback((effect: DiceResourceVfxItem) => {
+    setDiceResourceEffects((prev) => prev.filter((e) => e.id !== effect.id));
+
+    const concreteIndices = effect.targetReserveSlotIndices.filter(
+      (n): n is number => n !== null,
+    );
+    if (concreteIndices.length > 0) {
+      setHiddenReserveSlotsByPlayer((prev) => {
+        const existing = prev.get(effect.playerId);
+        if (!existing) return prev;
+        let changed = false;
+        const nextSet = new Set(existing);
+        for (const idx of concreteIndices) {
+          if (nextSet.delete(idx)) changed = true;
+        }
+        if (!changed) return prev;
+        const next = new Map(prev);
+        if (nextSet.size === 0) {
+          next.delete(effect.playerId);
+        } else {
+          next.set(effect.playerId, nextSet);
+        }
+        return next;
+      });
+    }
+  }, []);
+
   useEffect(() => {
-    // 视角切换（热座传机）或序章阶段时清理残留特效并同步日志游标
-    if (prevViewerIdRef.current !== viewerPlayer.id || isPreludePhase) {
+    // 序章阶段直接清空特效并同步日志游标
+    if (isPreludePhase) {
       prevViewerIdRef.current = viewerPlayer.id;
       lastLogIdRef.current = logs.length > 0 ? logs[logs.length - 1]!.id : 0;
-      clearAllVfx();
+      clearAllVfx(true);
       return;
+    }
+
+    const viewerChanged = prevViewerIdRef.current !== viewerPlayer.id;
+    if (viewerChanged) {
+      prevViewerIdRef.current = viewerPlayer.id;
+      clearAllVfx(true);
     }
 
     const batch = extractNewVfxEvents(logs, lastLogIdRef.current);
     lastLogIdRef.current = batch.nextLastLogId;
 
     if (batch.reset) {
-      clearAllVfx();
+      clearAllVfx(true);
       return;
+    }
+
+    // 1. 季节骰资源获取：若处于时间骰封存仪式或热座隐私遮罩中，先入队暂存，待画面切回桌面再播放
+    if (batch.diceResources.length > 0) {
+      if (deferDiceVfx) {
+        pendingDiceResourcesRef.current = [
+          ...pendingDiceResourcesRef.current,
+          ...batch.diceResources,
+        ];
+      } else {
+        launchDiceResources(batch.diceResources, state, viewerPlayer.id);
+      }
+    }
+
+    // 热座切换视角时不回放旧视角的晶化/上场/选骰特效，仅保留上述新视角的骰子资源动效
+    if (viewerChanged) {
+      return;
+    }
+
+    // 1.5 选骰飞入个人/对手骰槽动效（热座隐私遮罩开启时跳过，避免遮罩层上穿透播放）
+    if (batch.diePicks.length > 0 && !isPrivacyShieldOpen) {
+      const newDiePicks: DiePickFlightItem[] = [];
+      const newHiddenPickedPlayers: string[] = [];
+
+      batch.diePicks.forEach((ev, idx) => {
+        const actor = state.players.find((p) => p.id === ev.playerId);
+        const die = state.board.currentRoundDice.find((d) => d.id === ev.dieId);
+        if (!actor || !die) return;
+
+        const isOpponent = ev.playerId !== viewerPlayer.id;
+        const startRect = capturedTrayDieRectsRef.current.get(ev.dieId);
+        capturedTrayDieRectsRef.current.delete(ev.dieId);
+
+        seqRef.current += 1;
+        newDiePicks.push({
+          id: `dp-${seqRef.current}`,
+          playerId: ev.playerId,
+          playerName: actor.name,
+          playerColor: actor.color,
+          isOpponent,
+          die,
+          startRect,
+          delayMs: idx * 110,
+        });
+        newHiddenPickedPlayers.push(ev.playerId);
+      });
+
+      if (newHiddenPickedPlayers.length > 0) {
+        setHiddenPickedDiePlayerIds((curr) => {
+          const next = new Set(curr);
+          for (const pid of newHiddenPickedPlayers) next.add(pid);
+          return next;
+        });
+      }
+
+      if (newDiePicks.length > 0) {
+        setDiePickFlights((curr) => [...curr, ...newDiePicks]);
+      }
     }
 
     if (batch.transmutations.length === 0 && batch.summons.length === 0) {
@@ -367,19 +809,53 @@ export function useGameVfxAnimations(
     if (newSummons.length > 0) {
       setSummonFlights((curr) => [...curr, ...newSummons]);
     }
-  }, [state, logs, viewerPlayer.id, isPreludePhase, clearAllVfx]);
+  }, [
+    state,
+    logs,
+    viewerPlayer.id,
+    isPreludePhase,
+    deferDiceVfx,
+    isPrivacyShieldOpen,
+    clearAllVfx,
+    launchDiceResources,
+  ]);
+
+  // 当时间骰封存仪式 / 热座隐私遮罩结束时，立即释放暂存的季节骰资源动效
+  useEffect(() => {
+    if (isPreludePhase || deferDiceVfx) return;
+    if (pendingDiceResourcesRef.current.length === 0) return;
+
+    const queued = pendingDiceResourcesRef.current;
+    pendingDiceResourcesRef.current = [];
+    launchDiceResources(queued, state, viewerPlayer.id);
+  }, [isPreludePhase, deferDiceVfx, state, viewerPlayer.id, launchDiceResources]);
 
   return {
     transmuteEffects,
     summonFlights,
+    diceResourceEffects,
+    diePickFlights,
     hiddenInPlayCardIds,
     arrivedInPlayCards,
     pulsingCrystalPlayers,
+    pulsingDiePlayers,
+    hiddenPickedDiePlayerIds,
+    arrivedPickedDiePlayers,
+    hiddenReserveSlotsByPlayer,
+    arrivedReserveSlotsByPlayer,
+    pulsingReservePlayers,
+    pulsingGaugePlayers,
     captureSummonCardRect,
+    captureTrayDieRect,
     captureTransmuteSourceRects,
     captureRevealCardRectsForVfx,
-    handleTransmuteCrystalImpact,
+    handleCrystalImpact,
     handleTransmuteComplete,
     handleSummonFlightComplete,
+    handleDiePickLand,
+    handleDiePickComplete,
+    handleDiceEnergySlotLand,
+    handleDiceGaugeImpact,
+    handleDiceResourceComplete,
   };
 }

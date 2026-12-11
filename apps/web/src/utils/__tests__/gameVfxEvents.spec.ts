@@ -29,6 +29,8 @@ describe('gameVfxEvents', () => {
     expect(res.nextLastLogId).toBe(1);
     expect(res.transmutations).toHaveLength(0);
     expect(res.summons).toHaveLength(0);
+    expect(res.diceResources).toHaveLength(0);
+    expect(res.diePicks).toHaveLength(0);
   });
 
   it('extracts transmutation events for both regular and card sources', () => {
@@ -131,5 +133,122 @@ describe('gameVfxEvents', () => {
     expect(computeCrystalShardCount(6)).toBe(6);
     expect(computeCrystalShardCount(10)).toBe(8);
     expect(computeCrystalShardCount(28)).toBe(12);
+  });
+
+  it('extracts and merges mandatory season die crystals + energies into a single burst event', () => {
+    const logs: StructuredLogEntry[] = [
+      makeLog(20, {
+        type: 'CRYSTALS_CHANGED',
+        playerId: 'p1',
+        delta: 3,
+        newTotal: 8,
+        source: 'SEASON_DIE_winter_3',
+      }),
+      makeLog(21, {
+        type: 'ENERGY_GAINED',
+        playerId: 'p1',
+        energies: ['water', 'air'],
+        target: 'RESERVE',
+        source: 'SEASON_DIE_winter_3',
+      }),
+      // 非季节骰来源不应混入
+      makeLog(22, {
+        type: 'ENERGY_GAINED',
+        playerId: 'p1',
+        energies: ['fire'],
+        target: 'RESERVE',
+        source: 'CARD_01',
+      }),
+      makeLog(23, {
+        type: 'CRYSTALS_CHANGED',
+        playerId: 'p1',
+        delta: 2,
+        newTotal: 10,
+        source: 'CARD_15_c1',
+      }),
+    ];
+
+    const res = extractNewVfxEvents(logs, 19);
+    expect(res.diceResources).toEqual([
+      {
+        logId: 21,
+        playerId: 'p1',
+        dieId: 'winter_3',
+        kind: 'MANDATORY',
+        energies: ['water', 'air'],
+        crystals: 3,
+        summonGauge: 0,
+      },
+    ]);
+  });
+
+  it('extracts season die summoning star gains separately from mandatory die gains', () => {
+    const logs: StructuredLogEntry[] = [
+      makeLog(30, {
+        type: 'ENERGY_GAINED',
+        playerId: 'p2',
+        energies: ['earth'],
+        target: 'RESERVE',
+        source: 'SEASON_DIE_spring_1',
+      }),
+      makeLog(31, {
+        type: 'SUMMONING_GAUGE_CHANGED',
+        playerId: 'p2',
+        delta: 1,
+        newGauge: 3,
+        source: 'SEASON_DIE_STAR_spring_1',
+      }),
+      // 奖励行动提升召唤等级不属于骰子资源
+      makeLog(32, {
+        type: 'SUMMONING_GAUGE_CHANGED',
+        playerId: 'p2',
+        delta: 1,
+        newGauge: 4,
+        source: 'BONUS_ACTION_GAUGE',
+      }),
+    ];
+
+    const res = extractNewVfxEvents(logs, 29);
+    expect(res.diceResources).toEqual([
+      {
+        logId: 30,
+        playerId: 'p2',
+        dieId: 'spring_1',
+        kind: 'MANDATORY',
+        energies: ['earth'],
+        crystals: 0,
+        summonGauge: 0,
+      },
+      {
+        logId: 31,
+        playerId: 'p2',
+        dieId: 'spring_1',
+        kind: 'STAR',
+        energies: [],
+        crystals: 0,
+        summonGauge: 1,
+      },
+    ]);
+  });
+
+  it('extracts DIE_PICKED events for die-pick flight animations', () => {
+    const logs: StructuredLogEntry[] = [
+      makeLog(40, {
+        type: 'DIE_PICKED',
+        playerId: 'p1',
+        dieId: 'winter_2',
+      }),
+      makeLog(41, {
+        type: 'DIE_PICKED',
+        playerId: 'p2',
+        dieId: 'winter_5',
+      }),
+    ];
+
+    const res = extractNewVfxEvents(logs, 39);
+    expect(res.diePicks).toEqual([
+      { logId: 40, playerId: 'p1', dieId: 'winter_2' },
+      { logId: 41, playerId: 'p2', dieId: 'winter_5' },
+    ]);
   });
 });

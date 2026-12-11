@@ -19,16 +19,37 @@ export interface ParsedSummonVfxEvent {
   paidCrystals: number;
 }
 
+export interface ParsedDiceResourceVfxEvent {
+  logId: number;
+  playerId: string;
+  dieId: string;
+  kind: 'MANDATORY' | 'STAR';
+  energies: ElementType[];
+  crystals: number;
+  summonGauge: number;
+}
+
+export interface ParsedDiePickVfxEvent {
+  logId: number;
+  playerId: string;
+  dieId: string;
+}
+
 export interface ExtractedVfxBatch {
   /** 日志游标发生回退（撤销/重开），调用方应清空残留特效 */
   reset: boolean;
   nextLastLogId: number;
   transmutations: ParsedTransmuteVfxEvent[];
   summons: ParsedSummonVfxEvent[];
+  diceResources: ParsedDiceResourceVfxEvent[];
+  diePicks: ParsedDiePickVfxEvent[];
 }
 
+const SEASON_DIE_STAR_PREFIX = 'SEASON_DIE_STAR_';
+const SEASON_DIE_PREFIX = 'SEASON_DIE_';
+
 /**
- * 将本次增量日志解析为待播放的晶化与卡牌上场特效批次。
+ * 将本次增量日志解析为待播放的晶化、卡牌上场与季节骰资源获取特效批次。
  * 纯函数设计，同时兼容本地热座、Bot 对局与联机 WebSocket 增量推送。
  */
 export function extractNewVfxEvents(
@@ -43,6 +64,8 @@ export function extractNewVfxEvents(
       nextLastLogId: latestLogId,
       transmutations: [],
       summons: [],
+      diceResources: [],
+      diePicks: [],
     };
   }
 
@@ -52,11 +75,42 @@ export function extractNewVfxEvents(
       nextLastLogId: latestLogId,
       transmutations: [],
       summons: [],
+      diceResources: [],
+      diePicks: [],
     };
   }
 
   const transmutations: ParsedTransmuteVfxEvent[] = [];
   const summons: ParsedSummonVfxEvent[] = [];
+  const diceResources: ParsedDiceResourceVfxEvent[] = [];
+  const diePicks: ParsedDiePickVfxEvent[] = [];
+
+  // 合并同一次回合开始结算中同一玩家同一颗季节骰产出的水晶与能量（CRYSTALS_CHANGED + ENERGY_GAINED）
+  const mandatoryDiceMap = new Map<string, ParsedDiceResourceVfxEvent>();
+  const getOrCreateMandatoryDice = (
+    logId: number,
+    playerId: string,
+    dieId: string,
+  ): ParsedDiceResourceVfxEvent => {
+    const key = `${playerId}:${dieId}`;
+    const existing = mandatoryDiceMap.get(key);
+    if (existing) {
+      existing.logId = logId;
+      return existing;
+    }
+    const created: ParsedDiceResourceVfxEvent = {
+      logId,
+      playerId,
+      dieId,
+      kind: 'MANDATORY',
+      energies: [],
+      crystals: 0,
+      summonGauge: 0,
+    };
+    mandatoryDiceMap.set(key, created);
+    diceResources.push(created);
+    return created;
+  };
 
   // 暂存紧邻在 CARD_SUMMONED 之前发射的费用扣除事件（key = `${playerId}:${cardId}`）
   const pendingPaidEnergies = new Map<string, ElementType[]>();
@@ -65,6 +119,58 @@ export function extractNewVfxEvents(
   for (const entry of logs) {
     if (entry.id <= lastProcessedLogId) continue;
     const ev = entry.event;
+
+    if (ev.type === 'DIE_PICKED') {
+      diePicks.push({
+        logId: entry.id,
+        playerId: ev.playerId,
+        dieId: ev.dieId,
+      });
+      continue;
+    }
+
+    if (
+      ev.type === 'CRYSTALS_CHANGED' &&
+      ev.delta > 0 &&
+      ev.source.startsWith(SEASON_DIE_PREFIX) &&
+      !ev.source.startsWith(SEASON_DIE_STAR_PREFIX)
+    ) {
+      const dieId = ev.source.slice(SEASON_DIE_PREFIX.length);
+      const item = getOrCreateMandatoryDice(entry.id, ev.playerId, dieId);
+      item.crystals += ev.delta;
+      continue;
+    }
+
+    if (
+      ev.type === 'ENERGY_GAINED' &&
+      ev.target === 'RESERVE' &&
+      ev.energies.length > 0 &&
+      ev.source.startsWith(SEASON_DIE_PREFIX) &&
+      !ev.source.startsWith(SEASON_DIE_STAR_PREFIX)
+    ) {
+      const dieId = ev.source.slice(SEASON_DIE_PREFIX.length);
+      const item = getOrCreateMandatoryDice(entry.id, ev.playerId, dieId);
+      item.energies.push(...ev.energies);
+      continue;
+    }
+
+    if (
+      ev.type === 'SUMMONING_GAUGE_CHANGED' &&
+      ev.delta > 0 &&
+      ev.source.startsWith(SEASON_DIE_STAR_PREFIX)
+    ) {
+      const dieId = ev.source.slice(SEASON_DIE_STAR_PREFIX.length);
+      diceResources.push({
+        logId: entry.id,
+        playerId: ev.playerId,
+        dieId,
+        kind: 'STAR',
+        energies: [],
+        crystals: 0,
+        summonGauge: ev.delta,
+      });
+      continue;
+    }
 
     if (ev.type === 'ENERGY_LOST' && ev.reason.startsWith('SUMMON_COST_CARD_')) {
       const cardIdStr = ev.reason.slice('SUMMON_COST_CARD_'.length);
@@ -120,6 +226,8 @@ export function extractNewVfxEvents(
     nextLastLogId: latestLogId,
     transmutations,
     summons,
+    diceResources,
+    diePicks,
   };
 }
 

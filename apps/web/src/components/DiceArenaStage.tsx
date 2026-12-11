@@ -796,19 +796,21 @@ export function DiceArenaStage({
                         />
                       )}
 
-                      <SeasonDieView
-                        die={die}
-                        size="lg"
-                        selectable={canPick}
-                        takenByName={owner?.name}
-                        isTimeDie={isFinalTimeDie || isProjectedTimeDie}
-                        rollKey={`${state.board.year}-${state.board.round}`}
-                        rollOnMount
-                        staggerIndex={idx}
-                        hideHoverHint
-                        onClick={canPick ? () => onPickDie(die.id) : undefined}
-                        onInspectOpenChange={handleInspectOpenChange}
-                      />
+                      <div data-tray-die-id={die.id} className="inline-flex">
+                        <SeasonDieView
+                          die={die}
+                          size="lg"
+                          selectable={canPick}
+                          takenByName={owner?.name}
+                          isTimeDie={isFinalTimeDie || isProjectedTimeDie}
+                          rollKey={`${state.board.year}-${state.board.round}`}
+                          rollOnMount
+                          staggerIndex={idx}
+                          hideHoverHint
+                          onClick={canPick ? () => onPickDie(die.id) : undefined}
+                          onInspectOpenChange={handleInspectOpenChange}
+                        />
+                      </div>
 
                       {/* 骰子下方定高定宽居中速览槽（徽章文字变化绝不撑动骰子行宽或高） */}
                       <div className="h-7 w-full flex items-center justify-center overflow-visible">

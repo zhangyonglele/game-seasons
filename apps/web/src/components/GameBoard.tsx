@@ -54,6 +54,8 @@ import { CardDrawFlightLayer } from './CardDrawFlightLayer';
 import { CardHoverInspector } from './CardHoverInspector';
 import { CardSummonFlightLayer } from './CardSummonFlightLayer';
 import { DiceArenaStage } from './DiceArenaStage';
+import { DiceResourceVfxLayer } from './DiceResourceVfxLayer';
+import { DiePickFlightLayer } from './DiePickFlightLayer';
 import { CrystalBadge, ElementIcon, PipsView } from './ElementIcon';
 import { ElementalAmuletModal } from './ElementalAmuletModal';
 import { ExchangeEnergyModal } from './ExchangeEnergyModal';
@@ -158,7 +160,16 @@ export function GameBoard({ state }: Props) {
   const showPoolDrawRitual =
     !poolDrawRitualDone && state.board.round === 1 && state.phase === 'ROUND_ROLL_DICE';
 
-  // 当所有玩家选完骰进入 PLAYER_TURN 时，进入「时间骰观察与推进预览」阶段（由 TimeDieAdvancePreview 控时与暂停，绝不仓促跳过）
+  // 同步判定是否正从选骰阶段切入「时间骰封存与推进预览」节拍，
+  // 避免等 useEffect 才置位导致 DiceArenaStage 闪烁卸载重挂载、所有骰子重新抛掷摇动一遍。
+  const isEnteringTimeDieSealBeat =
+    prevPhaseRef.current === 'ROUND_PICK_DICE' &&
+    state.phase === 'PLAYER_TURN' &&
+    Boolean(state.board.unpickedDieId);
+  const effectiveTimeDieSealBeat =
+    state.phase === 'PLAYER_TURN' && (isTimeDieSealBeat || isEnteringTimeDieSealBeat);
+
+  // 当所有玩家选完骰进入 PLAYER_TURN 时，锁定「时间骰观察与推进预览」状态（由 TimeDieAdvancePreview 控时与暂停，绝不仓促跳过）
   useEffect(() => {
     const prevPhase = prevPhaseRef.current;
     prevPhaseRef.current = state.phase;
@@ -176,7 +187,7 @@ export function GameBoard({ state }: Props) {
 
   // 自动驱动 Bot 座位（掷骰与选骰稍留停顿以便观察摇骰与落盘动画，回合内保持 420ms 流畅节奏）
   useEffect(() => {
-    if (!isBotTurn || state.phase === 'GAME_OVER' || showPoolDrawRitual || isTimeDieSealBeat) {
+    if (!isBotTurn || state.phase === 'GAME_OVER' || showPoolDrawRitual || effectiveTimeDieSealBeat) {
       return;
     }
     const delayMs =
@@ -196,7 +207,7 @@ export function GameBoard({ state }: Props) {
     state.version,
     state.phase,
     showPoolDrawRitual,
-    isTimeDieSealBeat,
+    effectiveTimeDieSealBeat,
     stepBotIfNeeded,
   ]);
 
@@ -271,15 +282,15 @@ export function GameBoard({ state }: Props) {
     showPoolDrawRitual ||
     state.phase === 'ROUND_ROLL_DICE' ||
     state.phase === 'ROUND_PICK_DICE' ||
-    isTimeDieSealBeat;
+    effectiveTimeDieSealBeat;
 
   const turnOrderEntries = useMemo(
     () =>
       computeRoundTurnOrder(state, {
         showPoolDrawRitual,
-        isTimeDieSealBeat,
+        isTimeDieSealBeat: effectiveTimeDieSealBeat,
       }),
-    [state, showPoolDrawRitual, isTimeDieSealBeat],
+    [state, showPoolDrawRitual, effectiveTimeDieSealBeat],
   );
   const turnOrderByPlayerId = useMemo(
     () => buildTurnOrderLookup(turnOrderEntries),
@@ -289,7 +300,7 @@ export function GameBoard({ state }: Props) {
 
   const isViewerFreeTurn =
     !isSpectator &&
-    !isTimeDieSealBeat &&
+    !effectiveTimeDieSealBeat &&
     state.phase === 'PLAYER_TURN' &&
     state.interruptStack.length === 0 &&
     state.players[state.activePlayerIndex]?.id === viewerPlayer.id &&
@@ -302,7 +313,7 @@ export function GameBoard({ state }: Props) {
 
   const visibleInterrupt =
     topInterrupt &&
-    !isTimeDieSealBeat &&
+    !effectiveTimeDieSealBeat &&
     !isSpectator &&
     (!isOnlineMatch || topInterrupt.targetPlayerId === viewerPlayer.id) &&
     !botPlayerIds.has(topInterrupt.targetPlayerId) &&
@@ -442,19 +453,43 @@ export function GameBoard({ state }: Props) {
     handleFlightComplete,
   } = useCardDrawAnimations(state, viewerPlayer, visibleInterrupt);
 
+  const deferDiceVfx = effectiveTimeDieSealBeat || privacyShieldForPlayerId !== null;
+
   const {
     transmuteEffects,
     summonFlights,
+    diceResourceEffects,
+    diePickFlights,
     hiddenInPlayCardIds,
     arrivedInPlayCards,
     pulsingCrystalPlayers,
+    pulsingDiePlayers,
+    hiddenPickedDiePlayerIds,
+    arrivedPickedDiePlayers,
+    hiddenReserveSlotsByPlayer,
+    arrivedReserveSlotsByPlayer,
+    pulsingReservePlayers,
+    pulsingGaugePlayers,
     captureSummonCardRect,
+    captureTrayDieRect,
     captureTransmuteSourceRects,
     captureRevealCardRectsForVfx,
-    handleTransmuteCrystalImpact,
+    handleCrystalImpact,
     handleTransmuteComplete,
     handleSummonFlightComplete,
-  } = useGameVfxAnimations(state, logs, viewerPlayer, isPreludePhase);
+    handleDiePickLand,
+    handleDiePickComplete,
+    handleDiceEnergySlotLand,
+    handleDiceGaugeImpact,
+    handleDiceResourceComplete,
+  } = useGameVfxAnimations(
+    state,
+    logs,
+    viewerPlayer,
+    isPreludePhase,
+    deferDiceVfx,
+    privacyShieldForPlayerId !== null,
+  );
 
   const canDieDrawNow = Boolean(
     isViewerFreeTurn && selectedDieFace?.drawCard && !viewerPlayer.turnFlags.dieDrawUsed,
@@ -895,7 +930,12 @@ export function GameBoard({ state }: Props) {
                 </div>
 
                 <div className="grid grid-cols-3 gap-1 text-[11px] text-slate-300 bg-slate-950/60 rounded-lg px-2 py-1.5">
-                  <div>
+                  <div
+                    data-gauge-anchor={opp.id}
+                    className={`rounded px-0.5 transition-all ${
+                      pulsingGaugePlayers.has(opp.id) ? 'gauge-gain-pulse bg-amber-500/20' : ''
+                    }`}
+                  >
                     等级 <strong className="text-amber-300">{opp.inPlay.length}/{opp.summoningGauge}</strong>
                   </div>
                   <div>
@@ -925,10 +965,41 @@ export function GameBoard({ state }: Props) {
                     {opp.reserve.length === 0 ? (
                       <span className="text-[10px] text-slate-500">空</span>
                     ) : (
-                      opp.reserve.map((el, i) => <ElementIcon key={i} element={el} size="xs" />)
+                      opp.reserve.map((el, i) => {
+                        const isHiddenSlot = hiddenReserveSlotsByPlayer.get(opp.id)?.has(i) ?? false;
+                        const isArrivedSlot = arrivedReserveSlotsByPlayer.get(opp.id)?.has(i) ?? false;
+                        return (
+                          <span
+                            key={i}
+                            data-reserve-slot-index={i}
+                            className={`inline-flex rounded-full transition-opacity duration-150 ${
+                              isHiddenSlot ? 'opacity-0' : 'opacity-100'
+                            } ${isArrivedSlot ? 'reserve-slot-land' : ''}`}
+                          >
+                            <ElementIcon element={el} size="xs" />
+                          </span>
+                        );
+                      })
                     )}
                   </div>
-                  {oppDie && <SeasonDieView die={oppDie} size="sm" />}
+                  {oppDie && (
+                    <div
+                      data-player-die-anchor={opp.id}
+                      className={`shrink-0 rounded-xl transition-opacity duration-150 ${
+                        hiddenPickedDiePlayerIds.has(opp.id)
+                          ? 'opacity-0 pointer-events-none'
+                          : 'opacity-100'
+                      } ${
+                        arrivedPickedDiePlayers.has(opp.id)
+                          ? 'die-pick-land'
+                          : pulsingDiePlayers.has(opp.id)
+                            ? 'die-resource-emit'
+                            : ''
+                      }`}
+                    >
+                      <SeasonDieView die={oppDie} size="sm" />
+                    </div>
+                  )}
                 </div>
 
                 {/* 对手场上缩略卡牌阵列 */}
@@ -973,91 +1044,42 @@ export function GameBoard({ state }: Props) {
           })}
         </aside>
 
-        {/* 右侧主区域：中央舞台 + 右侧竖装卡兜 + 底部控制台 */}
+        {/* 右侧主区域：左侧纵置顺位轨 + 中央舞台 + 右侧竖装卡兜 + 底部控制台 */}
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
           <div className="flex-1 min-h-0 flex overflow-hidden">
+          {/* ==================== 2.5 游戏主区域左侧纵置顺位轨 ==================== */}
+          <TurnOrderBar
+            orientation="vertical"
+            phaseLabel={
+              showPoolDrawRitual
+                ? '开局抽骰池'
+                : state.phase === 'ROUND_ROLL_DICE'
+                  ? '掷骰仪式'
+                  : state.phase === 'ROUND_PICK_DICE'
+                    ? '选骰阶段'
+                    : effectiveTimeDieSealBeat
+                      ? '时间骰锁定'
+                      : state.phase === 'PLAYER_TURN'
+                        ? '个人回合'
+                        : state.phase === 'ROUND_END'
+                          ? '轮次结算'
+                          : state.phase === 'GAME_OVER'
+                            ? '对局结束'
+                            : `阶段：${state.phase}`
+            }
+            entries={turnOrderEntries}
+            viewerPlayerId={viewerPlayer.id}
+            botPlayerIds={botPlayerIds}
+            phase={state.phase}
+            isBotTurn={isBotTurn}
+            showPoolDrawRitual={showPoolDrawRitual}
+            isTimeDieSealBeat={effectiveTimeDieSealBeat}
+          />
+
           {/* ==================== 3. 中央主桌面区 (Flex-1) ==================== */}
           <main className="flex-1 min-h-0 relative p-4 overflow-y-auto flex flex-col">
             {/* 实时新手助手提示条（可在顶部开关；教学引导激活或时间骰观察期自动隐藏不抢焦点） */}
-            {!isTimeDieSealBeat && <SmartCoachBanner state={state} viewerId={viewerPlayer.id} />}
-
-            {/* 顶部状态横幅（当前阶段 + 本轮执行顺位条 + 右上角时间骰浮层） */}
-            <div className="flex items-center justify-between gap-2 mb-3">
-              <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
-                <span className="px-3 py-1 rounded-full text-xs font-bold bg-slate-900/85 border border-slate-700 text-amber-200 shrink-0">
-                  {showPoolDrawRitual
-                    ? '开局抽骰池'
-                    : state.phase === 'ROUND_ROLL_DICE'
-                      ? '掷骰仪式'
-                      : state.phase === 'ROUND_PICK_DICE'
-                        ? '选骰阶段'
-                        : isTimeDieSealBeat
-                          ? '时间骰锁定'
-                          : state.phase === 'PLAYER_TURN'
-                            ? '个人回合'
-                            : state.phase === 'ROUND_END'
-                              ? '轮次结算'
-                              : state.phase === 'GAME_OVER'
-                                ? '对局结束'
-                                : `阶段：${state.phase}`}
-                </span>
-
-                <TurnOrderBar
-                  entries={turnOrderEntries}
-                  viewerPlayerId={viewerPlayer.id}
-                  botPlayerIds={botPlayerIds}
-                  phase={state.phase}
-                  isBotTurn={isBotTurn}
-                  showPoolDrawRitual={showPoolDrawRitual}
-                  isTimeDieSealBeat={isTimeDieSealBeat}
-                />
-              </div>
-
-              {/* 右上角时间骰浮层（含轮末推进落点预览） */}
-              {unpickedDie && timeDiePreview && (
-                <div
-                  data-tutorial-target="time-die"
-                  className="shrink-0 flex items-center gap-2.5 px-3 py-1.5 rounded-2xl bg-slate-950/85 border border-rose-400/45 shadow-lg"
-                >
-                  <div className="text-right space-y-0.5">
-                    <div className="flex items-center justify-end gap-1.5">
-                      <span className="text-[10px] font-bold text-rose-300">本轮时间骰</span>
-                      {!timeDiePreview.skippedByBootGameEnd && unpickedDiePips !== null && (
-                        <PipsView pips={unpickedDiePips} />
-                      )}
-                    </div>
-                    <div className="text-[11px] font-bold text-slate-100 flex items-center gap-1 justify-end">
-                      {timeDiePreview.skippedByBootGameEnd ? (
-                        <span className="text-rose-200">轮末直接终局（跳过推进）</span>
-                      ) : (
-                        <>
-                          <span className="text-amber-300">+{timeDiePreview.steps} 格</span>
-                          <span className="text-slate-500">→</span>
-                          <span
-                            className={
-                              timeDiePreview.triggersGameEnd
-                                ? 'text-rose-300'
-                                : timeDiePreview.crossedYearBoundary
-                                  ? 'text-amber-200'
-                                  : timeDiePreview.crossedSeasonBoundary
-                                    ? 'text-emerald-300'
-                                    : 'text-slate-200'
-                            }
-                          >
-                            {timeDiePreview.triggersGameEnd
-                              ? '越过 12 格（终局）'
-                              : timeDiePreview.crossedYearBoundary
-                                ? `第 ${timeDiePreview.toYear} 年·${SEASON_LABELS[timeDiePreview.toSeason].zh} ${timeDiePreview.toMonth}`
-                                : `${SEASON_LABELS[timeDiePreview.toSeason].zh}季·第 ${timeDiePreview.toMonth} 格`}
-                          </span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                  <SeasonDieView die={unpickedDie} isTimeDie size="sm" />
-                </div>
-              )}
-            </div>
+            {!effectiveTimeDieSealBeat && <SmartCoachBanner state={state} viewerId={viewerPlayer.id} />}
 
             {/* 掷骰池 / 开局抽骰池 / 选骰与时间骰封存中央舞台 */}
             {showDiceArena && (
@@ -1066,7 +1088,7 @@ export function GameBoard({ state }: Props) {
                 viewerPlayerId={viewerPlayer.id}
                 isBotTurn={isBotTurn}
                 showPoolDrawRitual={showPoolDrawRitual}
-                isTimeDieSealBeat={isTimeDieSealBeat}
+                isTimeDieSealBeat={effectiveTimeDieSealBeat}
                 sealTimerPausedExternally={privacyShieldForPlayerId !== null}
                 onCompletePoolDraw={completePoolDrawRitual}
                 onRollSeasonDice={() =>
@@ -1075,13 +1097,14 @@ export function GameBoard({ state }: Props) {
                     type: 'ROLL_SEASON_DICE',
                   })
                 }
-                onPickDie={(dieId) =>
+                onPickDie={(dieId) => {
+                  captureTrayDieRect(dieId);
                   sendCommand({
                     playerId: viewerPlayer.id,
                     type: 'PICK_DIE',
                     dieId,
-                  })
-                }
+                  });
+                }}
                 onSkipSealBeat={skipTimeDieSealBeat}
               />
             )}
@@ -1089,26 +1112,73 @@ export function GameBoard({ state }: Props) {
             {/* 己方战场区（在 PLAYER_TURN 及其他阶段常驻展示） */}
             {!showDiceArena && (
               <div data-tutorial-target="battlefield" className="flex-1 flex flex-col">
-                <div className="flex items-center justify-between mb-2">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
-                    <span>
-                      {viewerPlayer.name} 的战场 ({viewerPlayer.inPlay.length}/{viewerPlayer.summoningGauge})
+                <div className="flex items-center justify-between gap-3 mb-2.5">
+                  <div className="flex flex-col gap-1 min-w-0">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex flex-wrap items-center gap-2">
+                      <span>
+                        {viewerPlayer.name} 的战场 ({viewerPlayer.inPlay.length}/{viewerPlayer.summoningGauge})
+                      </span>
+                      {handOfFortuneCount > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 text-[10px]">
+                          财富之手减费生效 (-{handOfFortuneCount} 能量，最低 1)
+                        </span>
+                      )}
+                      {isEnhancedTransmuteActive && (
+                        <span className="px-2 py-0.5 rounded-full bg-fuchsia-500/25 text-fuchsia-100 border border-fuchsia-400/70 text-[10px] font-extrabold inline-flex items-center gap-1 bonus-transmute-glow">
+                          <Sparkles className="w-3 h-3 text-fuchsia-300" />
+                          强化晶化已激活（常规晶化每枚 +{enhancedTransmuteStacks} 水晶）
+                        </span>
+                      )}
+                    </h3>
+                    <span className="text-[11px] text-slate-400">
+                      金色呼吸边框卡牌可点击直接激活（横置 90°）
                     </span>
-                    {handOfFortuneCount > 0 && (
-                      <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 text-[10px]">
-                        财富之手减费生效 (-{handOfFortuneCount} 能量，最低 1)
-                      </span>
-                    )}
-                    {isEnhancedTransmuteActive && (
-                      <span className="px-2 py-0.5 rounded-full bg-fuchsia-500/25 text-fuchsia-100 border border-fuchsia-400/70 text-[10px] font-extrabold inline-flex items-center gap-1 bonus-transmute-glow">
-                        <Sparkles className="w-3 h-3 text-fuchsia-300" />
-                        强化晶化已激活（常规晶化每枚 +{enhancedTransmuteStacks} 水晶）
-                      </span>
-                    )}
-                  </h3>
-                  <span className="text-[11px] text-slate-400">
-                    金色呼吸边框卡牌可点击直接激活（横置 90°）
-                  </span>
+                  </div>
+
+                  {/* 右上角时间骰浮层（与战场标题同行，节省垂直空间） */}
+                  {unpickedDie && timeDiePreview && (
+                    <div
+                      data-tutorial-target="time-die"
+                      className="shrink-0 flex items-center gap-2.5 px-3 py-1.5 rounded-2xl bg-slate-950/85 border border-rose-400/45 shadow-lg"
+                    >
+                      <div className="text-right space-y-0.5">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <span className="text-[10px] font-bold text-rose-300">本轮时间骰</span>
+                          {!timeDiePreview.skippedByBootGameEnd && unpickedDiePips !== null && (
+                            <PipsView pips={unpickedDiePips} />
+                          )}
+                        </div>
+                        <div className="text-[11px] font-bold text-slate-100 flex items-center gap-1 justify-end">
+                          {timeDiePreview.skippedByBootGameEnd ? (
+                            <span className="text-rose-200">轮末直接终局（跳过推进）</span>
+                          ) : (
+                            <>
+                              <span className="text-amber-300">+{timeDiePreview.steps} 格</span>
+                              <span className="text-slate-500">→</span>
+                              <span
+                                className={
+                                  timeDiePreview.triggersGameEnd
+                                    ? 'text-rose-300'
+                                    : timeDiePreview.crossedYearBoundary
+                                      ? 'text-amber-200'
+                                      : timeDiePreview.crossedSeasonBoundary
+                                        ? 'text-emerald-300'
+                                        : 'text-slate-200'
+                                }
+                              >
+                                {timeDiePreview.triggersGameEnd
+                                  ? '越过 12 格（终局）'
+                                  : timeDiePreview.crossedYearBoundary
+                                    ? `第 ${timeDiePreview.toYear} 年·${SEASON_LABELS[timeDiePreview.toSeason].zh} ${timeDiePreview.toMonth}`
+                                    : `${SEASON_LABELS[timeDiePreview.toSeason].zh}季·第 ${timeDiePreview.toMonth} 格`}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <SeasonDieView die={unpickedDie} isTimeDie size="sm" />
+                    </div>
+                  )}
                 </div>
 
                 {viewerPlayer.inPlay.length === 0 ? (
@@ -1269,17 +1339,30 @@ export function GameBoard({ state }: Props) {
                   {Array.from({ length: reserveCap }, (_, slotIdx) => {
                     const el = viewerPlayer.reserve[slotIdx];
                     const isGrimoireSlot = slotIdx >= 7;
+                    const isHiddenSlot =
+                      hiddenReserveSlotsByPlayer.get(viewerPlayer.id)?.has(slotIdx) ?? false;
+                    const isArrivedSlot =
+                      arrivedReserveSlotsByPlayer.get(viewerPlayer.id)?.has(slotIdx) ?? false;
                     return (
                       <div
                         key={slotIdx}
+                        data-reserve-slot-index={slotIdx}
                         data-reserve-element={el ?? undefined}
                         className={`w-6 h-6 rounded-full flex items-center justify-center border ${
                           isGrimoireSlot
                             ? 'border-violet-500/50 bg-violet-950/40'
                             : 'border-slate-700 bg-slate-950/70'
-                        }`}
+                        } ${isArrivedSlot ? 'reserve-slot-land border-sky-300/90' : ''}`}
                       >
-                        {el ? <ElementIcon element={el} size="xs" /> : null}
+                        {el ? (
+                          <span
+                            className={`inline-flex transition-opacity duration-150 ${
+                              isHiddenSlot ? 'opacity-0' : 'opacity-100'
+                            }`}
+                          >
+                            <ElementIcon element={el} size="xs" />
+                          </span>
+                        ) : null}
                       </div>
                     );
                   })}
@@ -1288,10 +1371,13 @@ export function GameBoard({ state }: Props) {
 
               {/* 召唤等级条 (0–15) */}
               <div
+                data-gauge-anchor={viewerPlayer.id}
                 className={`space-y-1 rounded-xl transition-all ${
                   recentBonusFlash?.bonusType === 'INCREASE_SUMMONING_GAUGE'
                     ? 'ring-2 ring-amber-400/85 bg-amber-500/15 px-1.5 py-1 -mx-1.5 bonus-activated-flash'
-                    : ''
+                    : pulsingGaugePlayers.has(viewerPlayer.id)
+                      ? 'ring-2 ring-amber-400/85 bg-amber-500/15 px-1.5 py-1 -mx-1.5 gauge-gain-pulse'
+                      : ''
                 }`}
               >
                 <div className="flex items-center justify-between text-[11px]">
@@ -1553,9 +1639,27 @@ export function GameBoard({ state }: Props) {
             <div className="col-span-3 flex flex-col justify-between bg-slate-900/80 border border-slate-800 rounded-2xl p-3">
               <div data-tutorial-target="die-actions" className="flex items-start gap-2.5">
                 {selectedDie ? (
-                  <SeasonDieView die={selectedDie} size="sm" />
+                  <div
+                    data-player-die-anchor={viewerPlayer.id}
+                    className={`shrink-0 rounded-2xl transition-opacity duration-150 ${
+                      hiddenPickedDiePlayerIds.has(viewerPlayer.id)
+                        ? 'opacity-0 pointer-events-none'
+                        : 'opacity-100'
+                    } ${
+                      arrivedPickedDiePlayers.has(viewerPlayer.id)
+                        ? 'die-pick-land'
+                        : pulsingDiePlayers.has(viewerPlayer.id)
+                          ? 'die-resource-emit'
+                          : ''
+                    }`}
+                  >
+                    <SeasonDieView die={selectedDie} size="sm" />
+                  </div>
                 ) : (
-                  <div className="w-16 h-16 rounded-2xl border border-dashed border-slate-700 flex items-center justify-center text-[10px] text-slate-500 text-center p-1">
+                  <div
+                    data-player-die-anchor={viewerPlayer.id}
+                    className="w-16 h-16 rounded-2xl border border-dashed border-slate-700 flex items-center justify-center text-[10px] text-slate-500 text-center p-1 shrink-0"
+                  >
                     未选骰
                   </div>
                 )}
@@ -1677,7 +1781,7 @@ export function GameBoard({ state }: Props) {
       <CoachHighlightRing targetId={coachHighlightTarget} depKey={state.version} />
       <TutorialSpotlightOverlay
         state={state}
-        hideForSealBeat={isTimeDieSealBeat}
+        hideForSealBeat={effectiveTimeDieSealBeat}
         hasBlockingModal={hasAnyModalOpen}
       />
 
@@ -2027,8 +2131,24 @@ export function GameBoard({ state }: Props) {
             effects={transmuteEffects}
             crystalPulses={pulsingCrystalPlayers}
             soundEnabled={diceSoundEnabled}
-            onCrystalImpact={handleTransmuteCrystalImpact}
+            onCrystalImpact={handleCrystalImpact}
             onComplete={handleTransmuteComplete}
+          />
+          <DiePickFlightLayer
+            flights={diePickFlights}
+            soundEnabled={diceSoundEnabled}
+            onFlightLand={handleDiePickLand}
+            onFlightComplete={handleDiePickComplete}
+          />
+          <DiceResourceVfxLayer
+            effects={diceResourceEffects}
+            reservePulses={pulsingReservePlayers}
+            gaugePulses={pulsingGaugePlayers}
+            soundEnabled={diceSoundEnabled}
+            onEnergySlotLand={handleDiceEnergySlotLand}
+            onCrystalImpact={handleCrystalImpact}
+            onGaugeImpact={handleDiceGaugeImpact}
+            onComplete={handleDiceResourceComplete}
           />
           <CardSummonFlightLayer
             flights={summonFlights}
