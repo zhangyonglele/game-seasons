@@ -29,6 +29,10 @@ interface PowerCardProps {
   disabledReason?: string;
   /** 紧凑模式（对手缩略区/战场） */
   compact?: boolean;
+  /** 展示形态：default 标准 / hand 手牌定高槽位 / floating 手牌悬停浮出完整态 */
+  variant?: 'default' | 'hand' | 'floating';
+  /** 由外层统一管理右上角悬停检视器，避免双定时器竞争 */
+  disableHoverInspector?: boolean;
   onClick?: () => void;
 }
 
@@ -43,6 +47,8 @@ export function PowerCard({
   selected = false,
   disabledReason,
   compact = false,
+  variant = 'default',
+  disableHoverInspector = false,
   onClick,
 }: PowerCardProps) {
   const setHoveredCard = useGameStore((s) => s.setHoveredCard);
@@ -53,9 +59,11 @@ export function PowerCard({
       if (hoverTimerRef.current !== null) {
         window.clearTimeout(hoverTimerRef.current);
       }
-      setHoveredCard(null);
+      if (!disableHoverInspector) {
+        setHoveredCard(null);
+      }
     };
-  }, [setHoveredCard]);
+  }, [setHoveredCard, disableHoverInspector]);
 
   const def = getCardDefinition(cardId);
   const text = getCardText(cardId);
@@ -84,12 +92,14 @@ export function PowerCard({
         : 'bg-slate-600/30 text-slate-300 border-slate-400/40';
 
   const handleMouseEnter = () => {
+    if (disableHoverInspector) return;
     hoverTimerRef.current = window.setTimeout(() => {
       setHoveredCard({ cardId, instance });
     }, 220);
   };
 
   const handleMouseLeave = () => {
+    if (disableHoverInspector) return;
     if (hoverTimerRef.current !== null) {
       window.clearTimeout(hoverTimerRef.current);
       hoverTimerRef.current = null;
@@ -142,22 +152,44 @@ export function PowerCard({
     );
   }
 
+  const isHandRest = variant === 'hand';
+  const isFloating = variant === 'floating';
+  const hasIndependentContainer = Boolean(def.flags?.hasIndependentEnergyContainer && instance);
+
+  const sizeAndOverflowCls = isFloating
+    ? 'w-[172px] min-h-[188px] h-auto p-2.5'
+    : isHandRest
+      ? 'w-[156px] h-[170px] overflow-hidden p-2'
+      : 'w-[156px] min-h-[178px] p-2';
+
+  const interactionCls = isFloating
+    ? actionable
+      ? 'card-actionable-glow cursor-pointer ring-1 ring-amber-300/60'
+      : onClick
+        ? 'cursor-pointer ring-1 ring-white/25'
+        : 'cursor-default ring-1 ring-white/20'
+    : isHandRest
+      ? actionable
+        ? 'card-actionable-glow cursor-pointer'
+        : onClick
+          ? 'cursor-pointer'
+          : 'cursor-default'
+      : actionable
+        ? 'card-actionable-glow cursor-pointer hover:-translate-y-2'
+        : onClick
+          ? 'cursor-pointer hover:border-slate-300/80'
+          : 'cursor-default';
+
   return (
     <button
       type="button"
       onClick={onClick}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
-      title={disabledReason}
-      className={`group relative flex flex-col justify-between rounded-xl border-2 text-left transition-all duration-200 select-none w-[156px] min-h-[178px] p-2 bg-gradient-to-b from-slate-800/95 via-slate-900/95 to-slate-950/95 shrink-0 ${
+      title={isFloating ? undefined : disabledReason}
+      className={`group relative flex flex-col justify-between rounded-xl border-2 text-left transition-all duration-200 select-none ${sizeAndOverflowCls} bg-gradient-to-b from-slate-800/95 via-slate-900/95 to-slate-950/95 shrink-0 ${
         isItem ? 'border-violet-500/80' : 'border-orange-500/80'
-      } ${
-        actionable
-          ? 'card-actionable-glow cursor-pointer hover:-translate-y-2'
-          : onClick
-            ? 'cursor-pointer hover:border-slate-300/80'
-            : 'cursor-default'
-      } ${selected ? 'ring-2 ring-amber-400 border-amber-300 -translate-y-1.5' : ''} ${
+      } ${interactionCls} ${selected ? 'ring-2 ring-amber-400 border-amber-300 -translate-y-1.5' : ''} ${
         isTapped ? 'rotate-6 hover:rotate-0 opacity-75 saturate-50' : ''
       }`}
     >
@@ -171,8 +203,8 @@ export function PowerCard({
       />
 
       {/* 费用与声望顶栏 */}
-      <div className="flex items-start justify-between gap-1 pt-1">
-        <div className="flex flex-wrap items-center gap-1 max-w-[104px]">
+      <div className="flex items-start justify-between gap-1 pt-1 shrink-0">
+        <div className="flex flex-wrap items-center gap-1 max-w-[116px]">
           {isDynamicCost && (
             <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-gradient-to-r from-sky-500/25 via-emerald-500/25 to-amber-500/25 border border-sky-400/50 text-sky-100 font-bold">
               自选 1-4 元素
@@ -211,7 +243,7 @@ export function PowerCard({
       </div>
 
       {/* 卡名、编号与触发角标 */}
-      <div className="mt-1.5">
+      <div className={`${isHandRest ? 'mt-1' : 'mt-1.5'} shrink-0`}>
         <div className="flex items-center justify-between gap-1">
           <span className="text-xs font-bold text-slate-50 leading-snug truncate">{def.nameZh}</span>
           <span className="text-[10px] font-mono text-slate-400 shrink-0">
@@ -233,14 +265,24 @@ export function PowerCard({
       </div>
 
       {/* 简明效果区 */}
-      <p className="mt-2 text-[11px] leading-snug text-slate-300 line-clamp-4 flex-1">
+      <p
+        className={`${
+          isFloating
+            ? 'mt-2 text-[11px] leading-relaxed text-slate-100 flex-1'
+            : isHandRest
+              ? `mt-1.5 text-[11px] leading-snug text-slate-300 flex-1 ${
+                  hasIndependentContainer ? 'line-clamp-3' : 'line-clamp-4'
+                }`
+              : 'mt-2 text-[11px] leading-snug text-slate-300 line-clamp-4 flex-1'
+        }`}
+      >
         {text.summary}
       </p>
 
       {/* 独立能量容器挂载槽（#04 水之护符 / #35 贪婪坩埚） */}
-      {def.flags?.hasIndependentEnergyContainer && instance && (
-        <div className="mt-1.5 pt-1 border-t border-sky-400/30 bg-sky-950/50 -mx-1 px-1.5 py-1 rounded">
-          <div className="flex items-center justify-between text-[9px] text-sky-300 mb-0.5">
+      {hasIndependentContainer && instance && (
+        isHandRest ? (
+          <div className="mt-1 flex items-center justify-between text-[9px] text-sky-300 bg-sky-950/60 border border-sky-400/25 -mx-0.5 px-1.5 py-0.5 rounded shrink-0">
             <span>{def.id === 35 ? '坩埚容器' : '独立容器'}</span>
             <span>
               {def.id === 35
@@ -248,19 +290,43 @@ export function PowerCard({
                 : `不计储备 (${instance.storedEnergies.length})`}
             </span>
           </div>
-          <div className="flex flex-wrap gap-0.5 min-h-[16px]">
-            {instance.storedEnergies.length === 0 ? (
-              <span className="text-[9px] text-slate-500">空</span>
-            ) : (
-              instance.storedEnergies.map((el, idx) => <ElementIcon key={idx} element={el} size="xs" />)
-            )}
+        ) : (
+          <div className="mt-1.5 pt-1 border-t border-sky-400/30 bg-sky-950/50 -mx-1 px-1.5 py-1 rounded shrink-0">
+            <div className="flex items-center justify-between text-[9px] text-sky-300 mb-0.5">
+              <span>{def.id === 35 ? '坩埚容器' : '独立容器'}</span>
+              <span>
+                {def.id === 35
+                  ? `满7爆裂 (${instance.storedEnergies.length}/7)`
+                  : `不计储备 (${instance.storedEnergies.length})`}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-0.5 min-h-[16px]">
+              {instance.storedEnergies.length === 0 ? (
+                <span className="text-[9px] text-slate-500">空</span>
+              ) : (
+                instance.storedEnergies.map((el, idx) => <ElementIcon key={idx} element={el} size="xs" />)
+              )}
+            </div>
           </div>
+        )
+      )}
+
+      {/* 浮出态操作提示条 */}
+      {isFloating && (actionable || disabledReason) && (
+        <div
+          className={`mt-2 pt-1.5 border-t text-[10px] leading-tight shrink-0 ${
+            actionable
+              ? 'border-amber-400/35 text-center font-bold text-amber-300'
+              : 'border-slate-700/80 text-slate-400'
+          }`}
+        >
+          {actionable ? '点击立即召唤' : disabledReason}
         </div>
       )}
 
       {/* 横置状态标签 */}
       {isTapped && (
-        <div className="mt-1 text-center text-[10px] font-semibold text-slate-300 bg-slate-800/90 border border-slate-600/60 rounded py-0.5">
+        <div className="mt-1 text-center text-[10px] font-semibold text-slate-300 bg-slate-800/90 border border-slate-600/60 rounded py-0.5 shrink-0">
           已横置激活（本轮已用）
         </div>
       )}

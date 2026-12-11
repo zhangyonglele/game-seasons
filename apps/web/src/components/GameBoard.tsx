@@ -1,7 +1,6 @@
 import {
   createRuleContext,
   getCardActivatability,
-  getCardSummonability,
   getExpectedActorId,
   getReserveCapacity,
   type CardInstance,
@@ -46,6 +45,7 @@ import { ElementalAmuletModal } from './ElementalAmuletModal';
 import { ExchangeEnergyModal } from './ExchangeEnergyModal';
 import { GameLogDrawer } from './GameLogDrawer';
 import { GameOverScreen } from './GameOverScreen';
+import { HandCardTray } from './HandCardTray';
 import { InterruptModalRouter } from './InterruptModalRouter';
 import { OnlineChatDrawer } from './OnlineChatDrawer';
 import { PowerCard } from './PowerCard';
@@ -1046,52 +1046,36 @@ export function GameBoard({ state }: Props) {
                 </div>
               </div>
 
-              <div className="flex-1 flex items-center gap-2.5 overflow-x-auto pb-1 px-1">
-                {viewerPlayer.hand.length === 0 ? (
-                  <div className="w-full text-center text-xs text-slate-500">手牌已打空（0 罚分）</div>
-                ) : (
-                  viewerPlayer.hand.map((card) => {
-                    const check = getCardSummonability(state, viewerPlayer.id, card.instanceId);
-                    const isFlyingIntoHand = hiddenHandCardIds.has(card.instanceId);
-                    const isJustArrived = arrivedHandCardIds.has(card.instanceId);
-                    return (
-                      <div
-                        key={card.instanceId}
-                        data-hand-card-id={card.instanceId}
-                        className={`shrink-0 transition-opacity duration-150 ${
-                          isFlyingIntoHand ? 'opacity-0 pointer-events-none' : 'opacity-100'
-                        } ${isJustArrived ? 'card-arrival-glow' : ''}`}
-                      >
-                        <PowerCard
-                          cardId={card.cardId}
-                          instance={card}
-                          playerCount={state.config.playerCount}
-                          useBgaBalanceErrata={state.config.useBgaBalanceErrata}
-                          energyDiscount={handOfFortuneCount}
-                          summonTaxCrystals={opponentArcanoLeechTax}
-                          actionable={isViewerFreeTurn && check.canSummon}
-                          disabledReason={check.canSummon ? undefined : check.reason}
-                          onClick={
-                            isViewerFreeTurn && check.canSummon
-                              ? () => {
-                                  if (card.cardId === 31) {
-                                    setElementalAmuletCard(card);
-                                  } else {
-                                    sendCommand({
-                                      playerId: viewerPlayer.id,
-                                      type: 'SUMMON_CARD',
-                                      cardInstanceId: card.instanceId,
-                                    });
-                                  }
-                                }
-                              : undefined
-                          }
-                        />
-                      </div>
-                    );
-                  })
+              <HandCardTray
+                cards={viewerPlayer.hand}
+                state={state}
+                viewerPlayerId={viewerPlayer.id}
+                isViewerFreeTurn={isViewerFreeTurn}
+                handOfFortuneCount={handOfFortuneCount}
+                opponentArcanoLeechTax={opponentArcanoLeechTax}
+                hiddenHandCardIds={hiddenHandCardIds}
+                arrivedHandCardIds={arrivedHandCardIds}
+                hasBlockingModal={Boolean(
+                  showTransmute ||
+                    showExchange ||
+                    elementalAmuletCard !== null ||
+                    peekLibrary !== null ||
+                    endTurnWarnings !== null ||
+                    privacyShieldForPlayerId !== null ||
+                    (topInterrupt && !botPlayerIds.has(topInterrupt.targetPlayerId)),
                 )}
-              </div>
+                onSummonCard={(card) => {
+                  if (card.cardId === 31) {
+                    setElementalAmuletCard(card);
+                  } else {
+                    sendCommand({
+                      playerId: viewerPlayer.id,
+                      type: 'SUMMON_CARD',
+                      cardInstanceId: card.instanceId,
+                    });
+                  }
+                }}
+              />
             </div>
 
             {/* 右：本轮已选骰面、行动清单、晶化弹窗与结束回合 */}

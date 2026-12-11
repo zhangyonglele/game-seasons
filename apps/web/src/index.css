@@ -257,3 +257,21 @@
 .card-arrival-glow {
   animation: card-arrival-glow 0.65s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
+
+/* ==================== 手牌悬停浮出放大 ==================== */
+@keyframes hand-card-popout {
+  0% {
+    transform: translateY(0px) scale(1);
+    filter: drop-shadow(0 8px 16px rgba(0, 0, 0, 0.45));
+  }
+  100% {
+    transform: translateY(-14px) scale(1.16);
+    filter: drop-shadow(0 24px 36px rgba(0, 0, 0, 0.8));
+  }
+}
+
+.hand-card-popout {
+  transform-origin: center bottom;
+  animation: hand-card-popout 170ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform;
+}
