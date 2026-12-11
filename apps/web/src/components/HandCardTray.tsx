@@ -149,7 +149,11 @@ export function HandCardTray({
           }
         }}
       >
-        <div key={activeHoveredCard.instanceId} className="hand-card-popout">
+        <div
+          key={activeHoveredCard.instanceId}
+          data-floating-hand-card-id={activeHoveredCard.instanceId}
+          className="hand-card-popout"
+        >
           <PowerCard
             cardId={activeHoveredCard.cardId}
             instance={activeHoveredCard}

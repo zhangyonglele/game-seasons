@@ -38,6 +38,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SEASON_LABELS } from '../data/cardTexts';
 import { useGameStore } from '../store/gameStore';
 import { useCardDrawAnimations } from '../hooks/useCardDrawAnimations';
+import { useGameVfxAnimations } from '../hooks/useGameVfxAnimations';
 import {
   buildBonusActivationFeedback,
   countTurnBonusUsage,
@@ -51,6 +52,7 @@ import { BonusActionConfirmModal } from './BonusActionConfirmModal';
 import { CardDeckPouch } from './CardDeckPouch';
 import { CardDrawFlightLayer } from './CardDrawFlightLayer';
 import { CardHoverInspector } from './CardHoverInspector';
+import { CardSummonFlightLayer } from './CardSummonFlightLayer';
 import { DiceArenaStage } from './DiceArenaStage';
 import { CrystalBadge, ElementIcon, PipsView } from './ElementIcon';
 import { ElementalAmuletModal } from './ElementalAmuletModal';
@@ -67,6 +69,7 @@ import { PreludeStage } from './PreludeStage';
 import { SeasonDieView } from './SeasonDieView';
 import { SmartCoachBanner } from './SmartCoachBanner';
 import { TransmuteModal } from './TransmuteModal';
+import { TransmuteVfxLayer } from './TransmuteVfxLayer';
 import { PlayerOrderBadge, TurnOrderBar } from './TurnOrderBar';
 import { CoachHighlightRing, TutorialSpotlightOverlay } from './TutorialSpotlightOverlay';
 
@@ -438,6 +441,20 @@ export function GameBoard({ state }: Props) {
     captureRevealCardRects,
     handleFlightComplete,
   } = useCardDrawAnimations(state, viewerPlayer, visibleInterrupt);
+
+  const {
+    transmuteEffects,
+    summonFlights,
+    hiddenInPlayCardIds,
+    arrivedInPlayCards,
+    pulsingCrystalPlayers,
+    captureSummonCardRect,
+    captureTransmuteSourceRects,
+    captureRevealCardRectsForVfx,
+    handleTransmuteCrystalImpact,
+    handleTransmuteComplete,
+    handleSummonFlightComplete,
+  } = useGameVfxAnimations(state, logs, viewerPlayer, isPreludePhase);
 
   const canDieDrawNow = Boolean(
     isViewerFreeTurn && selectedDieFace?.drawCard && !viewerPlayer.turnFlags.dieDrawUsed,
@@ -866,7 +883,14 @@ export function GameBoard({ state }: Props) {
                         {formatClock(online.playerClocks[opp.id])}
                       </span>
                     )}
-                    <CrystalBadge value={opp.crystals} size="sm" />
+                    <span
+                      data-crystal-anchor={opp.id}
+                      className={`relative inline-flex rounded-full ${
+                        pulsingCrystalPlayers.has(opp.id) ? 'crystal-gain-pulse' : ''
+                      }`}
+                    >
+                      <CrystalBadge value={opp.crystals} size="sm" />
+                    </span>
                   </div>
                 </div>
 
@@ -891,7 +915,10 @@ export function GameBoard({ state }: Props) {
 
                 {/* 对手储备区 + 本轮选骰 */}
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1 min-h-[22px]">
+                  <div
+                    data-reserve-anchor={opp.id}
+                    className="flex flex-wrap items-center gap-1 min-h-[22px]"
+                  >
                     <span className="text-[10px] text-slate-400 mr-0.5">
                       储备({opp.reserve.length}/{oppCap}):
                     </span>
@@ -911,16 +938,33 @@ export function GameBoard({ state }: Props) {
                     <div className="text-[11px] text-slate-600 italic">尚未召唤卡牌</div>
                   ) : (
                     <div className="flex flex-wrap gap-1.5">
-                      {opp.inPlay.map((card) => (
-                        <PowerCard
-                          key={card.instanceId}
-                          cardId={card.cardId}
-                          instance={card}
-                          playerCount={state.config.playerCount}
-                          useBgaBalanceErrata={state.config.useBgaBalanceErrata}
-                          compact
-                        />
-                      ))}
+                      {opp.inPlay.map((card) => {
+                        const isFlyingIn = hiddenInPlayCardIds.has(card.instanceId);
+                        const arrivedCat = arrivedInPlayCards.get(card.instanceId);
+                        return (
+                          <div
+                            key={card.instanceId}
+                            data-inplay-card-id={card.instanceId}
+                            className={`transition-opacity duration-150 ${
+                              isFlyingIn ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                            } ${
+                              arrivedCat === 'ITEM'
+                                ? 'card-summon-land-item'
+                                : arrivedCat === 'FAMILIAR'
+                                  ? 'card-summon-land-familiar'
+                                  : ''
+                            }`}
+                          >
+                            <PowerCard
+                              cardId={card.cardId}
+                              instance={card}
+                              playerCount={state.config.playerCount}
+                              useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                              compact
+                            />
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1075,28 +1119,43 @@ export function GameBoard({ state }: Props) {
                   <div className="flex flex-wrap gap-3 content-start pb-2">
                     {viewerPlayer.inPlay.map((card) => {
                       const actCheck = getCardActivatability(state, viewerPlayer.id, card.instanceId);
+                      const isFlyingIn = hiddenInPlayCardIds.has(card.instanceId);
+                      const arrivedCat = arrivedInPlayCards.get(card.instanceId);
                       return (
-                        <PowerCard
+                        <div
                           key={card.instanceId}
-                          cardId={card.cardId}
-                          instance={card}
-                          playerCount={state.config.playerCount}
-                          useBgaBalanceErrata={state.config.useBgaBalanceErrata}
-                          actionable={isViewerFreeTurn && actCheck.canActivate}
-                          disabledReason={actCheck.canActivate ? undefined : actCheck.reason}
-                          onClick={
-                            isViewerFreeTurn && actCheck.canActivate
-                              ? () => {
-                                  if (guardMinimizedAction()) return;
-                                  sendCommand({
-                                    playerId: viewerPlayer.id,
-                                    type: 'ACTIVATE_CARD',
-                                    cardInstanceId: card.instanceId,
-                                  });
-                                }
-                              : undefined
-                          }
-                        />
+                          data-inplay-card-id={card.instanceId}
+                          className={`transition-opacity duration-150 ${
+                            isFlyingIn ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                          } ${
+                            arrivedCat === 'ITEM'
+                              ? 'card-summon-land-item'
+                              : arrivedCat === 'FAMILIAR'
+                                ? 'card-summon-land-familiar'
+                                : ''
+                          }`}
+                        >
+                          <PowerCard
+                            cardId={card.cardId}
+                            instance={card}
+                            playerCount={state.config.playerCount}
+                            useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                            actionable={isViewerFreeTurn && actCheck.canActivate}
+                            disabledReason={actCheck.canActivate ? undefined : actCheck.reason}
+                            onClick={
+                              isViewerFreeTurn && actCheck.canActivate
+                                ? () => {
+                                    if (guardMinimizedAction()) return;
+                                    sendCommand({
+                                      playerId: viewerPlayer.id,
+                                      type: 'ACTIVATE_CARD',
+                                      cardInstanceId: card.instanceId,
+                                    });
+                                  }
+                                : undefined
+                            }
+                          />
+                        </div>
                       );
                     })}
                   </div>
@@ -1173,7 +1232,14 @@ export function GameBoard({ state }: Props) {
                     );
                   })()}
                 </div>
-                <CrystalBadge value={viewerPlayer.crystals} size="md" />
+                <span
+                  data-crystal-anchor={viewerPlayer.id}
+                  className={`relative inline-flex rounded-full shrink-0 ${
+                    pulsingCrystalPlayers.has(viewerPlayer.id) ? 'crystal-gain-pulse' : ''
+                  }`}
+                >
+                  <CrystalBadge value={viewerPlayer.crystals} size="md" />
+                </span>
               </div>
 
               {/* 能量储备槽 (7 或 10 格) */}
@@ -1199,13 +1265,14 @@ export function GameBoard({ state }: Props) {
                     <span className="text-[10px] text-violet-300">附魔魔典封顶 10</span>
                   )}
                 </div>
-                <div className="flex flex-wrap gap-1">
+                <div data-reserve-anchor={viewerPlayer.id} className="flex flex-wrap gap-1">
                   {Array.from({ length: reserveCap }, (_, slotIdx) => {
                     const el = viewerPlayer.reserve[slotIdx];
                     const isGrimoireSlot = slotIdx >= 7;
                     return (
                       <div
                         key={slotIdx}
+                        data-reserve-element={el ?? undefined}
                         className={`w-6 h-6 rounded-full flex items-center justify-center border ${
                           isGrimoireSlot
                             ? 'border-violet-500/50 bg-violet-950/40'
@@ -1467,6 +1534,7 @@ export function GameBoard({ state }: Props) {
                     return;
                   }
                   if (guardMinimizedAction()) return;
+                  captureSummonCardRect(card.instanceId);
                   if (card.cardId === 31) {
                     setElementalAmuletCard(card);
                     setIsElementalAmuletMinimized(false);
@@ -1741,6 +1809,7 @@ export function GameBoard({ state }: Props) {
             setIsTransmuteMinimized(false);
           }}
           onConfirm={(items) => {
+            captureTransmuteSourceRects(items);
             sendCommand({
               playerId: viewerPlayer.id,
               type: 'TRANSMUTE_ENERGY',
@@ -1933,23 +2002,42 @@ export function GameBoard({ state }: Props) {
           enableShortcut={shortcutAllowedBase && peekLibrary === null}
           hiddenRevealCardIds={hiddenRevealCardIds}
           arrivedRevealCardIds={arrivedRevealCardIds}
-          onBeforeResolveReveal={captureRevealCardRects}
+          onBeforeResolveReveal={() => {
+            captureRevealCardRects();
+            captureRevealCardRectsForVfx();
+          }}
         />
       )}
 
       {/* 卡牌从侧边卡兜抽出 / 翻面 / 飞入手牌与弃牌袋的全局动画浮层 */}
       {!isPreludePhase && (
-        <CardDrawFlightLayer
-          flights={cardDrawFlights}
-          season={state.board.season}
-          playerCount={state.config.playerCount}
-          useBgaBalanceErrata={state.config.useBgaBalanceErrata}
-          soundEnabled={diceSoundEnabled}
-          pouchCardAnchorRef={pouchCardAnchorRef}
-          pouchLipAnchorRef={pouchLipAnchorRef}
-          discardAnchorRef={discardAnchorRef}
-          onFlightComplete={handleFlightComplete}
-        />
+        <>
+          <CardDrawFlightLayer
+            flights={cardDrawFlights}
+            season={state.board.season}
+            playerCount={state.config.playerCount}
+            useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+            soundEnabled={diceSoundEnabled}
+            pouchCardAnchorRef={pouchCardAnchorRef}
+            pouchLipAnchorRef={pouchLipAnchorRef}
+            discardAnchorRef={discardAnchorRef}
+            onFlightComplete={handleFlightComplete}
+          />
+          <TransmuteVfxLayer
+            effects={transmuteEffects}
+            crystalPulses={pulsingCrystalPlayers}
+            soundEnabled={diceSoundEnabled}
+            onCrystalImpact={handleTransmuteCrystalImpact}
+            onComplete={handleTransmuteComplete}
+          />
+          <CardSummonFlightLayer
+            flights={summonFlights}
+            playerCount={state.config.playerCount}
+            useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+            soundEnabled={diceSoundEnabled}
+            onFlightComplete={handleSummonFlightComplete}
+          />
+        </>
       )}
 
       {/* 热座传机防偷看隐私遮罩 */}

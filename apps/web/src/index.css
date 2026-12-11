@@ -349,3 +349,92 @@
 .bonus-banner-enter {
   animation: bonus-banner-enter 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
+
+/* ==================== 晶化水晶入账与卡牌上场落阵特效 ==================== */
+@keyframes crystal-gain-pulse {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(232, 121, 249, 0.85);
+  }
+  32% {
+    transform: scale(1.22);
+    box-shadow:
+      0 0 0 5px rgba(232, 121, 249, 0.45),
+      0 0 24px rgba(240, 171, 252, 0.85);
+  }
+  65% {
+    transform: scale(0.96);
+    box-shadow:
+      0 0 0 8px rgba(232, 121, 249, 0.12),
+      0 0 14px rgba(232, 121, 249, 0.4);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(232, 121, 249, 0);
+  }
+}
+
+.crystal-gain-pulse {
+  animation: crystal-gain-pulse 0.72s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes crystal-delta-float {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.75);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, -6px) scale(1.12);
+  }
+  75% {
+    opacity: 1;
+    transform: translate(-50%, -22px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -34px) scale(0.92);
+  }
+}
+
+.crystal-delta-float {
+  animation: crystal-delta-float 1.15s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes card-summon-land-item {
+  0% {
+    transform: scale(1.045);
+    filter: drop-shadow(0 0 24px rgba(167, 139, 250, 0.95));
+  }
+  40% {
+    transform: scale(0.985);
+    filter: drop-shadow(0 0 18px rgba(192, 132, 252, 0.75));
+  }
+  100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(167, 139, 250, 0));
+  }
+}
+
+.card-summon-land-item {
+  animation: card-summon-land-item 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes card-summon-land-familiar {
+  0% {
+    transform: scale(1.045);
+    filter: drop-shadow(0 0 24px rgba(251, 146, 60, 0.95));
+  }
+  40% {
+    transform: scale(0.985);
+    filter: drop-shadow(0 0 18px rgba(251, 191, 36, 0.78));
+  }
+  100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(251, 146, 60, 0));
+  }
+}
+
+.card-summon-land-familiar {
+  animation: card-summon-land-familiar 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
