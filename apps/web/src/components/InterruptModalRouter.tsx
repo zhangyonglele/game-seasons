@@ -25,16 +25,40 @@ import { SeasonDieView } from './SeasonDieView';
 interface Props {
   state: GameState;
   task: InterruptTask;
+  /** 正在从侧边卡兜飞入亮牌展示区的卡牌 instanceId（暂隐占位避免重影） */
+  hiddenRevealCardIds?: ReadonlySet<string>;
+  /** 刚落入亮牌展示区、触发落地微光的卡牌 instanceId */
+  arrivedRevealCardIds?: ReadonlySet<string>;
+  /** 结算亮牌弹窗前同步捕获各卡牌屏幕坐标，用于飞入手牌/弃牌袋动画 */
+  onBeforeResolveReveal?: () => void;
 }
 
-export function InterruptModalRouter({ state, task }: Props) {
+function getInitialSelectedRevealIds(task: InterruptTask): string[] {
+  if (task.type !== 'CHOOSE_CARDS_FROM_REVEAL') return [];
+  const revealed = (task.payload.revealedCards as CardInstance[] | undefined) ?? [];
+  const maxSelect = Number(task.payload.maxSelect ?? 1);
+  if (revealed.length === 1 && maxSelect === 1 && revealed[0]) {
+    return [revealed[0].instanceId];
+  }
+  return [];
+}
+
+export function InterruptModalRouter({
+  state,
+  task,
+  hiddenRevealCardIds,
+  arrivedRevealCardIds,
+  onBeforeResolveReveal,
+}: Props) {
   const sendCommand = useGameStore((s) => s.sendCommand);
   const targetPlayer = state.players.find((p) => p.id === task.targetPlayerId)!;
 
   // 当切换中断任务时重置全部局部选择状态
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
   const [chosenElements, setChosenElements] = useState<ElementType[]>([]);
-  const [selectedCardIds, setSelectedCardIds] = useState<string[]>([]);
+  const [selectedCardIds, setSelectedCardIds] = useState<string[]>(() =>
+    getInitialSelectedRevealIds(task),
+  );
   const [nariaMap, setNariaMap] = useState<Record<string, string>>({});
   const [mirrorFrom, setMirrorFrom] = useState<ElementType | null>(null);
   const [mirrorTo, setMirrorTo] = useState<ElementType | null>(null);
@@ -44,15 +68,24 @@ export function InterruptModalRouter({ state, task }: Props) {
   useEffect(() => {
     setSelectedIndices([]);
     setChosenElements([]);
-    setSelectedCardIds([]);
+    setSelectedCardIds(getInitialSelectedRevealIds(task));
     setNariaMap({});
     setMirrorFrom(null);
     setMirrorTo(null);
     setMirrorCount(1);
     setOrbSelectedSlots([]);
-  }, [task.id]);
+  }, [task]);
+
+  const isDeckRevealModal =
+    task.type === 'CHOOSE_CARDS_FROM_REVEAL' ||
+    task.type === 'DISTRIBUTE_CARDS' ||
+    (task.type === 'CHOOSE_CARD_MODE_OR_OPTION' &&
+      task.onResolveEffectId === 'CARD_34_CRYSTAL_ORB_PEEK_DECISION');
 
   const submit = (choice: Record<string, unknown>) => {
+    if (isDeckRevealModal) {
+      onBeforeResolveReveal?.();
+    }
     sendCommand({
       playerId: task.targetPlayerId,
       type: 'RESOLVE_INTERRUPT',
@@ -62,7 +95,13 @@ export function InterruptModalRouter({ state, task }: Props) {
   };
 
   return (
-    <div className="fixed inset-0 z-40 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div
+      className={`fixed inset-0 z-40 flex items-center justify-center p-4 ${
+        isDeckRevealModal
+          ? 'bg-slate-950/55 backdrop-blur-[2px] pr-[156px]'
+          : 'bg-slate-950/75 backdrop-blur-sm'
+      }`}
+    >
       <div className="w-full max-w-3xl max-h-[88vh] overflow-y-auto rounded-2xl border border-amber-400/40 bg-slate-900 shadow-2xl p-6 text-slate-100">
         <div className="flex items-center justify-between gap-2 pb-3 mb-4 border-b border-slate-700/80">
           <div>
@@ -246,17 +285,28 @@ export function InterruptModalRouter({ state, task }: Props) {
               </p>
 
               <div className="flex flex-wrap justify-center gap-3">
-                {revealed.map((card) => (
-                  <PowerCard
-                    key={card.instanceId}
-                    cardId={card.cardId}
-                    instance={card}
-                    playerCount={state.config.playerCount}
-                    useBgaBalanceErrata={state.config.useBgaBalanceErrata}
-                    selected={selectedCardIds.includes(card.instanceId)}
-                    onClick={() => toggleCard(card.instanceId)}
-                  />
-                ))}
+                {revealed.map((card) => {
+                  const isFlyingIn = Boolean(hiddenRevealCardIds?.has(card.instanceId));
+                  const isArrived = Boolean(arrivedRevealCardIds?.has(card.instanceId));
+                  return (
+                    <div
+                      key={card.instanceId}
+                      data-reveal-card-id={card.instanceId}
+                      className={`transition-opacity duration-150 ${
+                        isFlyingIn ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                      } ${isArrived ? 'card-arrival-glow' : ''}`}
+                    >
+                      <PowerCard
+                        cardId={card.cardId}
+                        instance={card}
+                        playerCount={state.config.playerCount}
+                        useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                        selected={selectedCardIds.includes(card.instanceId)}
+                        onClick={() => toggleCard(card.instanceId)}
+                      />
+                    </div>
+                  );
+                })}
               </div>
 
               <div className="flex justify-end gap-2 pt-2">
@@ -266,16 +316,19 @@ export function InterruptModalRouter({ state, task }: Props) {
                     onClick={() => submit({ selectedInstanceIds: [] })}
                     className="px-4 py-2 rounded-xl font-semibold text-sm bg-slate-700 hover:bg-slate-600 text-slate-100 cursor-pointer"
                   >
-                    直接弃置
+                    暗置弃置
                   </button>
                 )}
                 <button
                   type="button"
-                  disabled={selectedCardIds.length < minSelect || selectedCardIds.length > maxSelect}
+                  disabled={
+                    selectedCardIds.length < Math.max(1, minSelect) ||
+                    selectedCardIds.length > maxSelect
+                  }
                   onClick={() => submit({ selectedInstanceIds: selectedCardIds })}
                   className="px-5 py-2 rounded-xl font-bold text-sm bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                 >
-                  {actionOnSelect === 'FREE_SUMMON' ? '确认免费召唤' : '确认保留入手'}
+                  {actionOnSelect === 'FREE_SUMMON' ? '确认免费召唤' : '确认收入手牌'}
                 </button>
               </div>
             </div>
@@ -434,16 +487,27 @@ export function InterruptModalRouter({ state, task }: Props) {
                 《先知娜莉亚》抽出了 {revealed.length} 张牌，请为每位玩家（含你自己）各指派 1 张不同的卡牌：
               </p>
               <div className="flex flex-wrap justify-center gap-3">
-                {revealed.map((card) => (
-                  <PowerCard
-                    key={card.instanceId}
-                    cardId={card.cardId}
-                    instance={card}
-                    playerCount={state.config.playerCount}
-                    useBgaBalanceErrata={state.config.useBgaBalanceErrata}
-                    selected={usedCardIds.has(card.instanceId)}
-                  />
-                ))}
+                {revealed.map((card) => {
+                  const isFlyingIn = Boolean(hiddenRevealCardIds?.has(card.instanceId));
+                  const isArrived = Boolean(arrivedRevealCardIds?.has(card.instanceId));
+                  return (
+                    <div
+                      key={card.instanceId}
+                      data-reveal-card-id={card.instanceId}
+                      className={`transition-opacity duration-150 ${
+                        isFlyingIn ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                      } ${isArrived ? 'card-arrival-glow' : ''}`}
+                    >
+                      <PowerCard
+                        cardId={card.cardId}
+                        instance={card}
+                        playerCount={state.config.playerCount}
+                        useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                        selected={usedCardIds.has(card.instanceId)}
+                      />
+                    </div>
+                  );
+                })}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
                 {recipients.map((pid) => {
@@ -859,12 +923,21 @@ export function InterruptModalRouter({ state, task }: Props) {
                 </p>
                 {topCard && (
                   <div className="flex justify-center">
-                    <PowerCard
-                      cardId={topCard.cardId}
-                      instance={topCard}
-                      playerCount={state.config.playerCount}
-                      useBgaBalanceErrata={state.config.useBgaBalanceErrata}
-                    />
+                    <div
+                      data-reveal-card-id={topCard.instanceId}
+                      className={`transition-opacity duration-150 ${
+                        hiddenRevealCardIds?.has(topCard.instanceId)
+                          ? 'opacity-0 pointer-events-none'
+                          : 'opacity-100'
+                      } ${arrivedRevealCardIds?.has(topCard.instanceId) ? 'card-arrival-glow' : ''}`}
+                    >
+                      <PowerCard
+                        cardId={topCard.cardId}
+                        instance={topCard}
+                        playerCount={state.config.playerCount}
+                        useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                      />
+                    </div>
                   </div>
                 )}
                 {canFreeSummon ? (

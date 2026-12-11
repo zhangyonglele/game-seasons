@@ -32,7 +32,7 @@ export function CardHoverInspector() {
   }
 
   return (
-    <div className="fixed right-4 top-16 z-20 w-72 pointer-events-none rounded-2xl border-2 bg-slate-900/95 backdrop-blur-md shadow-2xl p-4 transition-opacity duration-150 border-slate-600/80">
+    <div className="fixed right-4 top-16 z-[55] w-72 pointer-events-none rounded-2xl border-2 bg-slate-900/95 backdrop-blur-md shadow-2xl p-4 transition-opacity duration-150 border-slate-600/80">
       <div
         className={`h-1.5 -mx-4 -mt-4 mb-3 rounded-t-xl ${
           isItem ? 'bg-violet-500' : 'bg-orange-500'

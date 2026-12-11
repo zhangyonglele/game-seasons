@@ -35,7 +35,10 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SEASON_LABELS } from '../data/cardTexts';
 import { useGameStore } from '../store/gameStore';
+import { useCardDrawAnimations } from '../hooks/useCardDrawAnimations';
 import { computeTimeDieAdvancePreview } from '../utils/timeTrackPreview';
+import { CardDeckPouch } from './CardDeckPouch';
+import { CardDrawFlightLayer } from './CardDrawFlightLayer';
 import { CardHoverInspector } from './CardHoverInspector';
 import { DiceArenaStage } from './DiceArenaStage';
 import { CrystalBadge, ElementIcon, PipsView } from './ElementIcon';
@@ -92,6 +95,7 @@ export function GameBoard({ state }: Props) {
   const isOnlineMatch = useGameStore((s) => s.isOnlineMatch);
   const online = useGameStore((s) => s.online);
   const sendOnlineChat = useGameStore((s) => s.sendOnlineChat);
+  const diceSoundEnabled = useGameStore((s) => s.diceSoundEnabled);
 
   const [showLog, setShowLog] = useState(false);
   const [showChat, setShowChat] = useState(false);
@@ -103,6 +107,9 @@ export function GameBoard({ state }: Props) {
   const [isTimeDieSealBeat, setIsTimeDieSealBeat] = useState(false);
 
   const prevPhaseRef = useRef(state.phase);
+  const pouchCardAnchorRef = useRef<HTMLDivElement | null>(null);
+  const pouchLipAnchorRef = useRef<HTMLDivElement | null>(null);
+  const discardAnchorRef = useRef<HTMLDivElement | null>(null);
 
   const expectedActorId = getExpectedActorId(state);
   const isBotTurn = expectedActorId !== null && botPlayerIds.has(expectedActorId);
@@ -227,6 +234,35 @@ export function GameBoard({ state }: Props) {
     state.interruptStack.length > 0
       ? state.interruptStack[state.interruptStack.length - 1]!
       : null;
+
+  const visibleInterrupt =
+    topInterrupt &&
+    !isTimeDieSealBeat &&
+    !isSpectator &&
+    (!isOnlineMatch || topInterrupt.targetPlayerId === viewerPlayer.id) &&
+    !botPlayerIds.has(topInterrupt.targetPlayerId) &&
+    !privacyShieldForPlayerId
+      ? topInterrupt
+      : null;
+
+  const {
+    flights: cardDrawFlights,
+    hiddenHandCardIds,
+    arrivedHandCardIds,
+    hiddenRevealCardIds,
+    arrivedRevealCardIds,
+    isExtractingFromPouch,
+    isReceivingDiscard,
+    captureRevealCardRects,
+    handleFlightComplete,
+  } = useCardDrawAnimations(state, viewerPlayer, visibleInterrupt);
+
+  const canDieDrawNow = Boolean(
+    isViewerFreeTurn && selectedDieFace?.drawCard && !viewerPlayer.turnFlags.dieDrawUsed,
+  );
+  const canEnhancedDrawNow = Boolean(
+    canDieDrawNow && viewerPlayer.bonusesUsed < MAX_BONUSES_PER_GAME,
+  );
 
   const spendableEnergyTotal =
     viewerPlayer.reserve.length +
@@ -539,6 +575,7 @@ export function GameBoard({ state }: Props) {
             return (
               <div
                 key={opp.id}
+                data-opponent-id={opp.id}
                 className={`rounded-2xl border p-3 space-y-2.5 bg-slate-900/80 transition-all ${
                   isOppActing
                     ? 'border-amber-400 ring-1 ring-amber-400/50'
@@ -633,8 +670,9 @@ export function GameBoard({ state }: Props) {
           })}
         </aside>
 
-        {/* 右侧主区域：中央舞台 + 底部控制台 */}
+        {/* 右侧主区域：中央舞台 + 右侧竖装卡兜 + 底部控制台 */}
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+          <div className="flex-1 min-h-0 flex overflow-hidden">
           {/* ==================== 3. 中央主桌面区 (Flex-1) ==================== */}
           <main className="flex-1 min-h-0 relative p-4 overflow-y-auto flex flex-col">
             {/* 实时新手助手提示条（可在顶部开关；教学引导激活或时间骰观察期自动隐藏不抢焦点） */}
@@ -791,6 +829,39 @@ export function GameBoard({ state }: Props) {
               </div>
             )}
           </main>
+
+          {/* ==================== 3.5 侧边竖装奥术卡兜与暗置弃牌槽 ==================== */}
+          <CardDeckPouch
+            season={state.board.season}
+            drawPileCount={state.drawPile.length}
+            discardPileCount={state.discardPile.length}
+            canDieDraw={canDieDrawNow}
+            canEnhancedDraw={canEnhancedDrawNow}
+            dieDrawUsed={viewerPlayer.turnFlags.dieDrawUsed}
+            isExtracting={isExtractingFromPouch}
+            isReceivingDiscard={isReceivingDiscard}
+            elevateAboveRevealBackdrop={Boolean(
+              !showLog &&
+                !showChat &&
+                visibleInterrupt &&
+                (visibleInterrupt.type === 'CHOOSE_CARDS_FROM_REVEAL' ||
+                  visibleInterrupt.type === 'DISTRIBUTE_CARDS' ||
+                  (visibleInterrupt.type === 'CHOOSE_CARD_MODE_OR_OPTION' &&
+                    visibleInterrupt.onResolveEffectId === 'CARD_34_CRYSTAL_ORB_PEEK_DECISION')),
+            )}
+            pouchCardAnchorRef={pouchCardAnchorRef}
+            pouchLipAnchorRef={pouchLipAnchorRef}
+            discardAnchorRef={discardAnchorRef}
+            onDieDraw={() => sendCommand({ playerId: viewerPlayer.id, type: 'USE_DIE_DRAW' })}
+            onEnhancedDraw={() =>
+              sendCommand({
+                playerId: viewerPlayer.id,
+                type: 'USE_BONUS_ACTION',
+                bonusType: 'ENHANCED_DRAW',
+              })
+            }
+          />
+          </div>
 
           {/* ==================== 4. 底部玩家控制台 (~260px) ==================== */}
           <section className="h-[260px] shrink-0 border-t border-slate-700/80 bg-slate-950/85 backdrop-blur-md grid grid-cols-12 gap-3 px-4 py-3 z-10">
@@ -954,6 +1025,7 @@ export function GameBoard({ state }: Props) {
                 <div data-tutorial-target="library-buttons" className="flex items-center gap-1.5">
                   <button
                     type="button"
+                    data-library-btn="2"
                     onClick={() => setPeekLibrary(2)}
                     disabled={viewerPlayer.libraryYear2.length === 0}
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-slate-800 border border-slate-700 hover:border-sky-400/60 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
@@ -963,6 +1035,7 @@ export function GameBoard({ state }: Props) {
                   </button>
                   <button
                     type="button"
+                    data-library-btn="3"
                     onClick={() => setPeekLibrary(3)}
                     disabled={viewerPlayer.libraryYear3.length === 0}
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-slate-800 border border-slate-700 hover:border-amber-400/60 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
@@ -979,33 +1052,42 @@ export function GameBoard({ state }: Props) {
                 ) : (
                   viewerPlayer.hand.map((card) => {
                     const check = getCardSummonability(state, viewerPlayer.id, card.instanceId);
+                    const isFlyingIntoHand = hiddenHandCardIds.has(card.instanceId);
+                    const isJustArrived = arrivedHandCardIds.has(card.instanceId);
                     return (
-                      <PowerCard
+                      <div
                         key={card.instanceId}
-                        cardId={card.cardId}
-                        instance={card}
-                        playerCount={state.config.playerCount}
-                        useBgaBalanceErrata={state.config.useBgaBalanceErrata}
-                        energyDiscount={handOfFortuneCount}
-                        summonTaxCrystals={opponentArcanoLeechTax}
-                        actionable={isViewerFreeTurn && check.canSummon}
-                        disabledReason={check.canSummon ? undefined : check.reason}
-                        onClick={
-                          isViewerFreeTurn && check.canSummon
-                            ? () => {
-                                if (card.cardId === 31) {
-                                  setElementalAmuletCard(card);
-                                } else {
-                                  sendCommand({
-                                    playerId: viewerPlayer.id,
-                                    type: 'SUMMON_CARD',
-                                    cardInstanceId: card.instanceId,
-                                  });
+                        data-hand-card-id={card.instanceId}
+                        className={`shrink-0 transition-opacity duration-150 ${
+                          isFlyingIntoHand ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                        } ${isJustArrived ? 'card-arrival-glow' : ''}`}
+                      >
+                        <PowerCard
+                          cardId={card.cardId}
+                          instance={card}
+                          playerCount={state.config.playerCount}
+                          useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                          energyDiscount={handOfFortuneCount}
+                          summonTaxCrystals={opponentArcanoLeechTax}
+                          actionable={isViewerFreeTurn && check.canSummon}
+                          disabledReason={check.canSummon ? undefined : check.reason}
+                          onClick={
+                            isViewerFreeTurn && check.canSummon
+                              ? () => {
+                                  if (card.cardId === 31) {
+                                    setElementalAmuletCard(card);
+                                  } else {
+                                    sendCommand({
+                                      playerId: viewerPlayer.id,
+                                      type: 'SUMMON_CARD',
+                                      cardInstanceId: card.instanceId,
+                                    });
+                                  }
                                 }
-                              }
-                            : undefined
-                        }
-                      />
+                              : undefined
+                          }
+                        />
+                      </div>
                     );
                   })
                 )}
@@ -1265,12 +1347,30 @@ export function GameBoard({ state }: Props) {
       )}
 
       {/* 强制中断响应模态层 (仅当栈顶是本人真人玩家且未处于隐私遮罩/封存仪式时弹出) */}
-      {topInterrupt &&
-        !isTimeDieSealBeat &&
-        !isSpectator &&
-        (!isOnlineMatch || topInterrupt.targetPlayerId === viewerPlayer.id) &&
-        !botPlayerIds.has(topInterrupt.targetPlayerId) &&
-        !privacyShieldForPlayerId && <InterruptModalRouter state={state} task={topInterrupt} />}
+      {visibleInterrupt && (
+        <InterruptModalRouter
+          state={state}
+          task={visibleInterrupt}
+          hiddenRevealCardIds={hiddenRevealCardIds}
+          arrivedRevealCardIds={arrivedRevealCardIds}
+          onBeforeResolveReveal={captureRevealCardRects}
+        />
+      )}
+
+      {/* 卡牌从侧边卡兜抽出 / 翻面 / 飞入手牌与弃牌袋的全局动画浮层 */}
+      {!isPreludePhase && (
+        <CardDrawFlightLayer
+          flights={cardDrawFlights}
+          season={state.board.season}
+          playerCount={state.config.playerCount}
+          useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+          soundEnabled={diceSoundEnabled}
+          pouchCardAnchorRef={pouchCardAnchorRef}
+          pouchLipAnchorRef={pouchLipAnchorRef}
+          discardAnchorRef={discardAnchorRef}
+          onFlightComplete={handleFlightComplete}
+        />
+      )}
 
       {/* 热座传机防偷看隐私遮罩 */}
       {privacyShieldForPlayerId && state.phase !== 'GAME_OVER' && (
