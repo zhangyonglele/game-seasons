@@ -9,8 +9,10 @@ import {
   getSplitColumnCards,
   type YearBucket,
 } from '../utils/preludeSplit';
+import { buildTurnOrderLookup, computeRoundTurnOrder } from '../utils/turnOrder';
 import { PlayerLatencyBadge } from './PlayerLatencyBadge';
 import { PowerCard } from './PowerCard';
+import { PlayerOrderBadge } from './TurnOrderBar';
 
 interface Props {
   state: GameState;
@@ -58,6 +60,12 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     [draftedCards],
   );
   const mySubmitted = Boolean(prelude?.splitSubmitted[viewerPlayerId]);
+  const turnOrderEntries = useMemo(() => computeRoundTurnOrder(state), [state]);
+  const turnOrderByPlayerId = useMemo(
+    () => buildTurnOrderLookup(turnOrderEntries),
+    [turnOrderEntries],
+  );
+  const viewerOrder = turnOrderByPlayerId[viewerPlayerId];
 
   // Reset local selection when player / draftRound / phase changes
   useEffect(() => {
@@ -176,7 +184,8 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {state.players.map((p) => {
+            {turnOrderEntries.map((orderEntry) => {
+              const p = orderEntry.player;
               const locked = prelude.pendingDraftPicks[p.id] !== null;
               const showLatency = isOnlineMatch && !botPlayerIds.has(p.id);
               const net = showLatency ? getOnlinePlayerNetwork(p.id) : null;
@@ -191,7 +200,12 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
                         : 'bg-slate-800/80 border-slate-700 text-slate-400'
                   }`}
                 >
-                  <span className="inline-flex items-center gap-1">
+                  <span className="inline-flex items-center gap-1.5">
+                    <PlayerOrderBadge
+                      entry={orderEntry}
+                      totalPlayers={state.players.length}
+                      phase={state.phase}
+                    />
                     {locked ? <CheckCircle2 className="w-3.5 h-3.5" /> : null}
                     {p.name}
                     <span className="text-[10px] opacity-80">{locked ? '已锁' : '待选'}</span>
@@ -383,8 +397,17 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
               <BookOpen className="w-3.5 h-3.5" />
               序章 · 构筑三年藏书（3 + 3 + 3）
             </span>
-            <span className="text-xs text-slate-300">
+            <span className="inline-flex items-center gap-1.5 text-xs text-slate-300">
               当前操作：<strong className="text-white">{viewerPlayer.name}</strong>
+              {viewerOrder && (
+                <PlayerOrderBadge
+                  entry={viewerOrder}
+                  totalPlayers={state.players.length}
+                  phase={state.phase}
+                  showFirstLabel
+                  showRankSuffix
+                />
+              )}
             </span>
           </div>
           <p className="text-xs text-slate-400">
@@ -396,7 +419,8 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
           </p>
           {isOnlineMatch && (
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              {state.players.map((p) => {
+              {turnOrderEntries.map((orderEntry) => {
+                const p = orderEntry.player;
                 const submitted = Boolean(prelude.splitSubmitted[p.id]);
                 const showLatency = !botPlayerIds.has(p.id);
                 const net = showLatency ? getOnlinePlayerNetwork(p.id) : null;
@@ -411,7 +435,12 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
                           : 'bg-slate-800/80 border-slate-700 text-slate-400'
                     }`}
                   >
-                    <span className="inline-flex items-center gap-1">
+                    <span className="inline-flex items-center gap-1.5">
+                      <PlayerOrderBadge
+                        entry={orderEntry}
+                        totalPlayers={state.players.length}
+                        phase={state.phase}
+                      />
                       {submitted ? <CheckCircle2 className="w-3.5 h-3.5" /> : null}
                       {p.name}
                       <span className="text-[10px] opacity-80">{submitted ? '已锁' : '分堆中'}</span>

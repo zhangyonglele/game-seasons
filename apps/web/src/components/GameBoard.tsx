@@ -36,6 +36,7 @@ import { SEASON_LABELS } from '../data/cardTexts';
 import { useGameStore } from '../store/gameStore';
 import { useCardDrawAnimations } from '../hooks/useCardDrawAnimations';
 import { computeTimeDieAdvancePreview } from '../utils/timeTrackPreview';
+import { buildTurnOrderLookup, computeRoundTurnOrder } from '../utils/turnOrder';
 import { CardDeckPouch } from './CardDeckPouch';
 import { CardDrawFlightLayer } from './CardDrawFlightLayer';
 import { CardHoverInspector } from './CardHoverInspector';
@@ -55,6 +56,7 @@ import { PreludeStage } from './PreludeStage';
 import { SeasonDieView } from './SeasonDieView';
 import { SmartCoachBanner } from './SmartCoachBanner';
 import { TransmuteModal } from './TransmuteModal';
+import { PlayerOrderBadge, TurnOrderBar } from './TurnOrderBar';
 import { CoachHighlightRing, TutorialSpotlightOverlay } from './TutorialSpotlightOverlay';
 
 interface Props {
@@ -243,6 +245,20 @@ export function GameBoard({ state }: Props) {
     state.phase === 'ROUND_ROLL_DICE' ||
     state.phase === 'ROUND_PICK_DICE' ||
     isTimeDieSealBeat;
+
+  const turnOrderEntries = useMemo(
+    () =>
+      computeRoundTurnOrder(state, {
+        showPoolDrawRitual,
+        isTimeDieSealBeat,
+      }),
+    [state, showPoolDrawRitual, isTimeDieSealBeat],
+  );
+  const turnOrderByPlayerId = useMemo(
+    () => buildTurnOrderLookup(turnOrderEntries),
+    [turnOrderEntries],
+  );
+  const viewerTurnOrder = turnOrderByPlayerId[viewerPlayer.id];
 
   const isViewerFreeTurn =
     !isSpectator &&
@@ -667,6 +683,7 @@ export function GameBoard({ state }: Props) {
             const oppDie = state.board.currentRoundDice.find((d) => d.id === opp.selectedDieId);
             const oppCap = getReserveCapacity(createRuleContext(state), opp);
             const oppNetwork = isOnlineMatch ? getOnlinePlayerNetwork(opp.id) : null;
+            const oppOrder = turnOrderByPlayerId[opp.id];
             return (
               <div
                 key={opp.id}
@@ -679,7 +696,15 @@ export function GameBoard({ state }: Props) {
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {oppOrder && (
+                        <PlayerOrderBadge
+                          entry={oppOrder}
+                          totalPlayers={state.players.length}
+                          phase={state.phase}
+                          showDoneCheck
+                        />
+                      )}
                       <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${COLOR_DOT[opp.color]}`} />
                       <span className="text-sm font-bold text-white truncate">{opp.name}</span>
                       {botPlayerIds.has(opp.id) && <Bot className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
@@ -696,7 +721,7 @@ export function GameBoard({ state }: Props) {
                       <PlayerLatencyBadge
                         latencyMs={oppNetwork.latencyMs}
                         online={oppNetwork.isOnline}
-                        className="mt-0.5 pl-[18px]"
+                        className="mt-0.5 pl-0.5"
                       />
                     )}
                   </div>
@@ -776,35 +801,43 @@ export function GameBoard({ state }: Props) {
             {/* 实时新手助手提示条（可在顶部开关；教学引导激活或时间骰观察期自动隐藏不抢焦点） */}
             {!isTimeDieSealBeat && <SmartCoachBanner state={state} viewerId={viewerPlayer.id} />}
 
-            {/* 顶部状态横幅（谁在行动 / Bot 思考中） */}
+            {/* 顶部状态横幅（当前阶段 + 本轮执行顺位条 + 右上角时间骰浮层） */}
             <div className="flex items-center justify-between gap-2 mb-3">
-              <div className="flex items-center gap-2">
-                <span className="px-3 py-1 rounded-full text-xs font-bold bg-slate-900/80 border border-slate-700 text-amber-200">
+              <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                <span className="px-3 py-1 rounded-full text-xs font-bold bg-slate-900/85 border border-slate-700 text-amber-200 shrink-0">
                   {showPoolDrawRitual
-                    ? '开局仪式 — 抽取本局四季骰池'
+                    ? '开局抽骰池'
                     : state.phase === 'ROUND_ROLL_DICE'
-                      ? `掷骰仪式 — 等待 ${state.players[state.activePlayerIndex]?.name} 掷出季节骰`
+                      ? '掷骰仪式'
                       : state.phase === 'ROUND_PICK_DICE'
-                        ? `选骰阶段 — 等待 ${state.players[state.activePlayerIndex]?.name} 挑选季节骰`
+                        ? '选骰阶段'
                         : isTimeDieSealBeat
-                          ? '时间骰锁定 — 观察时间骰与轮末推进预览'
+                          ? '时间骰锁定'
                           : state.phase === 'PLAYER_TURN'
-                            ? `个人回合 — ${state.players[state.activePlayerIndex]?.name} 行动中`
-                            : `阶段：${state.phase}`}
+                            ? '个人回合'
+                            : state.phase === 'ROUND_END'
+                              ? '轮次结算'
+                              : state.phase === 'GAME_OVER'
+                                ? '对局结束'
+                                : `阶段：${state.phase}`}
                 </span>
-                {isBotTurn && !showPoolDrawRitual && !isTimeDieSealBeat && (
-                  <span className="inline-flex items-center gap-1 text-xs text-cyan-300 animate-pulse">
-                    <Bot className="w-3.5 h-3.5" />
-                    {state.phase === 'ROUND_ROLL_DICE' ? 'Bot 摇骰中…' : 'Bot 思考中…'}
-                  </span>
-                )}
+
+                <TurnOrderBar
+                  entries={turnOrderEntries}
+                  viewerPlayerId={viewerPlayer.id}
+                  botPlayerIds={botPlayerIds}
+                  phase={state.phase}
+                  isBotTurn={isBotTurn}
+                  showPoolDrawRitual={showPoolDrawRitual}
+                  isTimeDieSealBeat={isTimeDieSealBeat}
+                />
               </div>
 
               {/* 右上角时间骰浮层（含轮末推进落点预览） */}
               {unpickedDie && timeDiePreview && (
                 <div
                   data-tutorial-target="time-die"
-                  className="flex items-center gap-2.5 px-3 py-1.5 rounded-2xl bg-slate-950/85 border border-rose-400/45 shadow-lg"
+                  className="shrink-0 flex items-center gap-2.5 px-3 py-1.5 rounded-2xl bg-slate-950/85 border border-rose-400/45 shadow-lg"
                 >
                   <div className="text-right space-y-0.5">
                     <div className="flex items-center justify-end gap-1.5">
@@ -977,9 +1010,20 @@ export function GameBoard({ state }: Props) {
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     <span className={`w-3 h-3 rounded-full shrink-0 ${COLOR_DOT[viewerPlayer.color]}`} />
                     <span className="font-bold text-sm text-white truncate">{viewerPlayer.name}</span>
+                    {viewerTurnOrder && (
+                      <PlayerOrderBadge
+                        entry={viewerTurnOrder}
+                        totalPlayers={state.players.length}
+                        phase={state.phase}
+                        showFirstLabel
+                        showRankSuffix
+                        showDoneCheck
+                        size="sm"
+                      />
+                    )}
                   </div>
                   {isOnlineMatch && !botPlayerIds.has(viewerPlayer.id) && (() => {
                     const viewerNetwork = getOnlinePlayerNetwork(viewerPlayer.id);
