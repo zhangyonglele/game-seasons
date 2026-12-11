@@ -3,6 +3,12 @@ import { getCardDefinition } from '@seasons/game-data';
 import { ArrowRight, BookOpen, Bot, CheckCircle2, Layers, Sparkles, Wand2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useGameStore } from '../store/gameStore';
+import {
+  buildDraftedCardsSignature,
+  createInitialSplitAssignments,
+  getSplitColumnCards,
+  type YearBucket,
+} from '../utils/preludeSplit';
 import { PlayerLatencyBadge } from './PlayerLatencyBadge';
 import { PowerCard } from './PowerCard';
 
@@ -11,8 +17,6 @@ interface Props {
   viewerPlayerId: string;
   isBotTurn: boolean;
 }
-
-type YearBucket = 0 | 1 | 2 | 3; // 0 = 未分配
 
 export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
   const sendCommand = useGameStore((s) => s.sendCommand);
@@ -49,22 +53,25 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     () => prelude?.draftedCards[viewerPlayerId] ?? [],
     [prelude, viewerPlayerId],
   );
+  const draftedCardIdsKey = useMemo(
+    () => buildDraftedCardsSignature(draftedCards),
+    [draftedCards],
+  );
+  const mySubmitted = Boolean(prelude?.splitSubmitted[viewerPlayerId]);
 
   // Reset local selection when player / draftRound / phase changes
   useEffect(() => {
     setSelectedDraftId(null);
   }, [viewerPlayerId, prelude?.draftRound, state.phase]);
 
+  // Reset split assignments only when entering PRELUDE_SPLIT, switching viewer, or the drafted card IDs actually change
   useEffect(() => {
     if (state.phase === 'PRELUDE_SPLIT') {
-      const next: Record<string, YearBucket> = {};
-      for (const c of draftedCards) {
-        next[c.instanceId] = 0;
-      }
-      setAssignments(next);
-      setFocusedCardId(draftedCards[0]?.instanceId ?? null);
+      const cardIds = draftedCardIdsKey ? draftedCardIdsKey.split('|') : [];
+      setAssignments(createInitialSplitAssignments(cardIds));
+      setFocusedCardId(cardIds[0] ?? null);
     }
-  }, [state.phase, viewerPlayerId, draftedCards]);
+  }, [state.phase, viewerPlayerId, draftedCardIdsKey]);
 
   const draftedStats = useMemo(() => {
     let items = 0;
@@ -90,6 +97,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
 
   const assignCardToBucket = useCallback(
     (cardId: string, bucket: YearBucket) => {
+      if (mySubmitted) return;
       setAssignments((prev) => {
         if (bucket !== 0) {
           const currentInBucket = Object.entries(prev).filter(
@@ -102,12 +110,12 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
         return { ...prev, [cardId]: bucket };
       });
     },
-    [],
+    [mySubmitted],
   );
 
   // Keyboard shortcuts 1 / 2 / 3 / 0 for fast library splitting
   useEffect(() => {
-    if (state.phase !== 'PRELUDE_SPLIT' || !focusedCardId || isBotTurn) return;
+    if (state.phase !== 'PRELUDE_SPLIT' || !focusedCardId || isBotTurn || mySubmitted) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === '1' || e.key === '2' || e.key === '3' || e.key === '0') {
@@ -124,7 +132,15 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [state.phase, focusedCardId, isBotTurn, assignCardToBucket, draftedCards, assignments]);
+  }, [
+    state.phase,
+    focusedCardId,
+    isBotTurn,
+    mySubmitted,
+    assignCardToBucket,
+    draftedCards,
+    assignments,
+  ]);
 
   if (!prelude) return null;
 
@@ -319,11 +335,11 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
   }
 
   // ==================== 阶段 2：三年藏书 3+3+3 分堆 ====================
-  const mySubmitted = prelude.splitSubmitted[viewerPlayerId];
   const isReadyToSubmit =
     !mySubmitted && bucketCounts[1] === 3 && bucketCounts[2] === 3 && bucketCounts[3] === 3;
 
   const handleAutoFill = () => {
+    if (mySubmitted) return;
     const next: Record<string, YearBucket> = {};
     draftedCards.forEach((c, idx) => {
       next[c.instanceId] = (Math.floor(idx / 3) + 1) as 1 | 2 | 3;
@@ -332,6 +348,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
   };
 
   const handleResetSplit = () => {
+    if (mySubmitted) return;
     const next: Record<string, YearBucket> = {};
     for (const c of draftedCards) next[c.instanceId] = 0;
     setAssignments(next);
@@ -352,7 +369,9 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     });
   };
 
-  const unassignedCards = draftedCards.filter((c) => (assignments[c.instanceId] ?? 0) === 0);
+  const unassignedCards = mySubmitted
+    ? []
+    : draftedCards.filter((c) => (assignments[c.instanceId] ?? 0) === 0);
 
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-4 p-4 overflow-y-auto">
@@ -416,6 +435,11 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-cyan-300 animate-pulse px-3 py-1.5 rounded-xl bg-cyan-950/50 border border-cyan-400/30">
               <Bot className="w-4 h-4" />
               Bot 正在编排三年藏书…
+            </span>
+          ) : mySubmitted ? (
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-200 px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/40">
+              <CheckCircle2 className="w-4 h-4 text-emerald-300" />
+              已锁定三年藏书，等待其他玩家完成分堆…
             </span>
           ) : (
             <>
@@ -510,7 +534,13 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
             },
           ] as const
         ).map((col) => {
-          const colCards = draftedCards.filter((c) => assignments[c.instanceId] === col.year);
+          const colCards = getSplitColumnCards({
+            mySubmitted,
+            year: col.year,
+            draftedCards,
+            assignments,
+            viewerPlayer,
+          });
           return (
             <div
               key={col.year}
@@ -545,15 +575,21 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
                         instance={card}
                         playerCount={state.config.playerCount}
                         useBgaBalanceErrata={state.config.useBgaBalanceErrata}
-                        onClick={() => assignCardToBucket(card.instanceId, 0)}
+                        onClick={
+                          mySubmitted || isBotTurn
+                            ? undefined
+                            : () => assignCardToBucket(card.instanceId, 0)
+                        }
                       />
-                      <button
-                        type="button"
-                        onClick={() => assignCardToBucket(card.instanceId, 0)}
-                        className="text-[10px] text-slate-400 hover:text-rose-300 cursor-pointer"
-                      >
-                        移回待分配
-                      </button>
+                      {!mySubmitted && !isBotTurn && (
+                        <button
+                          type="button"
+                          onClick={() => assignCardToBucket(card.instanceId, 0)}
+                          className="text-[10px] text-slate-400 hover:text-rose-300 cursor-pointer"
+                        >
+                          移回待分配
+                        </button>
+                      )}
                     </div>
                   ))
                 )}
