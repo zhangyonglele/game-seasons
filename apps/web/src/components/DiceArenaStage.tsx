@@ -573,8 +573,10 @@ export const DiceArenaStage = memo(function DiceArenaStage({
   }
 
   // ==================== 视图 B：胡桃木丝绒掷骰池（掷骰 / 落盘选骰 / 时间骰封存） ====================
+  const showSideTimePreview = isTimeDieSealBeat && timeDie !== null;
+
   return (
-    <div className="flex-1 flex flex-col items-center justify-start gap-3.5 pt-2 sm:pt-4 pb-2 px-2">
+    <div className="@container w-full flex-1 flex flex-col items-center justify-start gap-3.5 pt-2 sm:pt-4 pb-2 px-2">
       {/* 顶部简洁阶段标题 */}
       <div className="text-center space-y-1">
         <div className="inline-flex items-center gap-2">
@@ -600,22 +602,32 @@ export const DiceArenaStage = memo(function DiceArenaStage({
         </h2>
       </div>
 
-      {/* ==================== 核心舞台：胡桃木边框 + 丝绒内胆掷骰池 ==================== */}
+      {/* ==================== 核心舞台区：胡桃木丝绒掷骰池（时间骰封存时宽屏右侧并排展示推进预览） ==================== */}
       <div
-        data-tutorial-target={isMinimized ? undefined : 'dice-stage'}
-        className="relative w-full max-w-4xl rounded-[34px] p-2.5 bg-gradient-to-b from-[#694024] via-[#3e2313] to-[#26140a] shadow-[0_26px_70px_rgba(0,0,0,0.78),0_0_0_1px_rgba(251,191,36,0.32)]"
+        className={`w-full flex flex-col items-center justify-center gap-3.5 ${
+          showSideTimePreview
+            ? 'max-w-[1280px] @[880px]:flex-row @[880px]:items-stretch'
+            : 'max-w-4xl'
+        }`}
       >
-        {/* 四角黄铜铆钉 */}
-        <span className="pointer-events-none absolute top-3 left-3 w-2.5 h-2.5 rounded-full bg-gradient-to-br from-amber-200 to-amber-700 shadow" />
-        <span className="pointer-events-none absolute top-3 right-3 w-2.5 h-2.5 rounded-full bg-gradient-to-br from-amber-200 to-amber-700 shadow" />
-        <span className="pointer-events-none absolute bottom-3 left-3 w-2.5 h-2.5 rounded-full bg-gradient-to-br from-amber-200 to-amber-700 shadow" />
-        <span className="pointer-events-none absolute bottom-3 right-3 w-2.5 h-2.5 rounded-full bg-gradient-to-br from-amber-200 to-amber-700 shadow" />
-
-        {/* 内嵌丝绒池底（固定最小高度 + 等高内部槽位，确保摇骰/选骰/悬停/时间骰封存全程尺寸稳定不跳动） */}
+        {/* 胡桃木边框 + 丝绒内胆掷骰池（始终维持稳定 DOM 位次，避免进入封存期时重挂载 3D 骰子） */}
         <div
-          className={`relative rounded-[26px] min-h-[304px] px-4 sm:px-8 py-5 flex flex-col items-center justify-center overflow-hidden border border-amber-300/20 transition-colors ${
-            isHumanRollTurn ? 'cursor-pointer' : ''
+          data-tutorial-target={isMinimized ? undefined : 'dice-stage'}
+          className={`relative w-full max-w-4xl flex flex-col rounded-[34px] p-2.5 bg-gradient-to-b from-[#694024] via-[#3e2313] to-[#26140a] shadow-[0_26px_70px_rgba(0,0,0,0.78),0_0_0_1px_rgba(251,191,36,0.32)] ${
+            showSideTimePreview ? '@[880px]:flex-1 @[880px]:min-w-0' : ''
           }`}
+        >
+          {/* 四角黄铜铆钉 */}
+          <span className="pointer-events-none absolute top-3 left-3 w-2.5 h-2.5 rounded-full bg-gradient-to-br from-amber-200 to-amber-700 shadow" />
+          <span className="pointer-events-none absolute top-3 right-3 w-2.5 h-2.5 rounded-full bg-gradient-to-br from-amber-200 to-amber-700 shadow" />
+          <span className="pointer-events-none absolute bottom-3 left-3 w-2.5 h-2.5 rounded-full bg-gradient-to-br from-amber-200 to-amber-700 shadow" />
+          <span className="pointer-events-none absolute bottom-3 right-3 w-2.5 h-2.5 rounded-full bg-gradient-to-br from-amber-200 to-amber-700 shadow" />
+
+          {/* 内嵌丝绒池底（flex-1 随外框与右侧预览等高 + 固定最小高度，确保全程尺寸稳定不跳动） */}
+          <div
+            className={`relative flex-1 rounded-[26px] min-h-[304px] py-5 flex flex-col items-center justify-center overflow-hidden border border-amber-300/20 transition-colors ${
+              showSideTimePreview ? 'px-3 @[1080px]:px-6' : 'px-4 sm:px-8'
+            } ${isHumanRollTurn ? 'cursor-pointer' : ''}`}
           style={{
             background: felt.feltBg,
             boxShadow:
@@ -772,7 +784,13 @@ export const DiceArenaStage = memo(function DiceArenaStage({
           {/* ---------- 子状态 2：ROUND_PICK_DICE 或 时间骰封存节拍（骰子已落盘） ---------- */}
           {(state.phase === 'ROUND_PICK_DICE' || isTimeDieSealBeat) && (
             <div className="relative z-10 min-h-[264px] w-full flex flex-col items-center justify-between gap-2 pt-3 pb-0.5">
-              <div className="flex-1 flex flex-wrap items-center justify-center gap-5 sm:gap-8 px-2">
+              <div
+                className={`flex-1 flex flex-wrap items-center justify-center ${
+                  showSideTimePreview
+                    ? 'gap-3.5 @[1080px]:gap-6 @[1220px]:gap-8 px-0 @[1080px]:px-2'
+                    : 'gap-5 sm:gap-8 px-2'
+                }`}
+              >
                 {state.board.currentRoundDice.map((die, idx) => {
                   const owner = state.players.find((p) => p.selectedDieId === die.id);
                   const isFinalTimeDie = isTimeDieSealBeat && die.id === state.board.unpickedDieId;
@@ -901,7 +919,10 @@ export const DiceArenaStage = memo(function DiceArenaStage({
                   <div className="h-8 px-3.5 rounded-full bg-rose-950/85 border border-rose-400/50 text-xs text-rose-100 inline-flex items-center gap-2 shadow-md max-w-full">
                     <Clock className="w-3.5 h-3.5 text-amber-300 shrink-0 animate-pulse" />
                     <span className="truncate">
-                      剩余未选骰已锁定为<strong>本轮时间骰（+{timeDie.faces[timeDie.currentFaceIndex]!.pips} 格）</strong>，下方可查看 12 格推进预览
+                      剩余未选骰已锁定为<strong>本轮时间骰（+{timeDie.faces[timeDie.currentFaceIndex]!.pips} 格）</strong>，
+                      <span className="hidden @[880px]:inline">右侧</span>
+                      <span className="@[880px]:hidden">下方</span>
+                      可查看 12 格推进预览
                     </span>
                   </div>
                 ) : hoverProjectedPreview ? (
@@ -936,28 +957,34 @@ export const DiceArenaStage = memo(function DiceArenaStage({
               </div>
             </div>
           )}
+          </div>
         </div>
+
+        {/* 时间骰封存期：宽屏并排展示在掷骰池右侧，无需滚动即可同时查看 3D 骰子与 12 格推进预览；窄屏自动回落至下方 */}
+        {showSideTimePreview && timeDie && (
+          <div className="w-full max-w-4xl @[880px]:w-[318px] @[1060px]:w-[350px] @[1200px]:w-[376px] @[880px]:shrink-0 flex">
+            <TimeDieAdvancePreview
+              year={state.board.year}
+              month={state.board.month}
+              pips={timeDie.faces[timeDie.currentFaceIndex]!.pips}
+              pendingGameEndAfterRound={state.board.pendingGameEndAfterRound}
+              firstPlayerName={firstPlayer.name}
+              firstPlayerColor={firstPlayer.color}
+              diceSoundEnabled={diceSoundEnabled}
+              externalPaused={
+                sealTimerPausedExternally ||
+                isHoveringTimeDie ||
+                openInspectCount > 0 ||
+                showPoolDrawerModal
+              }
+              onProceed={onSkipSealBeat}
+            />
+          </div>
+        )}
       </div>
 
-      {/* ==================== 池下区域：时间骰推进预览面板 或 选骰顺位仪轨条（置于池外，绝不撑动上方掷骰池大小与位置） ==================== */}
-      {isTimeDieSealBeat && timeDie ? (
-        <TimeDieAdvancePreview
-          year={state.board.year}
-          month={state.board.month}
-          pips={timeDie.faces[timeDie.currentFaceIndex]!.pips}
-          pendingGameEndAfterRound={state.board.pendingGameEndAfterRound}
-          firstPlayerName={firstPlayer.name}
-          firstPlayerColor={firstPlayer.color}
-          diceSoundEnabled={diceSoundEnabled}
-          externalPaused={
-            sealTimerPausedExternally ||
-            isHoveringTimeDie ||
-            openInspectCount > 0 ||
-            showPoolDrawerModal
-          }
-          onProceed={onSkipSealBeat}
-        />
-      ) : (
+      {/* ==================== 池下区域：非封存期显示选骰顺位仪轨条（置于池外，绝不撑动上方掷骰池大小与位置） ==================== */}
+      {!showSideTimePreview && (
         <div className="w-full max-w-4xl flex flex-wrap items-center justify-center gap-2">
         {pickOrderPlayers.map((p, idx) => {
           const pickedDie = state.board.currentRoundDice.find((d) => d.id === p.selectedDieId);

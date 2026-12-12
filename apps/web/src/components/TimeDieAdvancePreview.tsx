@@ -202,38 +202,56 @@ export function TimeDieAdvancePreview({
     return map;
   }, [preview.traversedMonths]);
 
+  const routeSummary = (
+    <div className="inline-flex flex-wrap items-center gap-1.5 font-bold text-slate-100">
+      <span className={`px-1.5 py-0.5 rounded-md border text-[11px] ${fromSeasonMeta.badgeClass}`}>
+        第 {preview.fromYear} 年 · {fromSeasonMeta.zh} {preview.fromMonth}
+      </span>
+      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/40 text-amber-200 text-[11px]">
+        {!preview.skippedByBootGameEnd && <PipsView pips={pips} />}
+        <span>+{preview.steps} 格</span>
+        <ArrowRight className="w-3 h-3" />
+      </span>
+      <span className={`px-1.5 py-0.5 rounded-md border text-[11px] ${toSeasonMeta.badgeClass}`}>
+        {preview.triggersGameEnd
+          ? `越过 12 格（终局）`
+          : `第 ${preview.toYear} 年 · ${toSeasonMeta.zh} ${preview.toMonth}`}
+      </span>
+    </div>
+  );
+
   return (
     <div
       onMouseEnter={() => setHoverPaused(true)}
       onMouseLeave={() => setHoverPaused(false)}
-      className="w-full max-w-4xl rounded-2xl border border-rose-400/45 bg-slate-950/88 backdrop-blur-md shadow-[0_14px_38px_rgba(0,0,0,0.6)] p-3.5 sm:p-4 space-y-3 text-left"
+      className="@container w-full h-full rounded-2xl border border-rose-400/45 bg-slate-950/88 backdrop-blur-md shadow-[0_14px_38px_rgba(0,0,0,0.6)] p-3 @[640px]:p-4 flex flex-col justify-between gap-2.5 @[640px]:gap-3 text-left"
     >
       {/* 顶栏：推进起点 -> 终点摘要 + 关键里程碑预警徽章 */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
+      <div className="flex flex-col @[640px]:flex-row @[640px]:flex-wrap @[640px]:items-center @[640px]:justify-between gap-2">
+        <div className="flex items-center justify-between @[640px]:justify-start gap-2 text-xs">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/50 text-rose-200 font-extrabold">
             <Clock className="w-3.5 h-3.5 text-amber-300" />
             轮末时间推进预览
           </span>
 
-          <div className="inline-flex items-center gap-1.5 font-bold text-slate-100">
-            <span className={`px-1.5 py-0.5 rounded-md border text-[11px] ${fromSeasonMeta.badgeClass}`}>
-              第 {preview.fromYear} 年 · {fromSeasonMeta.zh} {preview.fromMonth}
-            </span>
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/40 text-amber-200 text-[11px]">
-              {!preview.skippedByBootGameEnd && <PipsView pips={pips} />}
-              <span>+{preview.steps} 格</span>
-              <ArrowRight className="w-3 h-3" />
-            </span>
-            <span className={`px-1.5 py-0.5 rounded-md border text-[11px] ${toSeasonMeta.badgeClass}`}>
-              {preview.triggersGameEnd
-                ? `越过 12 格（终局）`
-                : `第 ${preview.toYear} 年 · ${toSeasonMeta.zh} ${preview.toMonth}`}
-            </span>
-          </div>
+          {/* 侧边窄面板模式：重播按钮放标题行右侧 */}
+          <button
+            type="button"
+            onClick={() => setReplayNonce((n) => n + 1)}
+            title="重播时间推进步进动画"
+            className="@[640px]:hidden p-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400 hover:text-amber-200 hover:border-amber-400/50 cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3" />
+          </button>
+
+          {/* 宽幅模式：路线摘要直接接在标题旁 */}
+          <div className="hidden @[640px]:inline-flex">{routeSummary}</div>
         </div>
 
-        {/* 右侧策略预警标签 */}
+        {/* 侧边窄面板模式：独立路线摘要行 */}
+        <div className="@[640px]:hidden">{routeSummary}</div>
+
+        {/* 策略预警标签 + 宽幅模式重播按钮 */}
         <div className="flex items-center gap-1.5">
           {preview.triggersGameEnd ? (
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-500/25 border border-rose-400 text-rose-100 text-[11px] font-extrabold animate-pulse">
@@ -261,15 +279,15 @@ export function TimeDieAdvancePreview({
             type="button"
             onClick={() => setReplayNonce((n) => n + 1)}
             title="重播时间推进步进动画"
-            className="p-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400 hover:text-amber-200 hover:border-amber-400/50 cursor-pointer"
+            className="hidden @[640px]:inline-flex p-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400 hover:text-amber-200 hover:border-amber-400/50 cursor-pointer"
           >
             <RotateCcw className="w-3 h-3" />
           </button>
         </div>
       </div>
 
-      {/* 中部：12 格四季时间轨可视化步进预览条 */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+      {/* 中部：12 格四季时间轨可视化步进预览条（侧边面板 2×2 四季排布，宽幅面板 1×4 排布） */}
+      <div className="grid grid-cols-2 @[640px]:grid-cols-4 gap-1.5 @[640px]:gap-2">
         {SEASONS_ORDER.map((seasonKey, sIdx) => {
           const sMeta = SEASON_LABELS[seasonKey];
           const sStyle = SEASON_GROUP_STYLES[seasonKey];
@@ -279,7 +297,7 @@ export function TimeDieAdvancePreview({
           return (
             <div
               key={seasonKey}
-              className={`rounded-xl border px-2 py-1.5 transition-all ${sStyle.wrapper} ${
+              className={`rounded-xl border px-1.5 @[640px]:px-2 py-1.5 transition-all ${sStyle.wrapper} ${
                 isLandingSeason && preview.crossedSeasonBoundary
                   ? 'ring-1 ring-amber-300/60'
                   : ''
@@ -296,7 +314,7 @@ export function TimeDieAdvancePreview({
                 )}
               </div>
 
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-3 gap-1 @[640px]:gap-1.5">
                 {months.map((m) => {
                   const isStart = m === preview.fromMonth;
                   const stepOrder = traversedStepByMonth.get(m);
@@ -351,10 +369,13 @@ export function TimeDieAdvancePreview({
 
       {/* 若将换季：展示下季新晶化汇率速览，帮助玩家提前规划本轮晶化与留能量 */}
       {preview.crossedSeasonBoundary && (
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-slate-900/90 border border-amber-400/30 text-[11px]">
-          <div className="flex flex-wrap items-center gap-2 text-slate-200">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 @[640px]:px-3 py-1.5 rounded-xl bg-slate-900/90 border border-amber-400/30 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5 @[640px]:gap-2 text-slate-200">
             <span className="font-bold text-amber-200">
-              轮末换季后（{toSeasonMeta.zh}季）汇率预告：
+              <span className="hidden @[640px]:inline">
+                轮末换季后（{toSeasonMeta.zh}季）汇率预告：
+              </span>
+              <span className="@[640px]:hidden">下季（{toSeasonMeta.zh}）汇率：</span>
             </span>
             {ELEMENTS_ORDER.map((el) => {
               const rate = preview.toSeasonChart[el];
@@ -382,19 +403,22 @@ export function TimeDieAdvancePreview({
       )}
 
       {/* 底栏：先手提示 + 暂停/继续观察 + 带倒计时进度条的立即行动按钮 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-        <div className="flex items-center gap-2 text-[11px] text-slate-300">
-          <span className="inline-flex items-center gap-1.5">
+      <div className="flex flex-col @[640px]:flex-row @[640px]:items-center @[640px]:justify-between gap-2 pt-0.5">
+        <div className="flex flex-wrap items-center justify-between @[640px]:justify-start gap-x-2 gap-y-0.5 text-[11px] text-slate-300 min-w-0">
+          <span className="inline-flex items-center gap-1.5 min-w-0">
             <span
-              className={`w-2 h-2 rounded-full ${PLAYER_DOT[firstPlayerColor] ?? 'bg-amber-300'}`}
+              className={`w-2 h-2 rounded-full shrink-0 ${PLAYER_DOT[firstPlayerColor] ?? 'bg-amber-300'}`}
             />
-            接下来由 <strong className="text-white">{firstPlayerName}</strong> 率先行动
+            <span className="truncate">
+              接下来由 <strong className="text-white">{firstPlayerName}</strong> 率先行动
+            </span>
           </span>
-          <span className="text-slate-600 hidden sm:inline">|</span>
-          <span className="text-[10px] text-slate-400 hidden sm:inline">
-            {isPaused
-              ? '已暂停自动跳转（移开鼠标或点击继续）'
-              : '悬停预览或检视 3D 骰子可自动暂停'}
+          <span className="text-slate-600 hidden @[640px]:inline">|</span>
+          <span className="text-[10px] text-slate-400 shrink-0">
+            {isPaused ? '已暂停自动跳转' : '悬停可暂停'}
+            <span className="hidden @[640px]:inline">
+              {isPaused ? '（移开鼠标或点击继续）' : '（或检视 3D 骰子）'}
+            </span>
           </span>
         </div>
 
@@ -402,7 +426,7 @@ export function TimeDieAdvancePreview({
           <button
             type="button"
             onClick={() => setUserPaused((v) => !v)}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition cursor-pointer ${
+            className={`shrink-0 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition cursor-pointer ${
               userPaused
                 ? 'bg-amber-500/20 border-amber-400/70 text-amber-200 hover:bg-amber-500/30'
                 : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white hover:border-slate-500'
@@ -425,7 +449,7 @@ export function TimeDieAdvancePreview({
           <button
             type="button"
             onClick={handleManualProceed}
-            className="relative overflow-hidden px-4 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs cursor-pointer shadow-lg shadow-amber-500/25 transition-transform active:scale-95"
+            className="flex-1 @[640px]:flex-none relative overflow-hidden px-4 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs cursor-pointer shadow-lg shadow-amber-500/25 transition-transform active:scale-95"
           >
             {/* 底部平滑倒计时进度条 */}
             <span
@@ -433,7 +457,7 @@ export function TimeDieAdvancePreview({
               style={{ width: `${progressPct}%` }}
               aria-hidden="true"
             />
-            <span className="relative z-10 inline-flex items-center gap-1.5">
+            <span className="relative z-10 inline-flex items-center justify-center gap-1.5 w-full">
               <span>进入个人回合</span>
               {!isPaused && (
                 <span className="font-mono text-[11px] opacity-80">({secondsLeft}s)</span>
