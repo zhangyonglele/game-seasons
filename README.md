@@ -88,6 +88,10 @@
   - [x] 选骰 3D 飞入动效（`DiePickFlightLayer.tsx` + `DiceArenaStage.tsx`）：点击或对手/Bot 认领季节骰（`DIE_PICKED`）时，丝绒盘原位触发季节光爆与星屑，真实 3D 季节骰伴随流光拖尾与认领浮标划弧飞入个人/对手骰槽，槽位落地前隐形占位防重影，落座瞬间触发冲击波、弹性发光（`die-pick-land`）及树脂落槽音效（`playDiePickLand`）
   - [x] 季节骰资源获取动效与音效（`DiceResourceVfxLayer.tsx` + `vfxSound.ts`）：覆盖回合初强制结算的能量与水晶（`SEASON_DIE_*` 合并同骰联合爆发）及主动点击召唤星辰（`SEASON_DIE_STAR_*`）；骰面发光弹出收益浮标，元素球带属性光尾高抛飞入对应储备槽并触发逐槽点亮与 `+N` 浮字、紫晶碎片飞入水晶徽章弹跳、炽金星辰飞入召唤等级条触发 `★ +1` 脉冲；同时在「时间骰封存预览」与「热座隐私遮罩」期间自动暂存，待切入桌面瞬间播放不漏看
   - [x] 时间骰封存零重摇修复与主区左侧纵置顺位轨（`GameBoard.tsx` + `TurnOrderBar.tsx`）：在渲染期同步推导 `effectiveTimeDieSealBeat`，彻底解决全员选完骰时 `DiceArenaStage` 闪烁卸载重挂载导致骰子重摇一遍的跳变问题；将阶段徽标与本轮顺位改为纵置侧栏（`orientation="vertical"`）置于主桌面左侧与右侧奥术卡兜对称，并将本轮时间骰与战场标题同行，显著释放主桌面垂直空间
+- [x] **SF-12 — 序章开局选卡动效与三年藏书指针拖拽分堆**
+  - [x] 序章 9 选 9 轮抽全流程卡牌动效与音效（`PreludeCardVfxLayer.tsx` + `preludeVfx.ts` + `cardSound.ts`）：首轮发牌与顺时针接包采用 `CardBackView` 错峰扇形飞入 + 3D 翻面揭晓与星辉流光；锁牌等待他人期间展示金色奥术封印与「✦ 已锁定 · 等待传包」印章；全员锁定后选中卡牌携魔器/神仆光晕弧线飞入已选牌库（抽屉折叠时自动飞向抽屉锚点），其余牌包同步翻背合拢顺时针滑出并弹出传包流光横幅，同步配套 `playCardSelectTick` / `playCardDealFlutter` / `playCardDraftLock` / `playCardPackPass` 程序化音效
+  - [x] 三年藏书 3+3+3 分堆弧线飞行与指针拖拽交互（`PreludeStage.tsx` + `preludeSplit.ts` + `index.css`）：切入分堆时 9 张卡牌错峰弹入并对自动收入的第 9 张牌展示微光印记；完整保留按钮、点击与键盘 `1 / 2 / 3 / 0` 操作的同时，新增 6px 阈值防误触的 60fps 跟手指针拖拽（横向惯性倾角 + 年份光晕 + 落点高亮），支持待分配 ↔ 第 1/2/3 年全方向拖放、满 `3 / 3` 列拖至目标卡面直接互换位置、满配时顶部无抖动悬浮回退投放区，以及松手按距离自适应滑入目标槽与单列满 3 翠绿完成脉冲
+  - [x] 序章动效规划与拖放互换单元测试（`preludeVfx.spec.ts` + `preludeSplit.spec.ts`）
 
 ### 二期（Phase 2）：大法师完整基础版（M4）
 > **目标**：补全序章 9 选 9 轮抽与 3+3+3 藏书分堆、31–50 大法师进阶卡池、精确 30 面季节骰精校及 500 局全卡池 Fuzz 压测。
@@ -135,7 +139,7 @@ seasons/
 npm run dev        # 一键同时启动权威联机服务端（3001）与前端（5173），零外部中间件依赖
 npm run dev:web    # 仅启动前端本地试玩（支持新手引导局、单人 vs Bot 与本地热座）
 npm run dev:server # 仅启动权威联机服务端（自动初始化 ./data/seasons.db WAL 数据库）
-npm test           # 运行全仓单元测试、9 域视野隔离安全测试、权威服务端/实时大厅/延迟同步/WAL 热恢复/前端交互与动效事件解析测试及回归 Fuzz 压测（17 文件 / 118 用例全绿）
+npm test           # 运行全仓单元测试、9 域视野隔离安全测试、权威服务端/实时大厅/延迟同步/WAL 热恢复/前端交互与动效事件解析测试及回归 Fuzz 压测（18 文件 / 124 用例全绿）
 npm run test:fuzz  # 运行 500 局 2/3/4 人大法师全卡池 Fuzz 压测（覆盖全部 50 张基础版卡牌）
 npm run typecheck  # 全 Workspace 严格 TypeScript 类型检查
 npm run build      # 构建服务端与前端生产产物
