@@ -198,3 +198,125 @@ export function playCardDiscardSwoosh(enabled: boolean): void {
   noise.start(now);
   noise.stop(now + 0.19);
 }
+
+/** 选卡聚焦/点击选中时的轻脆纸牌点触声 */
+export function playCardSelectTick(enabled: boolean): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const osc = ctx.createOscillator();
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(620, now);
+  osc.frequency.exponentialRampToValueAtTime(920, now + 0.055);
+
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(0.032, now + 0.008);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + 0.085);
+}
+
+/** 轮抽发牌单张滑出声（多张错峰播放时保持轻盈不刺耳） */
+export function playCardDealFlutter(enabled: boolean, index = 0): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const pitch = 0.94 + (index % 6) * 0.05;
+
+  const noise = ctx.createBufferSource();
+  noise.buffer = getNoiseBuffer(ctx);
+
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.frequency.setValueAtTime(1250 * pitch, now);
+  bp.frequency.exponentialRampToValueAtTime(2600 * pitch, now + 0.07);
+  bp.Q.setValueAtTime(1.9, now);
+
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(0.042, now + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
+
+  noise.connect(bp);
+  bp.connect(gain);
+  gain.connect(ctx.destination);
+  noise.start(now);
+  noise.stop(now + 0.095);
+}
+
+/** 轮抽锁定或藏书锁定时清朗的奥术封印共鸣 */
+export function playCardDraftLock(enabled: boolean, variant: 'pick' | 'split' = 'pick'): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const notes = variant === 'split' ? [523.25, 659.25, 783.99, 1046.5] : [587.33, 880.0];
+  notes.forEach((freq, idx) => {
+    const osc = ctx.createOscillator();
+    osc.type = idx % 2 === 0 ? 'sine' : 'triangle';
+    const t0 = now + idx * 0.032;
+    osc.frequency.setValueAtTime(freq, t0);
+    osc.frequency.exponentialRampToValueAtTime(freq * 1.01, t0 + 0.24);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(0.04 - idx * 0.004, t0 + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.26);
+
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start(t0);
+    osc.stop(t0 + 0.28);
+  });
+}
+
+/** 剩余轮抽牌包合拢并顺时针传给下家时的叠牌滑风声 */
+export function playCardPackPass(enabled: boolean): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const noise = ctx.createBufferSource();
+  noise.buffer = getNoiseBuffer(ctx);
+
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.setValueAtTime(620, now);
+  filter.frequency.exponentialRampToValueAtTime(1950, now + 0.16);
+  filter.frequency.exponentialRampToValueAtTime(840, now + 0.3);
+  filter.Q.setValueAtTime(1.5, now);
+
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(0.068, now + 0.06);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+
+  noise.connect(filter);
+  filter.connect(gain);
+  gain.connect(ctx.destination);
+  noise.start(now);
+  noise.stop(now + 0.34);
+
+  const sweep = ctx.createOscillator();
+  sweep.type = 'sine';
+  sweep.frequency.setValueAtTime(392.0, now + 0.02);
+  sweep.frequency.exponentialRampToValueAtTime(587.33, now + 0.24);
+  const sGain = ctx.createGain();
+  sGain.gain.setValueAtTime(0.0001, now + 0.02);
+  sGain.gain.linearRampToValueAtTime(0.026, now + 0.07);
+  sGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
+  sweep.connect(sGain);
+  sGain.connect(ctx.destination);
+  sweep.start(now + 0.02);
+  sweep.stop(now + 0.3);
+}

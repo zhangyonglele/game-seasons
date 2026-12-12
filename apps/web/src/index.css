@@ -526,3 +526,197 @@
 .die-pick-land {
   animation: die-pick-land 0.62s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
+
+/* ==================== 序章开局选卡与三年藏书分堆动效 ==================== */
+@keyframes prelude-card-lock-seal {
+  0% {
+    transform: translateY(-6px) scale(1);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.9);
+  }
+  38% {
+    transform: translateY(-10px) scale(1.045);
+    box-shadow:
+      0 0 0 5px rgba(251, 191, 36, 0.55),
+      0 0 28px rgba(251, 191, 36, 0.72);
+  }
+  100% {
+    transform: translateY(-6px) scale(1.01);
+    box-shadow:
+      0 0 0 2px rgba(251, 191, 36, 0.78),
+      0 0 18px rgba(251, 191, 36, 0.42);
+  }
+}
+
+.prelude-card-lock-seal {
+  animation: prelude-card-lock-seal 0.52s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes prelude-seal-stamp {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -8px) scale(1.45) rotate(-8deg);
+  }
+  58% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(0.94) rotate(2deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1) rotate(0deg);
+  }
+}
+
+.prelude-seal-stamp {
+  animation: prelude-seal-stamp 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes prelude-pack-banner {
+  0% {
+    opacity: 0;
+    transform: translateX(-14px) scale(0.94);
+  }
+  18% {
+    opacity: 1;
+    transform: translateX(0) scale(1.02);
+  }
+  78% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(14px) scale(0.96);
+  }
+}
+
+.prelude-pack-banner {
+  animation: prelude-pack-banner 1.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes prelude-split-card-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(22px) scale(0.86) rotateZ(-2.5deg);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(-3px) scale(1.02) rotateZ(0.6deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotateZ(0deg);
+  }
+}
+
+.prelude-split-card-enter {
+  animation: prelude-split-card-enter 0.46s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes prelude-bucket-complete {
+  0% {
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.72);
+  }
+  45% {
+    box-shadow:
+      0 0 0 4px rgba(52, 211, 153, 0.48),
+      0 0 26px rgba(52, 211, 153, 0.42);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0);
+  }
+}
+
+.prelude-bucket-complete {
+  animation: prelude-bucket-complete 0.85s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes prelude-drafted-land {
+  0% {
+    transform: scale(1.16);
+    filter: drop-shadow(0 0 18px rgba(251, 191, 36, 0.95));
+  }
+  45% {
+    transform: scale(0.95);
+    filter: drop-shadow(0 0 12px rgba(167, 139, 250, 0.7));
+  }
+  100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(251, 191, 36, 0));
+  }
+}
+
+.prelude-drafted-land {
+  animation: prelude-drafted-land 0.58s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes prelude-split-land-amber {
+  0% {
+    transform: scale(1.07);
+    filter: drop-shadow(0 0 22px rgba(251, 191, 36, 0.95));
+  }
+  45% {
+    transform: scale(0.97);
+    filter: drop-shadow(0 0 14px rgba(245, 158, 11, 0.72));
+  }
+  100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(251, 191, 36, 0));
+  }
+}
+
+.prelude-split-land-amber {
+  animation: prelude-split-land-amber 0.58s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes prelude-split-land-sky {
+  0% {
+    transform: scale(1.07);
+    filter: drop-shadow(0 0 22px rgba(56, 189, 248, 0.95));
+  }
+  45% {
+    transform: scale(0.97);
+    filter: drop-shadow(0 0 14px rgba(14, 165, 233, 0.72));
+  }
+  100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(56, 189, 248, 0));
+  }
+}
+
+.prelude-split-land-sky {
+  animation: prelude-split-land-sky 0.58s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes prelude-split-land-violet {
+  0% {
+    transform: scale(1.07);
+    filter: drop-shadow(0 0 22px rgba(167, 139, 250, 0.95));
+  }
+  45% {
+    transform: scale(0.97);
+    filter: drop-shadow(0 0 14px rgba(139, 92, 246, 0.72));
+  }
+  100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(167, 139, 250, 0));
+  }
+}
+
+.prelude-split-land-violet {
+  animation: prelude-split-land-violet 0.58s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes prelude-split-land-slate {
+  0% {
+    transform: scale(1.05);
+    filter: drop-shadow(0 0 18px rgba(226, 232, 240, 0.85));
+  }
+  100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(226, 232, 240, 0));
+  }
+}
+
+.prelude-split-land-slate {
+  animation: prelude-split-land-slate 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+}

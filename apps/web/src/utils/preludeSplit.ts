@@ -53,3 +53,46 @@ export function getSplitColumnCards({
   }
   return draftedCards.filter((c) => assignments[c.instanceId] === year);
 }
+
+/**
+ * 计算拖拽落点后的分堆结果：
+ * - 目标区为待分配池（0）：直接移回待分配；
+ * - 目标年份列未满（< 3 张）：直接放入；
+ * - 目标年份列已满（3 张）且悬停在列内某张目标卡上：与该目标卡互换所在分区；
+ * - 其余情况（同区或满员无交换目标）：保持原样返回 prev 引用。
+ */
+export function computeSplitDropAssignments(
+  prev: Record<string, YearBucket>,
+  draggedCardId: string,
+  targetBucket: YearBucket,
+  swapTargetCardId?: string | null,
+): Record<string, YearBucket> {
+  const sourceBucket = prev[draggedCardId] ?? 0;
+  if (sourceBucket === targetBucket) return prev;
+
+  if (targetBucket === 0) {
+    return { ...prev, [draggedCardId]: 0 };
+  }
+
+  const currentInTarget = Object.entries(prev).filter(
+    ([id, b]) => b === targetBucket && id !== draggedCardId,
+  ).length;
+
+  if (currentInTarget < 3) {
+    return { ...prev, [draggedCardId]: targetBucket };
+  }
+
+  if (
+    swapTargetCardId &&
+    swapTargetCardId !== draggedCardId &&
+    prev[swapTargetCardId] === targetBucket
+  ) {
+    return {
+      ...prev,
+      [draggedCardId]: targetBucket,
+      [swapTargetCardId]: sourceBucket,
+    };
+  }
+
+  return prev;
+}

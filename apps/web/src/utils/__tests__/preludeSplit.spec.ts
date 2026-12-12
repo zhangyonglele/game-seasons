@@ -8,6 +8,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import {
   buildDraftedCardsSignature,
+  computeSplitDropAssignments,
   createInitialSplitAssignments,
   getSplitColumnCards,
   type YearBucket,
@@ -206,5 +207,38 @@ describe('preludeSplit multiplayer state helpers', () => {
         viewerPlayer: p1ForSpectator,
       }),
     ).toEqual([]);
+  });
+
+  it('supports drag-drop assignment, return to pool, full-bucket guard, and direct card swap', () => {
+    const base: Record<string, YearBucket> = {
+      c1: 1,
+      c2: 1,
+      c3: 1,
+      c4: 2,
+      c5: 0,
+    };
+
+    // Move unassigned card into non-full Year 2
+    const moved = computeSplitDropAssignments(base, 'c5', 2);
+    expect(moved.c5).toBe(2);
+    expect(moved.c4).toBe(2);
+
+    // Move Year 1 card back to pool (0)
+    const returned = computeSplitDropAssignments(base, 'c2', 0);
+    expect(returned.c2).toBe(0);
+
+    // Dropping into full Year 1 without a swap target is a no-op
+    const blocked = computeSplitDropAssignments(base, 'c5', 1);
+    expect(blocked).toBe(base);
+
+    // Dropping onto a specific card in full Year 1 swaps their buckets
+    const swappedFromPool = computeSplitDropAssignments(base, 'c5', 1, 'c2');
+    expect(swappedFromPool.c5).toBe(1);
+    expect(swappedFromPool.c2).toBe(0);
+
+    // Swapping directly between Year 2 and full Year 1
+    const swappedCrossYear = computeSplitDropAssignments(base, 'c4', 1, 'c1');
+    expect(swappedCrossYear.c4).toBe(1);
+    expect(swappedCrossYear.c1).toBe(2);
   });
 });
