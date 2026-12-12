@@ -1,5 +1,6 @@
 import type { StructuredLogEntry } from '../../adapters/GameClientAdapter';
 import { describe, expect, it } from 'vitest';
+import { computeSeasonDialAngles } from '../../components/SeasonTransitionVfxLayer';
 import { computeCrystalShardCount, extractNewVfxEvents } from '../gameVfxEvents';
 
 function makeLog(id: number, event: StructuredLogEntry['event']): StructuredLogEntry {
@@ -31,6 +32,8 @@ describe('gameVfxEvents', () => {
     expect(res.summons).toHaveLength(0);
     expect(res.diceResources).toHaveLength(0);
     expect(res.diePicks).toHaveLength(0);
+    expect(res.seasonTrackMoves).toHaveLength(0);
+    expect(res.seasonTransitions).toHaveLength(0);
   });
 
   it('extracts transmutation events for both regular and card sources', () => {
@@ -250,5 +253,132 @@ describe('gameVfxEvents', () => {
       { logId: 40, playerId: 'p1', dieId: 'winter_2' },
       { logId: 41, playerId: 'p2', dieId: 'winter_5' },
     ]);
+  });
+
+  it('extracts SEASON_TRACK_MOVED paired with SEASON_CHANGED and merges YEAR_CHANGED', () => {
+    const logs: StructuredLogEntry[] = [
+      makeLog(50, {
+        type: 'SEASON_TRACK_MOVED',
+        fromYear: 1,
+        fromMonth: 11,
+        toYear: 2,
+        toMonth: 2,
+        steps: 3,
+        source: 'TIME_DIE_autumn_4',
+      }),
+      makeLog(51, {
+        type: 'SEASON_CHANGED',
+        fromSeason: 'autumn',
+        toSeason: 'winter',
+      }),
+      makeLog(52, {
+        type: 'YEAR_CHANGED',
+        fromYear: 1,
+        toYear: 2,
+      }),
+    ];
+
+    const res = extractNewVfxEvents(logs, 49);
+    expect(res.seasonTrackMoves).toHaveLength(1);
+    expect(res.seasonTransitions).toEqual([
+      {
+        logId: 52,
+        fromSeason: 'autumn',
+        toSeason: 'winter',
+        fromYear: 1,
+        toYear: 2,
+        fromMonth: 11,
+        toMonth: 2,
+        steps: 3,
+        source: 'TIME_DIE_autumn_4',
+        yearChanged: true,
+        unlockedLibraryYear: 2,
+      },
+    ]);
+  });
+
+  it('extracts backward Boots of Time season shift without marking year unlock', () => {
+    const logs: StructuredLogEntry[] = [
+      makeLog(60, {
+        type: 'SEASON_TRACK_MOVED',
+        fromYear: 2,
+        fromMonth: 1,
+        toYear: 1,
+        toMonth: 11,
+        steps: -2,
+        source: 'CARD_07_c7',
+      }),
+      makeLog(61, {
+        type: 'SEASON_CHANGED',
+        fromSeason: 'winter',
+        toSeason: 'autumn',
+      }),
+    ];
+
+    const res = extractNewVfxEvents(logs, 59);
+    expect(res.seasonTransitions).toEqual([
+      {
+        logId: 61,
+        fromSeason: 'winter',
+        toSeason: 'autumn',
+        fromYear: 2,
+        toYear: 1,
+        fromMonth: 1,
+        toMonth: 11,
+        steps: -2,
+        source: 'CARD_07_c7',
+        yearChanged: false,
+        unlockedLibraryYear: null,
+      },
+    ]);
+  });
+
+  it('emits standalone YEAR_CHANGED transition when an interrupt splits SEASON_CHANGED and YEAR_CHANGED', () => {
+    const logs: StructuredLogEntry[] = [
+      {
+        id: 70,
+        year: 3,
+        month: 1,
+        season: 'winter',
+        round: 8,
+        event: {
+          type: 'YEAR_CHANGED',
+          fromYear: 2,
+          toYear: 3,
+        },
+      },
+    ];
+
+    const res = extractNewVfxEvents(logs, 69);
+    expect(res.seasonTransitions).toEqual([
+      {
+        logId: 70,
+        fromSeason: 'autumn',
+        toSeason: 'winter',
+        fromYear: 2,
+        toYear: 3,
+        yearChanged: true,
+        unlockedLibraryYear: 3,
+      },
+    ]);
+  });
+
+  it('computes clockwise forward and counter-clockwise backward season dial angles', () => {
+    expect(computeSeasonDialAngles('winter', 'spring', false)).toEqual({
+      fromDeg: 0,
+      toDeg: 90,
+    });
+    expect(computeSeasonDialAngles('autumn', 'winter', false)).toEqual({
+      fromDeg: -90,
+      toDeg: 0,
+    });
+    expect(computeSeasonDialAngles('spring', 'winter', true)).toEqual({
+      fromDeg: 90,
+      toDeg: 0,
+    });
+    expect(computeSeasonDialAngles('winter', 'autumn', true)).toEqual({
+      fromDeg: 360,
+      toDeg: 270,
+    });
   });
 });

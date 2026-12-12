@@ -11,10 +11,12 @@ import type {
   ReservePulseInfo,
 } from '../components/DiceResourceVfxLayer';
 import type { DiePickFlightItem } from '../components/DiePickFlightLayer';
+import type { SeasonTransitionVfxItem } from '../components/SeasonTransitionVfxLayer';
 import type { Point2D, TransmuteVfxItem } from '../components/TransmuteVfxLayer';
 import {
   extractNewVfxEvents,
   type ParsedDiceResourceVfxEvent,
+  type ParsedSeasonTransitionVfxEvent,
 } from '../utils/gameVfxEvents';
 
 export interface CrystalPulseInfo {
@@ -29,6 +31,10 @@ export interface UseGameVfxAnimationsResult {
   summonFlights: readonly CardSummonFlightItem[];
   diceResourceEffects: readonly DiceResourceVfxItem[];
   diePickFlights: readonly DiePickFlightItem[];
+  /** 当前正在播放的四季迭代 / 跨年转场动效 */
+  activeSeasonTransition: SeasonTransitionVfxItem | null;
+  /** 时间轨刚刚发生跳格推进的脉冲计数（用于顶部时间轴当前格跳动反馈） */
+  trackMovePulseKey: number;
   /** 正在飞向战场的卡牌 instanceId（在战场中暂以 opacity-0 占位避免重影） */
   hiddenInPlayCardIds: ReadonlySet<string>;
   /** 刚刚落阵的卡牌 instanceId -> 类别（用于触发紫金/炽金落阵微光） */
@@ -73,6 +79,7 @@ export interface UseGameVfxAnimationsResult {
   ) => void;
   handleDiceGaugeImpact: (effectId: string, playerId: string, delta: number) => void;
   handleDiceResourceComplete: (effect: DiceResourceVfxItem) => void;
+  handleSeasonTransitionComplete: (transitionId: string) => void;
 }
 
 function queryRect(selector: string): SimpleRect | undefined {
@@ -153,6 +160,9 @@ export function useGameVfxAnimations(
   const [summonFlights, setSummonFlights] = useState<CardSummonFlightItem[]>([]);
   const [diceResourceEffects, setDiceResourceEffects] = useState<DiceResourceVfxItem[]>([]);
   const [diePickFlights, setDiePickFlights] = useState<DiePickFlightItem[]>([]);
+  const [activeSeasonTransition, setActiveSeasonTransition] =
+    useState<SeasonTransitionVfxItem | null>(null);
+  const [trackMovePulseKey, setTrackMovePulseKey] = useState(0);
   const [hiddenInPlayCardIds, setHiddenInPlayCardIds] = useState<Set<string>>(() => new Set());
   const [arrivedInPlayCards, setArrivedInPlayCards] = useState<Map<string, 'ITEM' | 'FAMILIAR'>>(
     () => new Map(),
@@ -187,6 +197,8 @@ export function useGameVfxAnimations(
 
   // 当时间骰封存仪式或热座隐私遮罩开启时暂存骰子资源动效，待桌面显现后再瞬间播放
   const pendingDiceResourcesRef = useRef<ParsedDiceResourceVfxEvent[]>([]);
+  // 热座隐私遮罩开启期间暂存换季/跨年特效，待玩家揭开遮罩后再播放
+  const pendingSeasonTransitionRef = useRef<ParsedSeasonTransitionVfxEvent | null>(null);
 
   // 预捕获缓存：用户点击后至状态更新之间的精准 DOM 坐标
   const capturedSummonRectsRef = useRef<Map<string, SimpleRect>>(new Map());
@@ -209,6 +221,8 @@ export function useGameVfxAnimations(
     setSummonFlights([]);
     setDiceResourceEffects([]);
     setDiePickFlights([]);
+    setActiveSeasonTransition(null);
+    setTrackMovePulseKey(0);
     setHiddenInPlayCardIds(new Set());
     setArrivedInPlayCards(new Map());
     setPulsingCrystalPlayers(new Map());
@@ -226,6 +240,7 @@ export function useGameVfxAnimations(
     capturedTransmutePointsRef.current = null;
     if (clearPendingDice) {
       pendingDiceResourcesRef.current = [];
+      pendingSeasonTransitionRef.current = null;
     }
   }, []);
 
@@ -636,6 +651,37 @@ export function useGameVfxAnimations(
     }
   }, []);
 
+  const launchSeasonTransition = useCallback((ev: ParsedSeasonTransitionVfxEvent) => {
+    seqRef.current += 1;
+    setActiveSeasonTransition({
+      id: `st-${seqRef.current}`,
+      fromSeason: ev.fromSeason,
+      toSeason: ev.toSeason,
+      fromYear: ev.fromYear,
+      toYear: ev.toYear,
+      fromMonth: ev.fromMonth,
+      toMonth: ev.toMonth,
+      steps: ev.steps,
+      source: ev.source,
+      yearChanged: ev.yearChanged,
+      unlockedLibraryYear: ev.unlockedLibraryYear,
+    });
+  }, []);
+
+  const triggerTrackMovePulse = useCallback(() => {
+    seqRef.current += 1;
+    const key = seqRef.current;
+    setTrackMovePulseKey(key);
+    const timer = window.setTimeout(() => {
+      setTrackMovePulseKey((curr) => (curr === key ? 0 : curr));
+    }, 760);
+    timersRef.current.push(timer);
+  }, []);
+
+  const handleSeasonTransitionComplete = useCallback((transitionId: string) => {
+    setActiveSeasonTransition((curr) => (curr && curr.id === transitionId ? null : curr));
+  }, []);
+
   useEffect(() => {
     // 序章阶段直接清空特效并同步日志游标
     if (isPreludePhase) {
@@ -657,6 +703,24 @@ export function useGameVfxAnimations(
     if (batch.reset) {
       clearAllVfx(true);
       return;
+    }
+
+    // 0. 四季迭代与时间轨推进：即使热座切换视角也保留，若隐私遮罩开启则暂存至揭开后播放；终局时跳过不遮挡结算大屏
+    if (state.phase === 'GAME_OVER') {
+      pendingSeasonTransitionRef.current = null;
+      setActiveSeasonTransition(null);
+    } else {
+      if (batch.seasonTrackMoves.length > 0 && !isPrivacyShieldOpen) {
+        triggerTrackMovePulse();
+      }
+      if (batch.seasonTransitions.length > 0) {
+        const latestTransition = batch.seasonTransitions[batch.seasonTransitions.length - 1]!;
+        if (isPrivacyShieldOpen) {
+          pendingSeasonTransitionRef.current = latestTransition;
+        } else {
+          launchSeasonTransition(latestTransition);
+        }
+      }
     }
 
     // 1. 季节骰资源获取：若处于时间骰封存仪式或热座隐私遮罩中，先入队暂存，待画面切回桌面再播放
@@ -818,6 +882,8 @@ export function useGameVfxAnimations(
     isPrivacyShieldOpen,
     clearAllVfx,
     launchDiceResources,
+    launchSeasonTransition,
+    triggerTrackMovePulse,
   ]);
 
   // 当时间骰封存仪式 / 热座隐私遮罩结束时，立即释放暂存的季节骰资源动效
@@ -830,11 +896,30 @@ export function useGameVfxAnimations(
     launchDiceResources(queued, state, viewerPlayer.id);
   }, [isPreludePhase, deferDiceVfx, state, viewerPlayer.id, launchDiceResources]);
 
+  // 热座隐私遮罩揭开后，立即释放暂存的换季/跨年转场特效
+  useEffect(() => {
+    if (isPreludePhase || isPrivacyShieldOpen || state.phase === 'GAME_OVER') return;
+    const queued = pendingSeasonTransitionRef.current;
+    if (!queued) return;
+
+    pendingSeasonTransitionRef.current = null;
+    triggerTrackMovePulse();
+    launchSeasonTransition(queued);
+  }, [
+    isPreludePhase,
+    isPrivacyShieldOpen,
+    state.phase,
+    launchSeasonTransition,
+    triggerTrackMovePulse,
+  ]);
+
   return {
     transmuteEffects,
     summonFlights,
     diceResourceEffects,
     diePickFlights,
+    activeSeasonTransition,
+    trackMovePulseKey,
     hiddenInPlayCardIds,
     arrivedInPlayCards,
     pulsingCrystalPlayers,
@@ -857,5 +942,6 @@ export function useGameVfxAnimations(
     handleDiceEnergySlotLand,
     handleDiceGaugeImpact,
     handleDiceResourceComplete,
+    handleSeasonTransitionComplete,
   };
 }

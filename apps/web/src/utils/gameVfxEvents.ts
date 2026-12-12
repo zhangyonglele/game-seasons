@@ -1,4 +1,4 @@
-import type { ElementType } from '@seasons/game-data';
+import type { ElementType, Season } from '@seasons/game-data';
 import type { StructuredLogEntry } from '../adapters/GameClientAdapter';
 
 export interface ParsedTransmuteVfxEvent {
@@ -35,6 +35,30 @@ export interface ParsedDiePickVfxEvent {
   dieId: string;
 }
 
+export interface ParsedSeasonTrackMoveVfxEvent {
+  logId: number;
+  fromYear: 1 | 2 | 3;
+  fromMonth: number;
+  toYear: 1 | 2 | 3;
+  toMonth: number;
+  steps: number;
+  source: string;
+}
+
+export interface ParsedSeasonTransitionVfxEvent {
+  logId: number;
+  fromSeason: Season;
+  toSeason: Season;
+  fromYear: 1 | 2 | 3;
+  toYear: 1 | 2 | 3;
+  fromMonth?: number;
+  toMonth?: number;
+  steps?: number;
+  source?: string;
+  yearChanged: boolean;
+  unlockedLibraryYear: 2 | 3 | null;
+}
+
 export interface ExtractedVfxBatch {
   /** 日志游标发生回退（撤销/重开），调用方应清空残留特效 */
   reset: boolean;
@@ -43,6 +67,8 @@ export interface ExtractedVfxBatch {
   summons: ParsedSummonVfxEvent[];
   diceResources: ParsedDiceResourceVfxEvent[];
   diePicks: ParsedDiePickVfxEvent[];
+  seasonTrackMoves: ParsedSeasonTrackMoveVfxEvent[];
+  seasonTransitions: ParsedSeasonTransitionVfxEvent[];
 }
 
 const SEASON_DIE_STAR_PREFIX = 'SEASON_DIE_STAR_';
@@ -66,6 +92,8 @@ export function extractNewVfxEvents(
       summons: [],
       diceResources: [],
       diePicks: [],
+      seasonTrackMoves: [],
+      seasonTransitions: [],
     };
   }
 
@@ -77,6 +105,8 @@ export function extractNewVfxEvents(
       summons: [],
       diceResources: [],
       diePicks: [],
+      seasonTrackMoves: [],
+      seasonTransitions: [],
     };
   }
 
@@ -84,6 +114,11 @@ export function extractNewVfxEvents(
   const summons: ParsedSummonVfxEvent[] = [];
   const diceResources: ParsedDiceResourceVfxEvent[] = [];
   const diePicks: ParsedDiePickVfxEvent[] = [];
+  const seasonTrackMoves: ParsedSeasonTrackMoveVfxEvent[] = [];
+  const seasonTransitions: ParsedSeasonTransitionVfxEvent[] = [];
+
+  let lastTrackMove: ParsedSeasonTrackMoveVfxEvent | null = null;
+  let lastSeasonTransition: ParsedSeasonTransitionVfxEvent | null = null;
 
   // 合并同一次回合开始结算中同一玩家同一颗季节骰产出的水晶与能量（CRYSTALS_CHANGED + ENERGY_GAINED）
   const mandatoryDiceMap = new Map<string, ParsedDiceResourceVfxEvent>();
@@ -126,6 +161,65 @@ export function extractNewVfxEvents(
         playerId: ev.playerId,
         dieId: ev.dieId,
       });
+      continue;
+    }
+
+    if (ev.type === 'SEASON_TRACK_MOVED') {
+      const move: ParsedSeasonTrackMoveVfxEvent = {
+        logId: entry.id,
+        fromYear: ev.fromYear as 1 | 2 | 3,
+        fromMonth: ev.fromMonth,
+        toYear: ev.toYear as 1 | 2 | 3,
+        toMonth: ev.toMonth,
+        steps: ev.steps,
+        source: ev.source,
+      };
+      seasonTrackMoves.push(move);
+      lastTrackMove = move;
+      continue;
+    }
+
+    if (ev.type === 'SEASON_CHANGED') {
+      const transition: ParsedSeasonTransitionVfxEvent = {
+        logId: entry.id,
+        fromSeason: ev.fromSeason,
+        toSeason: ev.toSeason,
+        fromYear: lastTrackMove?.fromYear ?? (entry.year as 1 | 2 | 3),
+        toYear: lastTrackMove?.toYear ?? (entry.year as 1 | 2 | 3),
+        fromMonth: lastTrackMove?.fromMonth,
+        toMonth: lastTrackMove?.toMonth,
+        steps: lastTrackMove?.steps,
+        source: lastTrackMove?.source,
+        yearChanged: false,
+        unlockedLibraryYear: null,
+      };
+      seasonTransitions.push(transition);
+      lastSeasonTransition = transition;
+      lastTrackMove = null;
+      continue;
+    }
+
+    if (ev.type === 'YEAR_CHANGED') {
+      const unlockedLibraryYear = ev.toYear === 2 || ev.toYear === 3 ? ev.toYear : null;
+      if (lastSeasonTransition && !lastSeasonTransition.yearChanged) {
+        lastSeasonTransition.logId = entry.id;
+        lastSeasonTransition.fromYear = ev.fromYear as 1 | 2 | 3;
+        lastSeasonTransition.toYear = ev.toYear as 1 | 2 | 3;
+        lastSeasonTransition.yearChanged = true;
+        lastSeasonTransition.unlockedLibraryYear = unlockedLibraryYear;
+      } else {
+        const transition: ParsedSeasonTransitionVfxEvent = {
+          logId: entry.id,
+          fromSeason: 'autumn',
+          toSeason: entry.season,
+          fromYear: ev.fromYear as 1 | 2 | 3,
+          toYear: ev.toYear as 1 | 2 | 3,
+          yearChanged: true,
+          unlockedLibraryYear,
+        };
+        seasonTransitions.push(transition);
+        lastSeasonTransition = transition;
+      }
       continue;
     }
 
@@ -228,6 +322,8 @@ export function extractNewVfxEvents(
     summons,
     diceResources,
     diePicks,
+    seasonTrackMoves,
+    seasonTransitions,
   };
 }
 

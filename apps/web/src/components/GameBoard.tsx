@@ -11,9 +11,11 @@ import {
   ELEMENTS_ORDER,
   MAX_BONUSES_PER_GAME,
   MAX_SUMMONING_GAUGE,
+  SEASONS_ORDER,
   getSeasonFromMonth,
   getSeasonTransmutationChart,
   type BonusActionType,
+  type Season,
 } from '@seasons/game-data';
 import {
   AlertTriangle,
@@ -69,6 +71,7 @@ import { PlayerLatencyBadge } from './PlayerLatencyBadge';
 import { PowerCard } from './PowerCard';
 import { PreludeStage } from './PreludeStage';
 import { SeasonDieView } from './SeasonDieView';
+import { SeasonTransitionVfxLayer } from './SeasonTransitionVfxLayer';
 import { SmartCoachBanner } from './SmartCoachBanner';
 import { TransmuteModal } from './TransmuteModal';
 import { TransmuteVfxLayer } from './TransmuteVfxLayer';
@@ -84,6 +87,17 @@ const COLOR_DOT: Record<string, string> = {
   green: 'bg-emerald-400',
   yellow: 'bg-amber-400',
   red: 'bg-rose-400',
+};
+
+const SEASON_BACKDROP_STYLES: Record<Season, string> = {
+  winter:
+    'radial-gradient(ellipse 85% 65% at 50% 0%, rgba(14, 165, 233, 0.24) 0%, rgba(12, 74, 110, 0.26) 46%, rgba(2, 6, 23, 0.96) 100%), linear-gradient(135deg, #020617 0%, rgba(8, 47, 73, 0.72) 50%, #020617 100%)',
+  spring:
+    'radial-gradient(ellipse 85% 65% at 50% 0%, rgba(16, 185, 129, 0.24) 0%, rgba(6, 78, 59, 0.28) 46%, rgba(2, 6, 23, 0.96) 100%), linear-gradient(135deg, #020617 0%, rgba(6, 78, 59, 0.68) 50%, #020617 100%)',
+  summer:
+    'radial-gradient(ellipse 85% 65% at 50% 0%, rgba(245, 158, 11, 0.24) 0%, rgba(120, 53, 15, 0.28) 46%, rgba(2, 6, 23, 0.96) 100%), linear-gradient(135deg, #020617 0%, rgba(120, 53, 15, 0.64) 50%, #020617 100%)',
+  autumn:
+    'radial-gradient(ellipse 85% 65% at 50% 0%, rgba(244, 63, 94, 0.24) 0%, rgba(136, 19, 55, 0.28) 46%, rgba(2, 6, 23, 0.96) 100%), linear-gradient(135deg, #020617 0%, rgba(136, 19, 55, 0.68) 50%, #020617 100%)',
 };
 
 function formatClock(sec: number | undefined): string {
@@ -460,6 +474,8 @@ export function GameBoard({ state }: Props) {
     summonFlights,
     diceResourceEffects,
     diePickFlights,
+    activeSeasonTransition,
+    trackMovePulseKey,
     hiddenInPlayCardIds,
     arrivedInPlayCards,
     pulsingCrystalPlayers,
@@ -482,6 +498,7 @@ export function GameBoard({ state }: Props) {
     handleDiceEnergySlotLand,
     handleDiceGaugeImpact,
     handleDiceResourceComplete,
+    handleSeasonTransitionComplete,
   } = useGameVfxAnimations(
     state,
     logs,
@@ -555,18 +572,47 @@ export function GameBoard({ state }: Props) {
   };
 
   return (
-    <div
-      className={`h-screen w-screen overflow-hidden flex flex-col bg-gradient-to-br ${seasonMeta.themeClass} text-slate-100 transition-colors duration-700`}
-    >
+    <div className="relative h-screen w-screen overflow-hidden flex flex-col bg-slate-950 text-slate-100">
+      {/* 四季氛围背景平滑交叉淡入淡出层（解决 CSS 渐变背景切换生硬跳变的问题） */}
+      <div className="pointer-events-none absolute inset-0 z-0" aria-hidden="true">
+        {SEASONS_ORDER.map((seasonKey) => (
+          <div
+            key={seasonKey}
+            className={`absolute inset-0 transition-opacity duration-1000 ease-out ${
+              state.board.season === seasonKey ? 'opacity-100' : 'opacity-0'
+            }`}
+            style={{ background: SEASON_BACKDROP_STYLES[seasonKey] }}
+          />
+        ))}
+      </div>
+
       {/* ==================== 1. 顶部状态栏 (56px) ==================== */}
-      <header className="h-14 shrink-0 px-4 border-b border-slate-700/70 bg-slate-950/75 backdrop-blur-md flex items-center justify-between gap-3 z-10">
+      <header className="relative h-14 shrink-0 px-4 border-b border-slate-700/70 bg-slate-950/75 backdrop-blur-md flex items-center justify-between gap-3 z-10">
         {/* 四季时间轴 (年 I-III + 1-12 格) */}
         <div data-tutorial-target="season-timeline" className="flex items-center gap-3 min-w-0">
           <div className="flex items-center gap-1.5">
-            <span className="px-2 py-0.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 font-extrabold text-xs">
+            <span
+              key={
+                activeSeasonTransition?.yearChanged
+                  ? `year-${activeSeasonTransition.id}`
+                  : `year-${state.board.year}`
+              }
+              className={`px-2 py-0.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 font-extrabold text-xs transition-all ${
+                activeSeasonTransition?.yearChanged ? 'year-badge-shift' : ''
+              }`}
+            >
               第 {state.board.year} 年
             </span>
-            <span className={`px-2 py-0.5 rounded-lg border font-bold text-xs ${seasonMeta.badgeClass}`}>
+            <span
+              key={
+                activeSeasonTransition
+                  ? `season-${activeSeasonTransition.id}`
+                  : `season-${state.board.season}`
+              }
+              className={`px-2 py-0.5 rounded-lg border font-bold text-xs transition-all ${seasonMeta.badgeClass} ${
+                activeSeasonTransition ? 'season-badge-shift' : ''
+              }`}
+            >
               {seasonMeta.zh}季 · 第 {state.board.round} 轮
             </span>
           </div>
@@ -576,6 +622,9 @@ export function GameBoard({ state }: Props) {
               const month = idx + 1;
               const s = getSeasonFromMonth(month);
               const active = state.board.month === month;
+              const isNewSeasonWaveDot = Boolean(
+                activeSeasonTransition && activeSeasonTransition.toSeason === s,
+              );
               const isProjectedTarget =
                 Boolean(timeDiePreview) &&
                 !timeDiePreview!.skippedByBootGameEnd &&
@@ -608,16 +657,31 @@ export function GameBoard({ state }: Props) {
                   : `第 ${month} 格（${SEASON_LABELS[s].zh}）`;
               return (
                 <span
-                  key={month}
+                  key={
+                    active && trackMovePulseKey > 0
+                      ? `${month}-hop-${trackMovePulseKey}`
+                      : isNewSeasonWaveDot && activeSeasonTransition
+                        ? `${month}-wave-${activeSeasonTransition.id}`
+                        : month
+                  }
                   title={tooltip}
+                  style={
+                    isNewSeasonWaveDot && !active
+                      ? { animationDelay: `${((month - 1) % 3) * 110}ms` }
+                      : undefined
+                  }
                   className={`relative w-5 h-5 rounded-full text-[10px] font-bold flex items-center justify-center border transition-all ${dotColor} ${
                     active
-                      ? 'ring-2 ring-white scale-115 text-white bg-white/30 z-10'
+                      ? `ring-2 ring-white scale-115 text-white bg-white/30 z-10 ${
+                          trackMovePulseKey > 0 ? 'time-track-hop' : ''
+                        }`
                       : isProjectedTarget
                         ? 'ring-2 ring-amber-300 border-amber-200 bg-rose-500/55 text-white scale-110 time-target-pulse z-10'
                         : isTraversed
                           ? 'ring-1 ring-amber-300/75 border-amber-300/80 bg-rose-500/30 text-amber-100'
-                          : 'text-slate-300'
+                          : isNewSeasonWaveDot
+                            ? 'text-white season-dot-wave'
+                            : 'text-slate-300'
                   }`}
                 >
                   {month}
@@ -660,7 +724,9 @@ export function GameBoard({ state }: Props) {
             } ${
               recentBonusFlash?.bonusType === 'ENHANCED_TRANSMUTATION'
                 ? 'bonus-activated-flash'
-                : ''
+                : activeSeasonTransition
+                  ? 'season-rates-shift'
+                  : ''
             }`}
             title={
               isEnhancedTransmuteActive
@@ -820,7 +886,7 @@ export function GameBoard({ state }: Props) {
 
       {/* 联机暂停（玩家断线保护窗口）或等待他人响应中断提示条 */}
       {isOnlineMatch && online.room?.status === 'PAUSED' && (
-        <div className="shrink-0 bg-amber-950/90 border-b border-amber-500/40 px-4 py-1.5 text-xs text-amber-200 flex items-center justify-center gap-2">
+        <div className="relative z-[1] shrink-0 bg-amber-950/90 border-b border-amber-500/40 px-4 py-1.5 text-xs text-amber-200 flex items-center justify-center gap-2">
           <WifiOff className="w-3.5 h-3.5 text-amber-400" />
           <span>有玩家暂时掉线，对局已进入断线保护暂停，等待重连恢复…</span>
         </div>
@@ -828,7 +894,7 @@ export function GameBoard({ state }: Props) {
       {isOnlineMatch &&
         topInterrupt &&
         (isSpectator || topInterrupt.targetPlayerId !== viewerPlayer.id) && (
-          <div className="shrink-0 bg-indigo-950/90 border-b border-indigo-400/40 px-4 py-1.5 text-xs text-indigo-200 flex items-center justify-center gap-2">
+          <div className="relative z-[1] shrink-0 bg-indigo-950/90 border-b border-indigo-400/40 px-4 py-1.5 text-xs text-indigo-200 flex items-center justify-center gap-2">
             <Sparkles className="w-3.5 h-3.5 text-indigo-300 animate-pulse" />
             <span>
               正在等待{' '}
@@ -842,9 +908,11 @@ export function GameBoard({ state }: Props) {
 
       {/* ==================== 主体：序章轮抽/分堆 或 锦标赛四象限桌面 ==================== */}
       {isPreludePhase ? (
-        <PreludeStage state={state} viewerPlayerId={viewerPlayer.id} isBotTurn={isBotTurn} />
+        <div className="relative z-[1] flex-1 min-h-0 flex flex-col overflow-hidden">
+          <PreludeStage state={state} viewerPlayerId={viewerPlayer.id} isBotTurn={isBotTurn} />
+        </div>
       ) : (
-        <div className="flex-1 min-h-0 flex overflow-hidden">
+        <div className="relative z-[1] flex-1 min-h-0 flex overflow-hidden">
         {/* 2. 左侧对手摘要栏 (270px) */}
         <aside
           data-tutorial-target="opponents-panel"
@@ -2116,6 +2184,11 @@ export function GameBoard({ state }: Props) {
       {/* 卡牌从侧边卡兜抽出 / 翻面 / 飞入手牌与弃牌袋的全局动画浮层 */}
       {!isPreludePhase && (
         <>
+          <SeasonTransitionVfxLayer
+            transition={activeSeasonTransition}
+            soundEnabled={diceSoundEnabled}
+            onComplete={handleSeasonTransitionComplete}
+          />
           <CardDrawFlightLayer
             flights={cardDrawFlights}
             season={state.board.season}

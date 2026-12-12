@@ -388,3 +388,95 @@ export function playDiePickLand(enabled: boolean, isOpponent = false): void {
   playTone(ctx, now, 240, 125, 0.095, 0.065 * vol, 'triangle');
   playTone(ctx, now + 0.015, 783.99, 1046.5, 0.24, 0.036 * vol, 'sine');
 }
+
+/** 四季迭代与跨年氛围音效：依目标季节呈现晶霜/春风/盛夏/秋暮不同调式，跨年叠加辉金礼钟 */
+export function playSeasonTransitionSound(
+  enabled: boolean,
+  toSeason: 'winter' | 'spring' | 'summer' | 'autumn',
+  options?: { yearChanged?: boolean; isBackward?: boolean },
+): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const isYearChanged = Boolean(options?.yearChanged);
+  const isBackward = Boolean(options?.isBackward);
+
+  // 1. 季节流转风息扫频
+  const noise = ctx.createBufferSource();
+  noise.buffer = getNoiseBuffer(ctx);
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'bandpass';
+  const breezeMap: Record<'winter' | 'spring' | 'summer' | 'autumn', [number, number, number]> = {
+    winter: [1200, 2600, 2.8],
+    spring: [560, 1750, 2.0],
+    summer: [420, 1280, 1.7],
+    autumn: [980, 480, 2.2],
+  };
+  const [rawStart, rawEnd, qVal] = breezeMap[toSeason];
+  const fStart = isBackward ? rawEnd : rawStart;
+  const fEnd = isBackward ? rawStart : rawEnd;
+  filter.frequency.setValueAtTime(fStart, now);
+  filter.frequency.exponentialRampToValueAtTime(Math.max(120, fEnd), now + 0.44);
+  filter.Q.setValueAtTime(qVal, now);
+
+  const nGain = ctx.createGain();
+  nGain.gain.setValueAtTime(0.0001, now);
+  nGain.gain.linearRampToValueAtTime(0.042, now + 0.14);
+  nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.48);
+  noise.connect(filter);
+  filter.connect(nGain);
+  nGain.connect(ctx.destination);
+  noise.start(now);
+  noise.stop(now + 0.5);
+
+  // 2. 四季专属乐句风铃/和弦
+  const motifMap: Record<
+    'winter' | 'spring' | 'summer' | 'autumn',
+    { notes: number[]; wave: OscillatorType; step: number; dur: number }
+  > = {
+    winter: {
+      notes: [783.99, 1046.5, 1174.66, 1567.98], // G5 C6 D6 G6 霜晶钟声
+      wave: 'sine',
+      step: 0.068,
+      dur: 0.56,
+    },
+    spring: {
+      notes: [523.25, 659.25, 783.99, 987.77, 1046.5], // C5 E5 G5 B5 C6 轻盈竖琴琶音
+      wave: 'sine',
+      step: 0.056,
+      dur: 0.46,
+    },
+    summer: {
+      notes: [440.0, 554.37, 659.25, 880.0], // A4 C#5 E5 A5 炽暖大三和弦
+      wave: 'triangle',
+      step: 0.052,
+      dur: 0.52,
+    },
+    autumn: {
+      notes: [587.33, 523.25, 440.0, 392.0, 523.25], // D5 C5 A4 G4 C5 悠远暮风铃
+      wave: 'sine',
+      step: 0.064,
+      dur: 0.54,
+    },
+  };
+
+  const motif = motifMap[toSeason];
+  const notes = isBackward ? [...motif.notes].reverse() : motif.notes;
+  notes.forEach((freq, idx) => {
+    const startAt = now + 0.04 + idx * motif.step;
+    playTone(ctx, startAt, freq, freq * 1.006, motif.dur, 0.036 - idx * 0.003, motif.wave);
+    // 叠加轻微八度/五度泛音提升清透感
+    playTone(ctx, startAt, freq * 2, freq * 2.008, motif.dur * 0.55, 0.011, 'sine');
+  });
+
+  // 3. 若同时跨年（进入第 2/3 年解锁藏书），额外叠加辉煌年轮共鸣
+  if (isYearChanged) {
+    const yearBellAt = now + 0.24;
+    playTone(ctx, yearBellAt, 261.63, 261.63, 0.78, 0.048, 'triangle'); // C4 浑厚年轮底音
+    [523.25, 783.99, 1046.5, 1318.51].forEach((freq, idx) => {
+      playTone(ctx, yearBellAt + idx * 0.04, freq, freq * 1.005, 0.68, 0.032 - idx * 0.004, 'sine');
+    });
+  }
+}

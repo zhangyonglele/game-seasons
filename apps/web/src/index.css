@@ -720,3 +720,226 @@
 .prelude-split-land-slate {
   animation: prelude-split-land-slate 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
+
+/* ==================== 四季迭代与跨年轮转特效 ==================== */
+@keyframes season-veil-sweep {
+  0% {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  12% {
+    opacity: 1;
+    transform: scale(1.01);
+  }
+  78% {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.03);
+  }
+}
+
+.season-veil-sweep {
+  animation: season-veil-sweep var(--season-duration, 3800ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes season-edge-glow {
+  0% {
+    opacity: 0;
+  }
+  14% {
+    opacity: 0.95;
+  }
+  78% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.season-edge-glow {
+  animation: season-edge-glow var(--season-duration, 3800ms) ease-out both;
+}
+
+@keyframes season-shockwave-ring {
+  0% {
+    opacity: 0;
+    transform: scale(0.35);
+  }
+  18% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.6);
+  }
+}
+
+.season-shockwave-ring {
+  animation: season-shockwave-ring 1.25s cubic-bezier(0.16, 1, 0.3, 1) 80ms both;
+}
+
+@keyframes season-crest-banner {
+  0% {
+    opacity: 0;
+    transform: translateY(-16px) scale(0.93);
+  }
+  10% {
+    opacity: 1;
+    transform: translateY(1px) scale(1.015);
+  }
+  16% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  84% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.97);
+  }
+}
+
+.season-crest-banner {
+  animation: season-crest-banner var(--season-duration, 3800ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes season-dial-spin {
+  0% {
+    transform: rotate(var(--dial-from-deg, 0deg));
+  }
+  100% {
+    transform: rotate(var(--dial-to-deg, 90deg));
+  }
+}
+
+.season-dial-spin {
+  animation: season-dial-spin 0.95s cubic-bezier(0.22, 1.16, 0.36, 1) 140ms both;
+}
+
+@keyframes season-particle-drift {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) rotate(var(--p-rot-from, 0deg)) scale(0.55);
+  }
+  18% {
+    opacity: var(--p-opacity, 0.85);
+    transform: translate3d(calc(var(--p-dx, 0px) * 0.2), calc(var(--p-dy, 0px) * 0.2), 0)
+      rotate(calc(var(--p-rot-from, 0deg) + (var(--p-rot-to, 120deg) - var(--p-rot-from, 0deg)) * 0.22))
+      scale(1.04);
+  }
+  75% {
+    opacity: var(--p-opacity, 0.85);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--p-dx, 0px), var(--p-dy, 0px), 0) rotate(var(--p-rot-to, 120deg))
+      scale(0.75);
+  }
+}
+
+.season-particle {
+  animation-name: season-particle-drift;
+  animation-timing-function: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+  animation-fill-mode: both;
+  will-change: transform, opacity;
+}
+
+/* 顶部状态栏：换季/跨年/新汇率联动微光反馈 */
+@keyframes season-badge-shift {
+  0% {
+    transform: scale(0.88);
+    box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.85);
+  }
+  34% {
+    transform: scale(1.14);
+    box-shadow:
+      0 0 0 5px rgba(255, 255, 255, 0.35),
+      0 0 22px rgba(251, 191, 36, 0.65);
+  }
+  70% {
+    transform: scale(0.98);
+    box-shadow:
+      0 0 0 8px rgba(255, 255, 255, 0.08),
+      0 0 12px rgba(251, 191, 36, 0.3);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(255, 255, 255, 0);
+  }
+}
+
+.season-badge-shift {
+  animation: season-badge-shift 1.05s cubic-bezier(0.22, 1, 0.36, 1) 2;
+}
+
+@keyframes year-badge-shift {
+  0% {
+    transform: scale(0.86);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.95);
+  }
+  32% {
+    transform: scale(1.2);
+    box-shadow:
+      0 0 0 6px rgba(251, 191, 36, 0.5),
+      0 0 28px rgba(253, 224, 71, 0.85);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0);
+  }
+}
+
+.year-badge-shift {
+  animation: year-badge-shift 1.15s cubic-bezier(0.22, 1, 0.36, 1) 2;
+}
+
+@keyframes season-rates-shift {
+  0% {
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.75);
+  }
+  38% {
+    box-shadow:
+      0 0 0 3px rgba(251, 191, 36, 0.55),
+      0 0 20px rgba(251, 191, 36, 0.45);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0);
+  }
+}
+
+.season-rates-shift {
+  animation: season-rates-shift 1.2s cubic-bezier(0.22, 1, 0.36, 1) 2;
+}
+
+@keyframes season-dot-wave {
+  0% {
+    transform: scale(1);
+  }
+  42% {
+    transform: scale(1.24);
+    box-shadow: 0 0 12px rgba(255, 255, 255, 0.65);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.season-dot-wave {
+  animation: season-dot-wave 0.68s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .season-particles-stage,
+  .season-shockwave-ring {
+    display: none;
+  }
+  .season-dial-spin {
+    animation-duration: 0.01ms;
+  }
+}
