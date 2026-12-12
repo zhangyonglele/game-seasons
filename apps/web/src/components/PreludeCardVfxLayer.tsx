@@ -17,7 +17,8 @@ export type PreludeFlightKind =
   | 'PACK_DEAL_IN'
   | 'PICK_TO_DRAFTED'
   | 'PACK_PASS_OUT'
-  | 'SPLIT_MOVE';
+  | 'SPLIT_MOVE'
+  | 'DRAFT_STAGE_MOVE';
 
 export interface PreludeFlightItem {
   id: string;
@@ -107,6 +108,8 @@ function getDuration(kind: PreludeFlightKind): number {
       return 540;
     case 'SPLIT_MOVE':
       return 450;
+    case 'DRAFT_STAGE_MOVE':
+      return 360;
   }
 }
 
@@ -223,6 +226,8 @@ function SinglePreludeFlight({
           if (flight.batchSize <= 2 || flight.staggerIndex % 2 === 0) {
             playCardDealFlutter(soundEnabledRef.current, flight.staggerIndex);
           }
+        } else if (flight.kind === 'DRAFT_STAGE_MOVE') {
+          playCardDealFlutter(soundEnabledRef.current, flight.staggerIndex);
         }
       }
 
@@ -236,7 +241,9 @@ function SinglePreludeFlight({
       const duration =
         flight.kind === 'SPLIT_MOVE'
           ? Math.round(Math.max(240, Math.min(460, 210 + travelDist * 0.42)))
-          : getDuration(flight.kind);
+          : flight.kind === 'DRAFT_STAGE_MOVE'
+            ? Math.round(Math.max(210, Math.min(410, 190 + travelDist * 0.36)))
+            : getDuration(flight.kind);
       const startTime = performance.now();
 
       const tick = (now: number) => {
@@ -353,6 +360,25 @@ function SinglePreludeFlight({
           rotZ = Math.sin(p * Math.PI) * bankRot;
           rotY = 0;
           auraOpacity = Math.sin(p * Math.PI) * 0.85;
+        } else if (flight.kind === 'DRAFT_STAGE_MOVE') {
+          const p = easeOutCubic(rawT);
+          const dx = endCenter.x - startCenter.x;
+          const dy = endCenter.y - startCenter.y;
+          const dist = Math.hypot(dx, dy);
+          const arcLift = Math.min(58, Math.max(16, dist * 0.14));
+          const bankRot = Math.max(-8, Math.min(8, dx * 0.016));
+          const ctrlX = (startCenter.x + endCenter.x) * 0.5;
+          const ctrlY = Math.min(startCenter.y, endCenter.y) - arcLift;
+          x = quadBezier(startCenter.x, ctrlX, endCenter.x, p);
+          y = quadBezier(startCenter.y, ctrlY, endCenter.y, p);
+          const startScale = flight.startRect
+            ? Math.max(0.55, Math.min(1.06, flight.startRect.width / CARD_W))
+            : 1;
+          const endScale = Math.max(0.55, Math.min(1.04, endRect.width / CARD_W));
+          scale = lerp(startScale, endScale, p) + Math.sin(p * Math.PI) * 0.055;
+          rotZ = Math.sin(p * Math.PI) * bankRot;
+          rotY = 0;
+          auraOpacity = Math.sin(p * Math.PI) * 0.8;
         }
 
         if (moveRef.current) {
@@ -383,6 +409,8 @@ function SinglePreludeFlight({
               (flight.batchSize <= 2 || flight.staggerIndex === flight.batchSize - 1 || flight.staggerIndex % 3 === 0)
             ) {
               playCardHandLand(soundEnabledRef.current);
+            } else if (flight.kind === 'DRAFT_STAGE_MOVE') {
+              playCardHandLand(soundEnabledRef.current);
             }
           }
           onCompleteRef.current(flight);
@@ -408,7 +436,7 @@ function SinglePreludeFlight({
   }, [flight]);
 
   const auraBg =
-    flight.kind === 'SPLIT_MOVE' && flight.theme
+    (flight.kind === 'SPLIT_MOVE' || flight.kind === 'DRAFT_STAGE_MOVE') && flight.theme
       ? THEME_AURA[flight.theme]
       : isItem
         ? 'radial-gradient(circle, rgba(192,132,252,0.62) 0%, rgba(124,58,237,0.28) 52%, transparent 76%)'
