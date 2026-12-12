@@ -1,7 +1,6 @@
 import {
   DEFAULT_RESERVE_CAPACITY,
   ELEMENTS_ORDER,
-  FINITE_ENERGY_STOCKPILE_PER_ELEMENT,
   GRIMOIRE_MAX_RESERVE_CAPACITY,
   MAX_BONUSES_PER_GAME,
   MAX_SUMMONING_GAUGE,
@@ -14,24 +13,34 @@ import {
 import type { EnergySourceSlot } from '@seasons/protocol';
 import type { ActionContext, EngineErrorCode, RuleContext, TransmuteSource } from './context';
 import { shuffleInPlace } from './prng';
-import { getPlayerById, type CardInstance, type PlayerState } from './state';
+import {
+  getEffectiveCardId,
+  getEnergyStockpileLimit,
+  getPlayerById,
+  isSpendableEnergyContainerCard,
+  type CardInstance,
+  type GameState,
+  type PlayerState,
+} from './state';
 
 /**
  * 计算玩家当前个人储备区上限：
  * - 默认 7
- * - 场上存在至少 1 张 #18 附魔魔典时提升至 10（多张不可叠加至 13，严格封顶 10）
- * - 预留未来扩展卡的 modifyReserveCapacityOffset 钩子
+ * - 场上存在至少 1 张 #18 附魔魔典（含渡鸦拟态）时提升至 10（多张不可叠加至 13，严格封顶 10）
+ * - 叠加卡牌 modifyReserveCapacityOffset 偏移（如 #56 梅索迪的魔灯 -1、#57 艾奥里斯雕像 -1）
+ * - 扣减永久储备惩罚（EK_09 干旱）
  */
 export function getReserveCapacity(ctx: RuleContext, player: PlayerState): number {
   const hasGrimoire = player.inPlay.some(
-    (c) => getCardDefinition(c.cardId).flags?.setsReserveCapacityTo10NonStacking === true,
+    (c) => getCardDefinition(getEffectiveCardId(c)).flags?.setsReserveCapacityTo10NonStacking === true,
   );
   const baseCap = hasGrimoire ? GRIMOIRE_MAX_RESERVE_CAPACITY : DEFAULT_RESERVE_CAPACITY;
   const extensionOffsets = player.inPlay.reduce((sum, card) => {
-    const offset = ctx.getCardScript(card.cardId).modifyReserveCapacityOffset?.(ctx, card) ?? 0;
+    const offset = ctx.getCardScript(getEffectiveCardId(card)).modifyReserveCapacityOffset?.(ctx, card) ?? 0;
     return sum + offset;
   }, 0);
-  return Math.max(0, baseCap + extensionOffsets);
+  const permanentPenalty = player.permanentReservePenalty ?? 0;
+  return Math.max(0, baseCap + extensionOffsets - permanentPenalty);
 }
 
 /**
@@ -123,8 +132,8 @@ export function canSpendEnergySlots(
 
   const cardCounts = new Map<string, Record<ElementType, number>>();
   for (const card of player.inPlay) {
-    // 只有 #04 水之护符支持直接将容器内能量用于支付/晶化/转换
-    if (card.cardId === 4) {
+    // 只有 #04 水之护符（及拟态 #04 的渡鸦）支持直接将容器内能量用于支付/晶化/转换
+    if (isSpendableEnergyContainerCard(card)) {
       const counts: Record<ElementType, number> = { water: 0, earth: 0, fire: 0, air: 0 };
       for (const el of card.storedEnergies) {
         counts[el] += 1;
@@ -197,8 +206,9 @@ export function spendEnergySlotsToPool(
     }
 
     if (ctx.state.config.finiteEnergyPool) {
+      const limit = getEnergyStockpileLimit(ctx.state.config);
       ctx.state.energyStockpile[slot.element] = Math.min(
-        FINITE_ENERGY_STOCKPILE_PER_ELEMENT,
+        limit,
         ctx.state.energyStockpile[slot.element] + 1,
       );
     }
@@ -310,6 +320,46 @@ export function changeSummoningGauge(
 }
 
 /**
+ * 确保抽牌堆顶部至少有 minCount 张牌（若不足则将弃牌堆洗混后拼在抽牌堆**底部**，绝不打乱现有顶牌）。
+ */
+export function ensureDrawPileHasAtLeast(ctx: ActionContext, minCount: number): void {
+  if (ctx.state.drawPile.length >= minCount || ctx.state.discardPile.length === 0) {
+    return;
+  }
+  const reshuffled = ctx.state.discardPile.map((c) => {
+    const nextMeta = c.metadata ? { ...c.metadata } : undefined;
+    if (nextMeta) {
+      delete nextMeta.discardedFaceUp;
+      delete nextMeta.ioTriggeredThisRound;
+      delete nextMeta.mimickedCardId;
+      delete nextMeta.mimickedInstanceId;
+    }
+    return {
+      ...c,
+      ownerId: null,
+      isTapped: false,
+      storedEnergies: [],
+      metadata: nextMeta && Object.keys(nextMeta).length > 0 ? nextMeta : undefined,
+    };
+  });
+  ctx.state.discardPile = [];
+  shuffleInPlace(ctx.state, reshuffled);
+  // 现有 drawPile 位于末尾（牌库顶），新洗好的弃牌放到头部（牌库底）
+  ctx.state.drawPile = [...reshuffled, ...ctx.state.drawPile];
+  ctx.markUndoUnsafe();
+}
+
+/**
+ * EK_10 命运视野维护：确保抽牌堆不足 2 张且弃牌堆非空时立即补洗到底部，维持顶 2 张公开可见。
+ */
+export function syncVisionOfDestinyDeck(ctx: ActionContext): void {
+  if (ctx.state.board.activeEnchantmentId !== 'EK_10_VISION_OF_DESTINY') return;
+  if (ctx.state.drawPile.length < 2 && ctx.state.discardPile.length > 0) {
+    ensureDrawPileHasAtLeast(ctx, 2);
+  }
+}
+
+/**
  * 从抽牌堆顶抽 1 张牌；若抽牌堆空则将暗置弃牌堆洗混重建抽牌堆。
  */
 export function drawCardFromDeck(ctx: ActionContext): CardInstance | null {
@@ -317,22 +367,64 @@ export function drawCardFromDeck(ctx: ActionContext): CardInstance | null {
     if (ctx.state.discardPile.length === 0) {
       return null;
     }
-    ctx.state.drawPile = ctx.state.discardPile.map((c) => {
-      const nextMeta = c.metadata ? { ...c.metadata } : undefined;
-      if (nextMeta) delete nextMeta.discardedFaceUp;
-      return {
-        ...c,
-        ownerId: null,
-        isTapped: false,
-        storedEnergies: [],
-        metadata: nextMeta && Object.keys(nextMeta).length > 0 ? nextMeta : undefined,
-      };
-    });
-    ctx.state.discardPile = [];
-    shuffleInPlace(ctx.state, ctx.state.drawPile);
+    ensureDrawPileHasAtLeast(ctx, 1);
   }
   ctx.markUndoUnsafe();
-  return ctx.state.drawPile.pop() ?? null;
+  const card = ctx.state.drawPile.pop() ?? null;
+  syncVisionOfDestinyDeck(ctx);
+  return card;
+}
+
+/**
+ * 统一将卡牌加入玩家手牌的原子入口（集中处理 EK_06 阿戈斯之拥）：
+ * - 除序章初始化与跨年解锁藏书（skipArgosEmbrace: true）外，每加入 1 张手牌均触发 EK_06。
+ * - 若玩家水晶 >= 5，立即扣 5 水晶；否则压入强制二选一（弃 1 手牌或献祭 1 场上牌）。
+ */
+export function addCardToHand(
+  ctx: ActionContext,
+  playerId: string,
+  card: CardInstance,
+  source: string,
+  options?: {
+    skipArgosEmbrace?: boolean;
+    emitDrawEvent?: boolean;
+    kept?: boolean;
+  },
+): void {
+  const player = getPlayerById(ctx.state, playerId);
+  card.ownerId = playerId;
+  card.isTapped = false;
+  player.hand.push(card);
+
+  if (options?.emitDrawEvent) {
+    ctx.events.push({
+      type: 'CARD_DRAWN',
+      playerId,
+      cardInstanceId: card.instanceId,
+      cardId: card.cardId,
+      kept: options.kept ?? true,
+      source,
+    });
+  }
+
+  if (
+    !options?.skipArgosEmbrace &&
+    ctx.state.board.activeEnchantmentId === 'EK_06_ARGOS_EMBRACE'
+  ) {
+    if (player.crystals >= 5) {
+      changeCrystals(ctx, playerId, -5, 'EK_06_ARGOS_EMBRACE');
+    } else {
+      ctx.pushInterrupt({
+        type: 'CHOOSE_DISCARD_HAND_CARD',
+        targetPlayerId: playerId,
+        payload: {
+          reason: 'EK_06_ARGOS_EMBRACE',
+          allowSacrificeInPlay: true,
+        },
+        onResolveEffectId: 'CORE_CHOOSE_DISCARD_HAND_CARD',
+      });
+    }
+  }
 }
 
 /**
@@ -345,16 +437,14 @@ export function moveCardToDiscard(
   faceUp: boolean,
   reason: string,
 ): void {
-  // 若卡牌上残留独立容器能量（如水之护符或贪婪坩埚被献祭/离场），返还公共池
+  // 若卡牌上残留独立容器能量（如水之护符、贪婪坩埚、仙灵巨石等被献祭/离场），返还公共池
   if (card.storedEnergies.length > 0) {
     const returning = [...card.storedEnergies];
     card.storedEnergies = [];
     if (ctx.state.config.finiteEnergyPool) {
+      const limit = getEnergyStockpileLimit(ctx.state.config);
       for (const el of returning) {
-        ctx.state.energyStockpile[el] = Math.min(
-          FINITE_ENERGY_STOCKPILE_PER_ELEMENT,
-          ctx.state.energyStockpile[el] + 1,
-        );
+        ctx.state.energyStockpile[el] = Math.min(limit, ctx.state.energyStockpile[el] + 1);
       }
     }
     ctx.events.push({
@@ -391,9 +481,30 @@ export function getCardTransmuteYieldBonus(
   reason: TransmuteSource,
 ): number {
   return player.inPlay.reduce((sum, card) => {
-    const bonus = ctx.getCardScript(card.cardId).modifyTransmuteYield?.(ctx, card, reason) ?? 0;
+    const bonus = ctx.getCardScript(getEffectiveCardId(card)).modifyTransmuteYield?.(ctx, card, reason) ?? 0;
     return sum + bonus;
   }, 0);
+}
+
+/**
+ * 实时判定玩家当前回合是否满足借由 #59 伊奥的晶化器（含渡鸦拟态 #59）获得晶化权限：
+ * 1. 场上当前存在生效 ID 为 59 的卡牌（支持回合中召唤/拟态生效、离场即失效）；
+ * 2. 未触发 #64 坚定之骰跳过季节骰；
+ * 3. 所选季节骰当前骰面产出水晶（crystals > 0）。
+ */
+export function canUseIoTransmuterNow(state: GameState, player: PlayerState): boolean {
+  if (player.turnFlags.steadfastDieUsed) return false;
+  if (!player.inPlay.some((c) => getEffectiveCardId(c) === 59)) return false;
+  const die = state.board.currentRoundDice.find((d) => d.id === player.selectedDieId);
+  if (!die) return false;
+  return die.faces[die.currentFaceIndex]!.crystals > 0;
+}
+
+/**
+ * 实时判定玩家当前是否拥有常规晶化权限（常规来源或 #59 伊奥的晶化器）。
+ */
+export function canPlayerTransmuteNow(state: GameState, player: PlayerState): boolean {
+  return player.turnFlags.canTransmuteThisTurn || canUseIoTransmuterNow(state, player);
 }
 
 /**
@@ -405,7 +516,9 @@ export function executeRegularTransmutation(
   items: readonly EnergySourceSlot[],
 ): { ok: true } | { ok: false; errorCode: EngineErrorCode; message: string } {
   const player = getPlayerById(ctx.state, playerId);
-  if (!player.turnFlags.canTransmuteThisTurn) {
+  const ioActiveNow = canUseIoTransmuterNow(ctx.state, player);
+  const canTransmute = player.turnFlags.canTransmuteThisTurn || ioActiveNow;
+  if (!canTransmute) {
     return {
       ok: false,
       errorCode: 'CANNOT_TRANSMUTE',
@@ -431,14 +544,27 @@ export function executeRegularTransmutation(
 
   const cardBonus = getCardTransmuteYieldBonus(ctx, player, 'REGULAR');
   const actionBonus = player.turnFlags.transmuteBonusFromAction;
+  const enchantmentBonus =
+    ctx.state.board.activeEnchantmentId === 'EK_07_IOS_BOUNTY' ? 1 : 0;
   let totalCrystals = 0;
 
   for (const item of items) {
     const baseRate = getTransmutationRate(ctx.state.board.season, item.element);
-    totalCrystals += baseRate + actionBonus + cardBonus;
+    totalCrystals += baseRate + actionBonus + cardBonus + enchantmentBonus;
   }
 
   spendEnergySlotsToPool(ctx, playerId, items, 'TRANSMUTE');
+
+  // #59 伊奥的晶化器：仅当本回合无其他常规晶化源、且借由伊奥的晶化器执行晶化时记账（轮末每张 +2 水晶）
+  if (!player.turnFlags.hasNonIoTransmuteSource && ioActiveNow) {
+    player.turnFlags.canTransmuteViaIoTransmuter = true;
+    player.turnFlags.transmutedViaIoTransmuterThisTurn = true;
+    for (const card of player.inPlay) {
+      if (getEffectiveCardId(card) === 59) {
+        card.metadata = { ...(card.metadata ?? {}), ioTriggeredThisRound: true };
+      }
+    }
+  }
 
   ctx.events.push({
     type: 'ENERGY_TRANSMUTED',
@@ -495,12 +621,10 @@ export function executeBonusAction(
 
       // 校验有限能量池库存（考虑先归还 exchangeOut 之后的库存，同时禁止换取完全相同的 2 枚无意义操作时仍保证池子不透支）
       if (ctx.state.config.finiteEnergyPool) {
+        const limit = getEnergyStockpileLimit(ctx.state.config);
         const projectedPool = { ...ctx.state.energyStockpile };
         for (const outSlot of exchangeOut) {
-          projectedPool[outSlot.element] = Math.min(
-            FINITE_ENERGY_STOCKPILE_PER_ELEMENT,
-            projectedPool[outSlot.element] + 1,
-          );
+          projectedPool[outSlot.element] = Math.min(limit, projectedPool[outSlot.element] + 1);
         }
         const needed: Record<ElementType, number> = { water: 0, earth: 0, fire: 0, air: 0 };
         for (const el of exchangeIn) {
@@ -536,6 +660,8 @@ export function executeBonusAction(
     case 'ENHANCED_TRANSMUTATION': {
       player.bonusesUsed += 1;
       player.turnFlags.canTransmuteThisTurn = true;
+      player.turnFlags.nonDieTransmuteGranted = true;
+      player.turnFlags.hasNonIoTransmuteSource = true;
       player.turnFlags.transmuteBonusFromAction += 1;
       ctx.events.push({
         type: 'BONUS_ACTION_USED',
@@ -559,6 +685,13 @@ export function executeBonusAction(
     }
 
     case 'ENHANCED_DRAW': {
+      if (player.turnFlags.steadfastDieUsed) {
+        return {
+          ok: false,
+          errorCode: 'DIE_ACTION_NOT_AVAILABLE',
+          message: 'Season die actions are disabled because Steadfast Die was used this turn',
+        };
+      }
       const die = ctx.state.board.currentRoundDice.find((d) => d.id === player.selectedDieId);
       const face = die?.faces[die.currentFaceIndex];
       if (!face || !face.drawCard) {
@@ -609,6 +742,49 @@ export function executeBonusAction(
         });
       }
 
+      return { ok: true };
+    }
+
+    case 'OLAF_DRAW_CARD': {
+      if (ctx.state.board.activeEnchantmentId !== 'EK_08_OLAFS_KNOWLEDGE') {
+        return {
+          ok: false,
+          errorCode: 'CARD_CONDITION_NOT_MET',
+          message: "OLAF_DRAW_CARD is only available under Olaf's Knowledge enchantment",
+        };
+      }
+      if (ctx.state.drawPile.length === 0 && ctx.state.discardPile.length === 0) {
+        return {
+          ok: false,
+          errorCode: 'CARD_CONDITION_NOT_MET',
+          message: 'No cards left in draw or discard pile',
+        };
+      }
+
+      player.bonusesUsed += 1;
+      ctx.events.push({
+        type: 'BONUS_ACTION_USED',
+        playerId,
+        bonusType,
+        bonusesUsed: player.bonusesUsed,
+      });
+
+      const drawn = drawCardFromDeck(ctx);
+      if (drawn) {
+        ctx.pushInterrupt({
+          type: 'CHOOSE_CARDS_FROM_REVEAL',
+          targetPlayerId: playerId,
+          payload: {
+            reason: 'EK_08_OLAF_DRAW',
+            revealedCards: [drawn],
+            minSelect: 0,
+            maxSelect: 1,
+            actionOnSelect: 'ADD_TO_HAND',
+            discardRestFaceDown: true,
+          },
+          onResolveEffectId: 'CORE_CHOOSE_CARDS_FROM_REVEAL',
+        });
+      }
       return { ok: true };
     }
   }

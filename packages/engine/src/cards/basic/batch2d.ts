@@ -1,10 +1,11 @@
 import { getCardDefinition } from '@seasons/game-data';
-import { bounceCardToHand, sacrificeCardInPlay } from '../../core/cardActions';
+import { bounceCardToHand } from '../../core/cardActions';
 import type {
   CardScriptRegistry,
   InterruptHandlerRegistry,
 } from '../../core/context';
-import { changeCrystals, drawCardFromDeck, gainEnergies } from '../../core/resources';
+import { addCardToHand, changeCrystals, drawCardFromDeck, gainEnergies } from '../../core/resources';
+import { requestCardRemovalWithShieldCheck } from '../../core/shieldOfZira';
 import {
   getClockwisePlayerOrder,
   getPlayerById,
@@ -69,7 +70,12 @@ export function registerBatch2DCards(
       };
     }
 
-    sacrificeCardInPlay(ctx, targetPlayer.id, cardInstanceId, 'CARD_10_SYLLAS');
+    requestCardRemovalWithShieldCheck(ctx, {
+      playerId: targetPlayer.id,
+      kind: 'SACRIFICE',
+      cardInstanceId,
+      reason: 'CARD_10_SYLLAS',
+    });
     return { ok: true };
   });
 
@@ -163,16 +169,9 @@ export function registerBatch2DCards(
     for (const pid of recipientIds) {
       const cid = assignmentRecord[pid] as string;
       const card = revealedById.get(cid)!;
-      const player = getPlayerById(ctx.state, pid);
-      card.ownerId = pid;
-      player.hand.push(card);
-      ctx.events.push({
-        type: 'CARD_DRAWN',
-        playerId: pid,
-        cardInstanceId: card.instanceId,
-        cardId: card.cardId,
+      addCardToHand(ctx, pid, card, `CARD_12_${task.sourceCardInstanceId ?? 'NARIA'}`, {
+        emitDrawEvent: true,
         kept: true,
-        source: `CARD_12_${task.sourceCardInstanceId ?? 'NARIA'}`,
       });
     }
 

@@ -1,3 +1,4 @@
+import { registerCardActionsShieldContinuations } from '../core/cardActions';
 import {
   defaultCardRegistry,
   defaultInterruptRegistry,
@@ -11,6 +12,10 @@ import { registerBatch2ACards } from './basic/batch2a';
 import { registerBatch2BCards } from './basic/batch2b';
 import { registerBatch2CCards } from './basic/batch2c';
 import { registerBatch2DCards } from './basic/batch2d';
+import { registerBatchEkACards } from './enchantedKingdom/batchEkA';
+import { registerBatchEkBCards } from './enchantedKingdom/batchEkB';
+import { registerBatchEkCCards } from './enchantedKingdom/batchEkC';
+import { registerBatchEkDCards } from './enchantedKingdom/batchEkD';
 
 /**
  * 注册全部 01–30 学徒牌组脚本及其专属中断处理器。
@@ -38,6 +43,20 @@ export function registerAllArchmageCards(
 }
 
 /**
+ * 注册扩展 1《魔法王国》#51–#70 全部 20 张力量卡牌脚本及其专属中断处理器。
+ */
+export function registerAllEnchantedKingdomCards(
+  cardRegistry: CardScriptRegistry = defaultCardRegistry,
+  interruptRegistry: InterruptHandlerRegistry = defaultInterruptRegistry,
+): void {
+  registerCardActionsShieldContinuations();
+  registerBatchEkACards(cardRegistry, interruptRegistry);
+  registerBatchEkBCards(cardRegistry, interruptRegistry);
+  registerBatchEkCCards(cardRegistry, interruptRegistry);
+  registerBatchEkDCards(cardRegistry, interruptRegistry);
+}
+
+/**
  * 注册完整基础版 01–50 全部 50 张力量卡牌脚本。
  */
 export function registerAllBaseGameCards(
@@ -48,5 +67,6 @@ export function registerAllBaseGameCards(
   registerAllArchmageCards(cardRegistry, interruptRegistry);
 }
 
-// 默认全局注册表在模块加载时自动注册基础版 01–50 全部卡牌脚本
+// 默认全局注册表在模块加载时自动注册基础版 01–50 与扩展 1 #51–#70 全部卡牌脚本
 registerAllBaseGameCards(defaultCardRegistry, defaultInterruptRegistry);
+registerAllEnchantedKingdomCards(defaultCardRegistry, defaultInterruptRegistry);

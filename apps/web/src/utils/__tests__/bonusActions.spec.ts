@@ -98,6 +98,7 @@ describe('bonusActions helpers', () => {
       ENHANCED_TRANSMUTATION: 0,
       INCREASE_SUMMONING_GAUGE: 2,
       ENHANCED_DRAW: 0,
+      OLAF_DRAW_CARD: 0,
     });
 
     expect(countTurnBonusUsage(logs, 1, 'p1')).toEqual({
@@ -105,6 +106,7 @@ describe('bonusActions helpers', () => {
       ENHANCED_TRANSMUTATION: 1,
       INCREASE_SUMMONING_GAUGE: 0,
       ENHANCED_DRAW: 0,
+      OLAF_DRAW_CARD: 0,
     });
   });
 

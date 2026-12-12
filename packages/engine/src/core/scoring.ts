@@ -1,7 +1,9 @@
 import {
   HAND_PENALTY_PER_CARD,
+  SAT_05_HAND_BONUS_PER_CARD,
   getBonusActionPenalty,
   getCardDefinition,
+  getSpecialAbilityTokenDefinition,
 } from '@seasons/game-data';
 import type { ActionContext } from './context';
 import { drainPendingTriggers, enqueueEventListeners } from './eventBus';
@@ -9,9 +11,10 @@ import type { FinalPlayerScore } from './state';
 
 /**
  * 执行终局算分与平局决胜：
- * 1. 先触发全部 GAME_END_SCORING 终局结算类卡牌（#19 头盔 / #45 魔灯 / #46 封印宝箱等）
+ * 1. 先触发全部 GAME_END_SCORING 终局结算类卡牌（#19 头盔 / #45 魔灯 / #46 封印宝箱 / #62 远古宝石等）
  * 2. 按官方公式汇总每位玩家的最终声望点：
- *    totalPrestige = crystals + Σ(inPlay.prestigePoints) + endGameBonus - hand.length * 5 - bonusPenalty
+ *    totalPrestige = crystals + Σ(inPlay.prestigePoints) + endGameBonus + specialAbilityBonus - handPenalty - bonusPenalty
+ *    注：#68 篡位者渡鸦永远按 card.cardId（2 分）计声望；SAT_05 将残余手牌改为 +3/张（handPenalty = 0）。
  * 3. 平局决胜：先比 totalPrestige，再比 inPlay.length；若仍相等则共享胜利。
  */
 export function finalizeGameScoring(ctx: ActionContext): void {
@@ -26,10 +29,29 @@ export function finalizeGameScoring(ctx: ActionContext): void {
       0,
     );
     const endGameBonus = ctx.state.endGameBonuses[player.id] ?? 0;
-    const handPenalty = player.hand.length * HAND_PENALTY_PER_CARD;
+
+    let handPenalty = player.hand.length * HAND_PENALTY_PER_CARD;
+    let specialAbilityBonus = 0;
+
+    if (player.specialAbilityTokenId === 'SAT_05') {
+      // SAT_05 永久常时：终局每张残留手牌改为 +3 声望（替代 -5 扣分）
+      handPenalty = 0;
+      specialAbilityBonus = player.hand.length * SAT_05_HAND_BONUS_PER_CARD;
+    } else if (player.specialAbilityTokenId && player.specialAbilityTokenUsed) {
+      const tokenDef = getSpecialAbilityTokenDefinition(player.specialAbilityTokenId);
+      if (typeof tokenDef.prestigeModifier === 'number') {
+        specialAbilityBonus = tokenDef.prestigeModifier;
+      }
+    }
+
     const bonusPenalty = getBonusActionPenalty(player.bonusesUsed);
     const totalPrestige =
-      player.crystals + cardPrestige + endGameBonus - handPenalty - bonusPenalty;
+      player.crystals +
+      cardPrestige +
+      endGameBonus +
+      specialAbilityBonus -
+      handPenalty -
+      bonusPenalty;
 
     return {
       playerId: player.id,
@@ -37,6 +59,7 @@ export function finalizeGameScoring(ctx: ActionContext): void {
       crystals: player.crystals,
       cardPrestige,
       endGameBonus,
+      specialAbilityBonus,
       handPenalty,
       bonusPenalty,
       cardsInPlayCount: player.inPlay.length,

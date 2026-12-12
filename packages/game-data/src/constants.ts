@@ -18,8 +18,18 @@ export const MAX_SUMMONING_GAUGE = 15;
 export const MAX_BONUSES_PER_GAME = 3;
 
 export const FINITE_ENERGY_STOCKPILE_PER_ELEMENT = 16;
+export const EK_EXTRA_ENERGY_STOCKPILE_PER_ELEMENT = 4;
+export const EK_FINITE_ENERGY_STOCKPILE_PER_ELEMENT =
+  FINITE_ENERGY_STOCKPILE_PER_ELEMENT + EK_EXTRA_ENERGY_STOCKPILE_PER_ELEMENT;
 
 export const HAND_PENALTY_PER_CARD = 5;
+export const SAT_05_HAND_BONUS_PER_CARD = 3;
+
+export function getEnergyStockpilePerElement(expansions?: readonly string[]): number {
+  return expansions?.includes('ENCHANTED_KINGDOM')
+    ? EK_FINITE_ENERGY_STOCKPILE_PER_ELEMENT
+    : FINITE_ENERGY_STOCKPILE_PER_ELEMENT;
+}
 
 export const MONTHS_PER_SEASON = 3;
 export const MONTHS_PER_YEAR = 12;

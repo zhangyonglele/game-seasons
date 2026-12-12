@@ -191,6 +191,11 @@ export function WaitingTableView({
                 <span className={`px-2.5 py-0.5 rounded-full font-bold border ${diffMeta.badgeClass}`}>
                   {diffMeta.label} · {diffMeta.cardsLabel}
                 </span>
+                {(room.config.expansions ?? []).includes('ENCHANTED_KINGDOM') && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-bold bg-indigo-500/20 text-indigo-200 border border-indigo-400/40">
+                    ✦ 魔法王国
+                  </span>
+                )}
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-900/90 text-slate-300 border border-slate-700/80">
                   <Clock className="w-3 h-3 text-violet-300" />
                   {formatClockLabel(room.turnClockInitialSec, room.turnClockIncrementSec)}
@@ -204,21 +209,49 @@ export function WaitingTableView({
               </div>
 
               {isHost && room.status === 'WAITING' && (
-                <div className="flex items-center gap-2">
+                <div className="flex items-center flex-wrap gap-2">
                   <select
                     value={room.config.difficulty}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextDiff = e.target.value as GameDifficulty;
                       onUpdateConfig({
                         ...room.config,
-                        difficulty: e.target.value as GameDifficulty,
-                      })
-                    }
+                        difficulty: nextDiff,
+                        expansions:
+                          nextDiff === 'APPRENTICE' ? [] : (room.config.expansions ?? []),
+                      });
+                    }}
                     className="rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1 text-xs font-semibold text-slate-200 focus:outline-none focus:border-amber-400"
                   >
                     <option value="APPRENTICE">学徒预设</option>
                     <option value="MAGICIAN">魔法师轮抽</option>
                     <option value="ARCHMAGE">大法师全卡</option>
                   </select>
+                  {room.config.difficulty !== 'APPRENTICE' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const hasEk = (room.config.expansions ?? []).includes('ENCHANTED_KINGDOM');
+                        onUpdateConfig({
+                          ...room.config,
+                          expansions: hasEk ? [] : ['ENCHANTED_KINGDOM'],
+                          enchantmentMode: hasEk
+                            ? 'NONE'
+                            : room.config.enchantmentMode === 'NONE'
+                              ? 'RANDOM'
+                              : (room.config.enchantmentMode ?? 'RANDOM'),
+                          enableSpecialAbilityTokens: !hasEk,
+                        });
+                      }}
+                      className={`rounded-lg px-2.5 py-1 text-xs font-bold border cursor-pointer transition-all ${
+                        (room.config.expansions ?? []).includes('ENCHANTED_KINGDOM')
+                          ? 'bg-indigo-500/25 border-indigo-400 text-indigo-100'
+                          : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'
+                      }`}
+                    >
+                      ✦ 魔法王国
+                    </button>
+                  )}
                   <select
                     value={room.config.playerCount}
                     onChange={(e) =>

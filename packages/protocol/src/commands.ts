@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SpecialAbilityTokenIdSchema } from './config';
 
 export const ElementTypeSchema = z.enum(['water', 'earth', 'fire', 'air']);
 export const SeasonSchema = z.enum(['winter', 'spring', 'summer', 'autumn']);
@@ -9,6 +10,7 @@ export const BonusActionTypeSchema = z.enum([
   'ENHANCED_TRANSMUTATION',
   'INCREASE_SUMMONING_GAUGE',
   'ENHANCED_DRAW',
+  'OLAF_DRAW_CARD',
 ]);
 
 export const InterruptTypeSchema = z.enum([
@@ -25,6 +27,15 @@ export const InterruptTypeSchema = z.enum([
   'CHOOSE_TEMPORAL_SHIFT',
   'CHOOSE_OPPONENT_TARGET',
   'RESOLVE_SIMULTANEOUS_TRIGGERS',
+  // ---- Expansion 1: Enchanted Kingdom ----
+  'CONFIRM_SHIELD_OF_ZIRA',
+  'CHOOSE_STEADFAST_DIE_OPTION',
+  'RESOLVE_DECK_SEARCH_KEEP_OR_RETRY',
+  'REORDER_TOP_DECK_CARDS',
+  'CHOOSE_RAVEN_TARGET',
+  'CHOOSE_MULTI_DISCARD_FOR_REDRAW',
+  'CHOOSE_DISCARD_HAND_CARD',
+  'CHOOSE_STEAL_ENERGY',
 ]);
 export type InterruptType = z.infer<typeof InterruptTypeSchema>;
 
@@ -51,6 +62,8 @@ export const SummonPaymentPlanSchema = z.object({
   chosenElements: z.array(ElementTypeSchema).optional(),
   /** 使用 #20 财富之手减费时，指定减免哪些元素 */
   reducedElements: z.array(ElementTypeSchema).optional(),
+  /** EK_05 自然之灵附加的 1 枚任意元素费用槽位（未传时由引擎自动分配） */
+  anyEnergySlots: z.array(EnergySourceSlotSchema).optional(),
 });
 export type SummonPaymentPlan = z.infer<typeof SummonPaymentPlanSchema>;
 
@@ -70,10 +83,24 @@ export const PlayerCommandSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     ...BaseCommandFields,
+    type: z.literal('ELEMENTAL_CONSTRUCTION_SUBMIT'),
+    selectedCardInstanceIds: z.array(z.string().min(1)).length(9),
+  }),
+  z.object({
+    ...BaseCommandFields,
     type: z.literal('SPLIT_LIBRARIES'),
-    year1: z.tuple([z.string().min(1), z.string().min(1), z.string().min(1)]),
-    year2: z.tuple([z.string().min(1), z.string().min(1), z.string().min(1)]),
-    year3: z.tuple([z.string().min(1), z.string().min(1), z.string().min(1)]),
+    year1: z.array(z.string().min(1)).min(3).max(4),
+    year2: z.array(z.string().min(1)).min(3).max(4),
+    year3: z.array(z.string().min(1)).min(3).max(4),
+  }),
+  z.object({
+    ...BaseCommandFields,
+    type: z.literal('PICK_SPECIAL_ABILITY_TOKEN'),
+    tokenId: SpecialAbilityTokenIdSchema,
+  }),
+  z.object({
+    ...BaseCommandFields,
+    type: z.literal('CANCEL_TOKEN_PICK_LOCK'),
   }),
   z.object({
     ...BaseCommandFields,
@@ -116,6 +143,16 @@ export const PlayerCommandSchema = z.discriminatedUnion('type', [
     /** 仅 EXCHANGE_ENERGY 时必填：2 枚弃置来源与 2 枚换入目标元素 */
     exchangeOut: z.tuple([EnergySourceSlotSchema, EnergySourceSlotSchema]).optional(),
     exchangeIn: z.tuple([ElementTypeSchema, ElementTypeSchema]).optional(),
+  }),
+  z.object({
+    ...BaseCommandFields,
+    type: z.literal('USE_SPECIAL_ABILITY_TOKEN'),
+    payload: z.record(z.unknown()).optional(),
+  }),
+  z.object({
+    ...BaseCommandFields,
+    type: z.literal('USE_ENCHANTMENT_ACTION'),
+    action: z.literal('VISION_DISCARD_TOP'),
   }),
   z.object({
     ...BaseCommandFields,

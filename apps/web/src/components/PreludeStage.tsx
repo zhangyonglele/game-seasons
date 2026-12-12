@@ -1,5 +1,10 @@
 import type { CardInstance, GameState } from '@seasons/engine';
-import { getCardDefinition } from '@seasons/game-data';
+import {
+  getCardDefinition,
+  getEnchantmentDefinition,
+  getSpecialAbilityTokenDefinition,
+  type SpecialAbilityTokenId,
+} from '@seasons/game-data';
 import { ArrowRight, ArrowRightLeft, BookOpen, Bot, CheckCircle2, GripVertical, Layers, Sparkles, Wand2 } from 'lucide-react';
 import {
   useCallback,
@@ -195,9 +200,20 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     return set;
   }, [flights]);
 
+  const splitSize: 3 | 4 = prelude?.splitSize ?? 3;
+  const [selectedMultiIds, setSelectedMultiIds] = useState<string[]>([]);
+  const [selectedTokenId, setSelectedTokenId] = useState<SpecialAbilityTokenId | null>(null);
+
+  const isEk03FinalDiscard =
+    prelude?.mode === 'EK_03_NATURAL_SELECTION' &&
+    prelude?.naturalSelectionStage === 'FINAL_DISCARD_1';
+
   const currentPack: CardInstance[] = useMemo(
-    () => prelude?.draftPacks[viewerPlayerId] ?? [],
-    [prelude, viewerPlayerId],
+    () =>
+      isEk03FinalDiscard
+        ? (prelude?.draftedCards[viewerPlayerId] ?? [])
+        : (prelude?.draftPacks[viewerPlayerId] ?? []),
+    [prelude, viewerPlayerId, isEk03FinalDiscard],
   );
   const draftedCards: CardInstance[] = useMemo(
     () => prelude?.draftedCards[viewerPlayerId] ?? [],
@@ -274,6 +290,8 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
   // Reset local selection when player / draftRound / phase changes
   useEffect(() => {
     setSelectedDraftId(null);
+    setSelectedMultiIds([]);
+    setSelectedTokenId(null);
   }, [viewerPlayerId, prelude?.draftRound, state.phase]);
 
   // Reset split assignments only when entering PRELUDE_SPLIT, switching viewer, or the drafted card IDs actually change
@@ -488,7 +506,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     const prev = prevBucketCountsRef.current;
     const newlyCompleted: (1 | 2 | 3)[] = [];
     for (const yr of [1, 2, 3] as const) {
-      if (prev[yr] < 3 && bucketCounts[yr] === 3) {
+      if (prev[yr] < splitSize && bucketCounts[yr] === splitSize) {
         newlyCompleted.push(yr);
       }
     }
@@ -559,9 +577,11 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
 
   const assignCardToBucket = useCallback(
     (cardId: string, bucket: YearBucket) => {
-      applySplitAssignmentsWithFlight((prev) => computeSplitDropAssignments(prev, cardId, bucket));
+      applySplitAssignmentsWithFlight((prev) =>
+        computeSplitDropAssignments(prev, cardId, bucket, undefined, splitSize),
+      );
     },
-    [applySplitAssignmentsWithFlight],
+    [applySplitAssignmentsWithFlight, splitSize],
   );
 
   // ==================== 拖拽命中检测与指针事件生命周期 ====================
@@ -602,7 +622,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
       const countInTarget = Object.entries(currAssign).filter(
         ([id, b]) => b === targetBucket && id !== draggedCardId,
       ).length;
-      if (countInTarget < 3) {
+      if (countInTarget < splitSize) {
         return { bucket: targetBucket, canDrop: true, isFull: false, swapTargetCardId: null };
       }
 
@@ -628,7 +648,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
         swapTargetCardId: swapId,
       };
     },
-    [],
+    [splitSize],
   );
 
   const handleSplitCardPointerDown = useCallback(
@@ -791,6 +811,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
               pending.card.instanceId,
               finalTarget.bucket,
               finalTarget.swapTargetCardId,
+              splitSize,
             ),
           { overrideStartRects },
         );
@@ -836,6 +857,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     mySubmitted,
     isBotTurn,
     soundEnabled,
+    splitSize,
     setHoveredCard,
     resolveSplitDropTarget,
     applySplitAssignmentsWithFlight,
@@ -884,9 +906,295 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     />
   );
 
-  // ==================== 阶段 1：序章 9 选 9 轮抽 ====================
+  const activeEnchantment = state.board.activeEnchantmentId
+    ? getEnchantmentDefinition(state.board.activeEnchantmentId)
+    : null;
+
+  const ekContextStrip =
+    activeEnchantment || viewerPlayer.specialAbilityCandidates.length > 0 ? (
+      <div className="rounded-2xl border border-violet-500/35 bg-violet-950/30 px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        {activeEnchantment && (
+          <div className="flex items-start gap-2.5">
+            <span className="px-2 py-0.5 rounded-lg bg-violet-500/25 border border-violet-400/50 text-[11px] font-extrabold text-violet-200 shrink-0">
+              全局结界 #{activeEnchantment.numberInSet} · {activeEnchantment.nameZh}
+            </span>
+            <span className="text-xs text-violet-100/90 leading-snug">
+              {activeEnchantment.summaryZh}
+            </span>
+          </div>
+        )}
+        {state.phase !== 'PRELUDE_TOKEN_PICK' && viewerPlayer.specialAbilityCandidates.length > 0 && (
+          <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+            <span className="text-[11px] font-bold text-amber-200/90">你的 3 枚备选能力标记：</span>
+            {viewerPlayer.specialAbilityCandidates.map((tid) => {
+              const tdef = getSpecialAbilityTokenDefinition(tid);
+              return (
+                <span
+                  key={tid}
+                  title={`#${tdef.tokenNumber} ${tdef.summaryZh}（终局修正：${tdef.prestigeModifier === 'HAND_CARD_PLUS_3' ? '常时 手牌+3/张' : `${tdef.prestigeModifier >= 0 ? '+' : ''}${tdef.prestigeModifier}`}）`}
+                  className="px-2 py-0.5 rounded-lg bg-amber-500/15 border border-amber-400/35 text-[11px] font-semibold text-amber-100"
+                >
+                  #{tdef.tokenNumber}{' '}
+                  {tdef.prestigeModifier === 'HAND_CARD_PLUS_3'
+                    ? '手牌+3'
+                    : `${tdef.prestigeModifier >= 0 ? '+' : ''}${tdef.prestigeModifier}分`}
+                </span>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    ) : null;
+
+  // ==================== 阶段 3（扩展 1）：个人特殊能力标记秘密 3 选 1 ====================
+  if (state.phase === 'PRELUDE_TOKEN_PICK') {
+    const myLockedToken = prelude.pendingTokenPicks?.[viewerPlayerId] ?? null;
+    const candidates = viewerPlayer.specialAbilityCandidates;
+
+    const handleLockToken = () => {
+      if (!selectedTokenId || myLockedToken) return;
+      playCardDraftLock(soundEnabled, 'pick');
+      sendCommand({
+        playerId: viewerPlayerId,
+        type: 'PICK_SPECIAL_ABILITY_TOKEN',
+        tokenId: selectedTokenId,
+      });
+    };
+
+    const handleCancelTokenLock = () => {
+      playCardSelectTick(soundEnabled);
+      sendCommand({ playerId: viewerPlayerId, type: 'CANCEL_TOKEN_PICK_LOCK' });
+    };
+
+    return (
+      <div
+        ref={scrollContainerRef}
+        className="flex-1 min-h-0 flex flex-col gap-4 p-4 overflow-y-auto"
+      >
+        {ekContextStrip}
+        <div className="rounded-2xl border border-amber-400/40 bg-slate-900/90 px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-lg">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-violet-500/25 text-violet-200 border border-violet-400/50">
+                <Sparkles className="w-3.5 h-3.5" />
+                扩展 1 · 个人特殊能力标记（秘密 3 选 1）
+              </span>
+            </div>
+            <p className="text-xs text-slate-300">
+              当前操作：<strong className="text-white">{viewerPlayer.name}</strong> ·
+              选择 1 枚嵌入你的个人面板，全员锁定后同步公开并开启三年锦标赛。
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {turnOrderEntries.map((orderEntry) => {
+              const p = orderEntry.player;
+              const locked = Boolean(prelude.pendingTokenPicks?.[p.id]);
+              return (
+                <span
+                  key={p.id}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold border ${
+                    locked
+                      ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
+                      : 'bg-slate-800/80 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {locked && <CheckCircle2 className="w-3.5 h-3.5" />}
+                  {p.name} · {locked ? '已锁定' : '挑选标记中'}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 max-w-5xl w-full mx-auto my-2">
+          {candidates.map((tid) => {
+            const def = getSpecialAbilityTokenDefinition(tid);
+            const isSelected = (myLockedToken ?? selectedTokenId) === tid;
+            const modLabel =
+              def.prestigeModifier === 'HAND_CARD_PLUS_3'
+                ? '常时 · 残余手牌 +3 分/张'
+                : `使用后终局修正：${def.prestigeModifier >= 0 ? '+' : ''}${def.prestigeModifier} 声望`;
+            return (
+              <button
+                key={tid}
+                type="button"
+                disabled={Boolean(myLockedToken) || isBotTurn}
+                onClick={() => {
+                  playCardSelectTick(soundEnabled);
+                  setSelectedTokenId(tid);
+                }}
+                className={`rounded-2xl border p-5 text-left transition-all flex flex-col justify-between gap-4 cursor-pointer ${
+                  isSelected
+                    ? 'bg-violet-500/20 border-amber-400 ring-2 ring-amber-400/60 shadow-xl shadow-amber-500/15 -translate-y-0.5'
+                    : 'bg-slate-900/85 border-slate-700/80 hover:border-violet-400/60 hover:bg-slate-800/90'
+                }`}
+              >
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="px-2.5 py-1 rounded-xl bg-amber-500/20 border border-amber-400/40 text-xs font-extrabold text-amber-200">
+                      能力标记 #{def.tokenNumber}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-lg text-[11px] font-bold border ${
+                        def.isPermanentPassive
+                          ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                          : typeof def.prestigeModifier === 'number' && def.prestigeModifier > 0
+                            ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                            : typeof def.prestigeModifier === 'number' && def.prestigeModifier < 0
+                              ? 'bg-rose-500/20 border-rose-400/50 text-rose-200'
+                              : 'bg-slate-700/60 border-slate-600 text-slate-200'
+                      }`}
+                    >
+                      {def.isPermanentPassive ? '永久常时' : '全场限 1 次'}
+                    </span>
+                  </div>
+                  <p className="text-sm font-bold text-white leading-relaxed">{def.summaryZh}</p>
+                </div>
+
+                <div className="pt-3 border-t border-slate-700/70 flex items-center justify-between text-xs">
+                  <span className="text-amber-300 font-bold">{modLabel}</span>
+                  {isSelected && (
+                    <span className="text-emerald-300 font-extrabold inline-flex items-center gap-1">
+                      <CheckCircle2 className="w-4 h-4" /> 已选中
+                    </span>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex justify-center gap-3">
+          {myLockedToken ? (
+            <button
+              type="button"
+              onClick={handleCancelTokenLock}
+              className="px-5 py-2.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-200 border border-amber-400/40 cursor-pointer"
+            >
+              取消锁定并重选
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!selectedTokenId || isBotTurn}
+              onClick={handleLockToken}
+              className="px-7 py-3 rounded-xl text-sm font-extrabold bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 text-slate-950 disabled:opacity-40 hover:brightness-110 shadow-lg shadow-amber-500/20 cursor-pointer"
+            >
+              锁定所选能力标记
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== 阶段 1A（EK_01）：元素构筑 18 选 9 ====================
+  if (state.phase === 'PRELUDE_DRAFT' && prelude.mode === 'EK_01_SELECT_9_OF_18') {
+    const myLockedMulti = prelude.pendingMultiSelectPicks?.[viewerPlayerId] ?? null;
+    const effectiveSelected = myLockedMulti ?? selectedMultiIds;
+    const selectedSet = new Set(effectiveSelected);
+
+    const toggleCard = (id: string) => {
+      if (myLockedMulti || isBotTurn) return;
+      playCardSelectTick(soundEnabled);
+      setSelectedMultiIds((prev) => {
+        if (prev.includes(id)) return prev.filter((x) => x !== id);
+        if (prev.length >= 9) return prev;
+        return [...prev, id];
+      });
+    };
+
+    const handleSubmitMulti = () => {
+      if (selectedMultiIds.length !== 9 || myLockedMulti) return;
+      playCardDraftLock(soundEnabled, 'pick');
+      sendCommand({
+        playerId: viewerPlayerId,
+        type: 'ELEMENTAL_CONSTRUCTION_SUBMIT',
+        selectedCardInstanceIds: selectedMultiIds,
+      });
+    };
+
+    return (
+      <div
+        ref={scrollContainerRef}
+        className="flex-1 min-h-0 flex flex-col gap-4 p-4 overflow-y-auto"
+      >
+        {ekContextStrip}
+        <div className="rounded-2xl border border-violet-400/40 bg-slate-900/90 px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-violet-500/25 text-violet-200 border border-violet-400/50">
+              <Sparkles className="w-3.5 h-3.5" />
+              元素构筑 · 从 18 张牌中自选 9 张（已选 {effectiveSelected.length} / 9）
+            </span>
+            <p className="text-xs text-slate-300">
+              当前操作：<strong className="text-white">{viewerPlayer.name}</strong> · 未选中的 9 张牌将洗回公共抽牌堆。
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {myLockedMulti ? (
+              <button
+                type="button"
+                onClick={() => sendCommand({ playerId: viewerPlayerId, type: 'DRAFT_CANCEL_LOCK' })}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-800 text-amber-200 border border-amber-400/40 cursor-pointer"
+              >
+                取消锁定
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={isBotTurn}
+                  onClick={() => setSelectedMultiIds(currentPack.slice(0, 9).map((c) => c.instanceId))}
+                  className="px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+                >
+                  快速选前 9 张
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedMultiIds.length !== 9 || isBotTurn}
+                  onClick={handleSubmitMulti}
+                  className="px-5 py-2 rounded-xl text-xs font-extrabold bg-gradient-to-r from-violet-500 to-amber-400 text-slate-950 disabled:opacity-40 cursor-pointer"
+                >
+                  锁定 9 张构筑 ({selectedMultiIds.length}/9)
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap justify-center gap-3 pb-4">
+          {currentPack.map((card) => (
+            <PowerCard
+              key={card.instanceId}
+              cardId={card.cardId}
+              instance={card}
+              playerCount={state.config.playerCount}
+              useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+              selected={selectedSet.has(card.instanceId)}
+              actionable={!myLockedMulti && !isBotTurn && (selectedSet.has(card.instanceId) || effectiveSelected.length < 9)}
+              onClick={() => toggleCard(card.instanceId)}
+            />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== 阶段 1B：序章轮抽（标准 9 选 9 / EK_02 12 选 12 / EK_03 自然选择） ====================
   if (state.phase === 'PRELUDE_DRAFT') {
     const myLockedId = prelude.pendingDraftPicks[viewerPlayerId];
+    const isDiscardStep =
+      prelude.mode === 'EK_03_NATURAL_SELECTION' &&
+      (prelude.naturalSelectionStage === 'INITIAL_DISCARD_1' ||
+        prelude.naturalSelectionStage === 'FINAL_DISCARD_1');
+    const totalDraftChoices =
+      prelude.mode === 'EK_02_DRAFT_12'
+        ? 11
+        : prelude.mode === 'EK_03_NATURAL_SELECTION'
+          ? 9
+          : 8;
 
     const handleConfirmDraftPick = () => {
       if (!selectedDraftId || myLockedId !== null) return;
@@ -910,29 +1218,58 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
         ref={scrollContainerRef}
         className="flex-1 min-h-0 flex flex-col gap-4 p-4 overflow-y-auto"
       >
+        {ekContextStrip}
         {/* 顶部轮抽进度横幅 */}
-        <div className="rounded-2xl border border-amber-400/35 bg-slate-900/90 px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-lg">
+        <div
+          className={`rounded-2xl border px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-lg ${
+            isDiscardStep
+              ? 'border-rose-400/50 bg-rose-950/35'
+              : 'border-amber-400/35 bg-slate-900/90'
+          }`}
+        >
           <div className="space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-amber-500/20 text-amber-200 border border-amber-400/40">
-                <Sparkles className="w-3.5 h-3.5" />
-                序章 · 9 选 9 力量卡牌轮抽
-              </span>
               <span
-                key={`round-${prelude.draftRound}`}
-                className="text-xs font-bold text-slate-200 px-2 py-0.5 rounded-lg bg-slate-800/80 border border-slate-700/80 bonus-banner-enter"
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-extrabold border ${
+                  isDiscardStep
+                    ? 'bg-rose-500/25 text-rose-200 border-rose-400/50'
+                    : 'bg-amber-500/20 text-amber-200 border-amber-400/40'
+                }`}
               >
-                第 {prelude.draftRound} / 8 轮选牌（第 9 张自动收入）
+                <Sparkles className="w-3.5 h-3.5" />
+                {isDiscardStep
+                  ? prelude.naturalSelectionStage === 'INITIAL_DISCARD_1'
+                    ? '自然选择 · 首轮先选 1 张弃置（11 → 10）'
+                    : '自然选择 · 终轮选 1 张已选牌弃置（10 → 9）'
+                  : prelude.mode === 'EK_02_DRAFT_12'
+                    ? '进阶体验 · 12 选 12 力量卡牌轮抽'
+                    : '序章 · 力量卡牌轮抽'}
               </span>
+              {!isDiscardStep && (
+                <span
+                  key={`round-${prelude.draftRound}`}
+                  className="text-xs font-bold text-slate-200 px-2 py-0.5 rounded-lg bg-slate-800/80 border border-slate-700/80 bonus-banner-enter"
+                >
+                  第 {prelude.draftRound} / {totalDraftChoices} 轮选牌（最后 1 张自动收入）
+                </span>
+              )}
             </div>
             <p className="text-xs text-slate-300 flex items-center gap-1.5 flex-wrap">
               当前操作：<strong className="text-white">{viewerPlayer.name}</strong>
               <span className="text-slate-500">·</span>
-              选定 1 张后，其余牌包顺时针传给
-              <strong className="text-sky-300 inline-flex items-center gap-1">
-                <ArrowRight className="w-3 h-3" />
-                {nextClockwisePlayer.name}
-              </strong>
+              {isDiscardStep ? (
+                <span className="text-rose-200 font-semibold">
+                  注意：本步选中的卡牌将被<strong>暗置弃入弃牌堆</strong>，请挑选你不想要的那 1 张！
+                </span>
+              ) : (
+                <>
+                  选定 1 张后，其余牌包顺时针传给
+                  <strong className="text-sky-300 inline-flex items-center gap-1">
+                    <ArrowRight className="w-3 h-3" />
+                    {nextClockwisePlayer.name}
+                  </strong>
+                </>
+              )}
             </p>
           </div>
 
@@ -1152,16 +1489,19 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     );
   }
 
-  // ==================== 阶段 2：三年藏书 3+3+3 分堆 ====================
+  // ==================== 阶段 2：三年藏书分堆（3+3+3 或 EK_02 的 4+4+4） ====================
   const isReadyToSubmit =
-    !mySubmitted && bucketCounts[1] === 3 && bucketCounts[2] === 3 && bucketCounts[3] === 3;
+    !mySubmitted &&
+    bucketCounts[1] === splitSize &&
+    bucketCounts[2] === splitSize &&
+    bucketCounts[3] === splitSize;
 
   const handleAutoFill = () => {
     if (mySubmitted) return;
     applySplitAssignmentsWithFlight(() => {
       const next: Record<string, YearBucket> = {};
       draftedCards.forEach((c, idx) => {
-        next[c.instanceId] = (Math.floor(idx / 3) + 1) as 1 | 2 | 3;
+        next[c.instanceId] = (Math.floor(idx / splitSize) + 1) as 1 | 2 | 3;
       });
       return next;
     });
@@ -1181,15 +1521,15 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     const y1 = draftedCards.filter((c) => assignments[c.instanceId] === 1).map((c) => c.instanceId);
     const y2 = draftedCards.filter((c) => assignments[c.instanceId] === 2).map((c) => c.instanceId);
     const y3 = draftedCards.filter((c) => assignments[c.instanceId] === 3).map((c) => c.instanceId);
-    if (y1.length !== 3 || y2.length !== 3 || y3.length !== 3) return;
+    if (y1.length !== splitSize || y2.length !== splitSize || y3.length !== splitSize) return;
     setHoveredCard(null);
     playCardDraftLock(soundEnabled, 'split');
     sendCommand({
       playerId: viewerPlayerId,
       type: 'SPLIT_LIBRARIES',
-      year1: [y1[0]!, y1[1]!, y1[2]!],
-      year2: [y2[0]!, y2[1]!, y2[2]!],
-      year3: [y3[0]!, y3[1]!, y3[2]!],
+      year1: y1,
+      year2: y2,
+      year3: y3,
     });
   };
 
@@ -1202,13 +1542,14 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
       ref={scrollContainerRef}
       className="flex-1 min-h-0 flex flex-col gap-4 p-4 overflow-y-auto"
     >
+      {ekContextStrip}
       {/* 顶部藏书分堆横幅 */}
       <div className="rounded-2xl border border-emerald-400/35 bg-slate-900/90 px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-lg">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">
               <BookOpen className="w-3.5 h-3.5" />
-              序章 · 构筑三年藏书（3 + 3 + 3）
+              序章 · 构筑三年藏书（{splitSize} + {splitSize} + {splitSize}）
             </span>
             <span className="inline-flex items-center gap-1.5 text-xs text-slate-300">
               当前操作：<strong className="text-white">{viewerPlayer.name}</strong>
@@ -1403,7 +1744,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
                       <button
                         key={yr}
                         type="button"
-                        disabled={bucketCounts[yr] >= 3 || isBotTurn}
+                        disabled={bucketCounts[yr] >= splitSize || isBotTurn}
                         onClick={() => assignCardToBucket(card.instanceId, yr)}
                         className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-800 border border-slate-600 hover:border-amber-400 hover:text-amber-200 disabled:opacity-30 transition-colors cursor-pointer disabled:cursor-not-allowed"
                       >
@@ -1484,7 +1825,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
             isDropHovered && hoverDropTarget?.isFull && !hoverDropTarget.canDrop,
           );
           const isDragCandidate = Boolean(
-            activeDrag && activeDrag.sourceBucket !== col.year && colCards.length < 3,
+            activeDrag && activeDrag.sourceBucket !== col.year && colCards.length < splitSize,
           );
           const canDrag = !mySubmitted && !isBotTurn;
 
@@ -1501,7 +1842,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
               key={col.year}
               data-split-drop-bucket={col.year}
               className={`rounded-2xl border p-4 flex flex-col gap-3 transition-all duration-200 ${colBorderCls} ${
-                isFlashingComplete && colCards.length === 3 ? 'prelude-bucket-complete' : ''
+                isFlashingComplete && colCards.length === splitSize ? 'prelude-bucket-complete' : ''
               }`}
             >
               <div className="flex items-center justify-between gap-2">
@@ -1522,12 +1863,12 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
                   )}
                   <span
                     className={`px-2 py-0.5 rounded-lg text-xs font-extrabold border shrink-0 transition-all duration-300 ${
-                      colCards.length === 3
+                      colCards.length === splitSize
                         ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200 scale-105'
                         : col.badge
                     }`}
                   >
-                    {colCards.length} / 3
+                    {colCards.length} / {splitSize}
                   </span>
                 </div>
               </div>

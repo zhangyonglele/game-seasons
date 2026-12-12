@@ -82,6 +82,7 @@ export function GameOverScreen({
                 <th className="px-4 py-3 text-right">水晶</th>
                 <th className="px-4 py-3 text-right">场上牌分</th>
                 <th className="px-4 py-3 text-right">终局牌加分</th>
+                <th className="px-4 py-3 text-right">能力标记</th>
                 <th className="px-4 py-3 text-right">手牌罚分</th>
                 <th className="px-4 py-3 text-right">奖励扣分</th>
                 <th className="px-4 py-3 text-right">场上牌数</th>
@@ -112,6 +113,11 @@ export function GameOverScreen({
                       {sc.cardPrestige >= 0 ? `+${sc.cardPrestige}` : sc.cardPrestige}
                     </td>
                     <td className="px-4 py-3 text-right text-emerald-300">+{sc.endGameBonus}</td>
+                    <td className="px-4 py-3 text-right text-violet-300">
+                      {(sc.specialAbilityBonus ?? 0) >= 0
+                        ? `+${sc.specialAbilityBonus ?? 0}`
+                        : sc.specialAbilityBonus}
+                    </td>
                     <td className="px-4 py-3 text-right text-rose-300">-{sc.handPenalty}</td>
                     <td className="px-4 py-3 text-right text-rose-300">-{sc.bonusPenalty}</td>
                     <td className="px-4 py-3 text-right text-slate-300">{sc.cardsInPlayCount} 张</td>

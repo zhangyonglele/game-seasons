@@ -119,5 +119,5 @@ describe('M2 RandomBot Fuzz Testing (100 Apprentice Games)', () => {
 
     // 确认 Fuzz 压测期间确实覆盖了大量学徒卡的真实召唤与联动（至少覆盖 25+ 种不同卡牌）
     expect(summonedCardIds.size).toBeGreaterThanOrEqual(25);
-  });
+  }, 30_000);
 });

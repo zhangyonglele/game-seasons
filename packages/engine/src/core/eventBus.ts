@@ -6,6 +6,7 @@ import type {
 } from './context';
 import {
   getClockwisePlayerOrder,
+  getEffectiveCardId,
   getPlayerById,
   type CardInstance,
   type PendingTriggerEntry,
@@ -21,7 +22,7 @@ function matchesEventListener(
   eventType: TriggerEventType,
   eventPayload: Record<string, unknown>,
 ): boolean {
-  const script = ctx.getCardScript(card.cardId);
+  const script = ctx.getCardScript(getEffectiveCardId(card));
   if (!script.onEvent?.[eventType]) return false;
 
   // 防止刚召唤入场的常时牌触发自身入场事件（如 #06 春神权杖、#30 杨格的遗忘花瓶）
@@ -120,7 +121,7 @@ export function executeSingleCardEventListener(
   // 若该牌在前面结算过程中已离场（被献祭/弹回），跳过
   if (!card) return;
 
-  const script = ctx.getCardScript(card.cardId);
+  const script = ctx.getCardScript(getEffectiveCardId(card));
   switch (eventType) {
     case 'CARD_SUMMONED':
       script.onEvent?.CARD_SUMMONED?.(
@@ -172,7 +173,7 @@ export function drainPendingTriggers(ctx: ActionContext): void {
 
     const stillInPlayIds = stillInPlayCards.map((c) => c.instanceId);
     const allSameCardId = stillInPlayCards.every(
-      (c) => c.cardId === stillInPlayCards[0]!.cardId,
+      (c) => getEffectiveCardId(c) === getEffectiveCardId(stillInPlayCards[0]!),
     );
 
     // 同一玩家若只有 1 张监听牌、全为同名卡（结算顺序无差异），或处于无需人工排序的 GAME_END_SCORING，直接依次结算

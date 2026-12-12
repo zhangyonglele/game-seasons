@@ -1,5 +1,9 @@
-import type { PlayerCount } from '@seasons/game-data';
-import type { GameDifficulty } from '@seasons/protocol';
+import {
+  EK_ENCHANTMENT_DEFINITIONS,
+  type EnchantmentId,
+  type PlayerCount,
+} from '@seasons/game-data';
+import type { EnchantmentMode, GameDifficulty } from '@seasons/protocol';
 import {
   Bot,
   ChevronDown,
@@ -8,6 +12,7 @@ import {
   Play,
   Shield,
   SlidersHorizontal,
+  Sparkles,
   User,
   Users,
   X,
@@ -68,6 +73,12 @@ export function LocalMatchSetupModal({
   const [finiteEnergyPool, setFiniteEnergyPool] = useState(true);
   const [hotseatPrivacyShield, setHotseatPrivacyShield] = useState(false);
   const [manualDiceRoll, setManualDiceRoll] = useState(true);
+  const [enableEK, setEnableEK] = useState(false);
+  const [enchantmentMode, setEnchantmentMode] = useState<EnchantmentMode>('RANDOM');
+  const [specifiedEnchantmentId, setSpecifiedEnchantmentId] = useState<EnchantmentId>(
+    EK_ENCHANTMENT_DEFINITIONS[0]!.id,
+  );
+  const [enableSpecialAbilityTokens, setEnableSpecialAbilityTokens] = useState(true);
   const [showAdvancedRules, setShowAdvancedRules] = useState(false);
 
   useEffect(() => {
@@ -115,6 +126,7 @@ export function LocalMatchSetupModal({
   };
 
   const handleStart = () => {
+    const ekActive = enableEK && difficulty !== 'APPRENTICE';
     onStartMatch({
       playerCount,
       difficulty,
@@ -123,6 +135,11 @@ export function LocalMatchSetupModal({
       finiteEnergyPool,
       hotseatPrivacyShield,
       manualDiceRoll,
+      expansions: ekActive ? ['ENCHANTED_KINGDOM'] : [],
+      enchantmentMode: ekActive ? enchantmentMode : 'NONE',
+      specifiedEnchantmentId:
+        ekActive && enchantmentMode === 'SPECIFIED' ? specifiedEnchantmentId : undefined,
+      enableSpecialAbilityTokens: ekActive ? enableSpecialAbilityTokens : false,
     });
   };
 
@@ -267,6 +284,91 @@ export function LocalMatchSetupModal({
                 </div>
               ))}
             </div>
+          </div>
+
+          {/* 扩展包 1：魔法王国 */}
+          <div className="rounded-2xl border border-violet-500/30 bg-violet-950/20 p-4 space-y-3">
+            <label
+              className={`flex items-start justify-between gap-3 ${
+                difficulty === 'APPRENTICE' ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  disabled={difficulty === 'APPRENTICE'}
+                  checked={enableEK && difficulty !== 'APPRENTICE'}
+                  onChange={(e) => setEnableEK(e.target.checked)}
+                  className="mt-1 accent-violet-500"
+                />
+                <div>
+                  <div className="text-xs font-extrabold text-violet-200 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-violet-300" />
+                    扩展 1：魔法王国（Enchanted Kingdom）
+                    <span className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/30 text-[10px] text-violet-200">
+                      +40 牌 · 10 结界 · 12 能力标记
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">
+                    {difficulty === 'APPRENTICE'
+                      ? '学徒预设模式仅使用固定基础牌组；切换至「魔法师」或「大法师」即可启用魔法王国。'
+                      : '混入 #51–#70 力量牌、公共能量池扩容至 20/色，并启用全局结界与个人特殊能力标记。'}
+                  </div>
+                </div>
+              </div>
+            </label>
+
+            {enableEK && difficulty !== 'APPRENTICE' && (
+              <div className="pt-2 border-t border-violet-500/20 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <div className="text-[11px] font-bold text-violet-200 mb-1.5">全局结界牌</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(['RANDOM', 'SPECIFIED', 'NONE'] as EnchantmentMode[]).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setEnchantmentMode(mode)}
+                        className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                          enchantmentMode === mode
+                            ? 'bg-violet-500/25 border-violet-400 text-violet-100'
+                            : 'bg-slate-950/60 border-slate-700 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {mode === 'RANDOM' ? '随机抽取' : mode === 'SPECIFIED' ? '指定结界' : '关闭'}
+                      </button>
+                    ))}
+                  </div>
+                  {enchantmentMode === 'SPECIFIED' && (
+                    <select
+                      value={specifiedEnchantmentId}
+                      onChange={(e) => setSpecifiedEnchantmentId(e.target.value as EnchantmentId)}
+                      className="mt-2 w-full rounded-lg bg-slate-950 border border-violet-500/40 px-2.5 py-1.5 text-xs text-violet-100 focus:outline-none focus:border-violet-400"
+                    >
+                      {EK_ENCHANTMENT_DEFINITIONS.map((ench) => (
+                        <option key={ench.id} value={ench.id}>
+                          #{ench.numberInSet} {ench.nameZh} ({ench.affectsPhase === 'PRELUDE' ? '序章' : '锦标赛'})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-slate-950/50 border border-violet-500/20 cursor-pointer self-start">
+                  <input
+                    type="checkbox"
+                    checked={enableSpecialAbilityTokens}
+                    onChange={(e) => setEnableSpecialAbilityTokens(e.target.checked)}
+                    className="mt-0.5 accent-violet-500"
+                  />
+                  <div>
+                    <div className="text-xs font-bold text-violet-100">个人特殊能力标记</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+                      序章暗抽 3 枚，分堆后秘密 3 选 1 并同步公开
+                    </div>
+                  </div>
+                </label>
+              </div>
+            )}
           </div>
 
           {/* 高级规则开关（折叠收纳，减少视觉拥挤） */}

@@ -1,14 +1,21 @@
 import { getCardDefinition } from '@seasons/game-data';
 import { EnergySourceSlotSchema, type EnergySourceSlot } from '@seasons/protocol';
-import { sacrificeCardInPlay } from '../../core/cardActions';
 import type { CardScriptRegistry, InterruptHandlerRegistry } from '../../core/context';
 import {
   canSpendEnergySlots,
   changeCrystals,
-  moveCardToDiscard,
   spendEnergySlotsToPool,
 } from '../../core/resources';
-import { getPlayerById, type PlayerState } from '../../core/state';
+import {
+  registerShieldContinuation,
+  requestBatchCardRemovalWithShieldCheck,
+  requestCardRemovalWithShieldCheck,
+} from '../../core/shieldOfZira';
+import {
+  getPlayerById,
+  isSpendableEnergyContainerCard,
+  type PlayerState,
+} from '../../core/state';
 
 function getAllSpendableSlots(player: PlayerState): EnergySourceSlot[] {
   const slots: EnergySourceSlot[] = [];
@@ -16,7 +23,7 @@ function getAllSpendableSlots(player: PlayerState): EnergySourceSlot[] {
     slots.push({ source: 'RESERVE', element: el });
   }
   for (const card of player.inPlay) {
-    if (card.cardId === 4) {
+    if (isSpendableEnergyContainerCard(card)) {
       for (const el of card.storedEnergies) {
         slots.push({ source: 'CARD', cardInstanceId: card.instanceId, element: el });
       }
@@ -104,6 +111,8 @@ export function registerBatch4ACards(
         `CARD_32_${task.sourceCardInstanceId ?? 'TREE'}`,
       );
       owner.turnFlags.canTransmuteThisTurn = true;
+      owner.turnFlags.nonDieTransmuteGranted = true;
+      owner.turnFlags.hasNonIoTransmuteSource = true;
       return { ok: true };
     }
 
@@ -133,6 +142,10 @@ export function registerBatch4ACards(
     },
   });
 
+  registerShieldContinuation('CARD_37_SKULL_REWARD', (c, p) => {
+    changeCrystals(c, p.ownerId as string, 15, p.source as string);
+  });
+
   interrupts.register('CARD_37_DRAGON_SKULL', (ctx, task, choice) => {
     const owner = getPlayerById(ctx.state, task.targetPlayerId);
     const rawIds = choice.cardInstanceIds;
@@ -159,11 +172,17 @@ export function registerBatch4ACards(
       }
     }
 
-    for (const cid of rawIds) {
-      sacrificeCardInPlay(ctx, owner.id, cid, `CARD_37_${task.sourceCardInstanceId ?? 'SKULL'}`);
-    }
-
-    changeCrystals(ctx, owner.id, 15, `CARD_37_${task.sourceCardInstanceId ?? 'SKULL'}`);
+    requestBatchCardRemovalWithShieldCheck(ctx, {
+      playerId: owner.id,
+      kind: 'SACRIFICE',
+      cardInstanceIds: rawIds,
+      reason: `CARD_37_${task.sourceCardInstanceId ?? 'SKULL'}`,
+      onAllCompleteId: 'CARD_37_SKULL_REWARD',
+      onAllCompletePayload: {
+        ownerId: owner.id,
+        source: `CARD_37_${task.sourceCardInstanceId ?? 'SKULL'}`,
+      },
+    });
     return { ok: true };
   });
 
@@ -215,6 +234,20 @@ export function registerBatch4ACards(
     },
   });
 
+  registerShieldContinuation('CARD_44_KRISS_GAIN_ENERGY', (c, p) => {
+    c.pushInterrupt({
+      type: 'CHOOSE_GAIN_ENERGY',
+      targetPlayerId: p.ownerId as string,
+      sourceCardInstanceId: p.sourceCardInstanceId as string | undefined,
+      payload: {
+        count: 4,
+        target: 'RESERVE',
+        source: `CARD_44_${(p.sourceCardInstanceId as string | undefined) ?? 'KRISS'}`,
+      },
+      onResolveEffectId: 'CORE_CHOOSE_GAIN_ENERGY',
+    });
+  });
+
   interrupts.register('CARD_44_NECROTIC_KRISS', (ctx, task, choice) => {
     const owner = getPlayerById(ctx.state, task.targetPlayerId);
     const zone = choice.zone;
@@ -229,15 +262,14 @@ export function registerBatch4ACards(
     }
 
     if (zone === 'HAND') {
-      const idx = owner.hand.findIndex((c) => c.instanceId === cardInstanceId);
-      if (idx === -1) {
+      const card = owner.hand.find((c) => c.instanceId === cardInstanceId);
+      if (!card) {
         return {
           ok: false,
           errorCode: 'INVALID_INTERRUPT_CHOICE',
           message: `Card ${cardInstanceId} is not in ${owner.id}'s hand`,
         };
       }
-      const card = owner.hand[idx]!;
       if (getCardDefinition(card.cardId).category !== 'FAMILIAR') {
         return {
           ok: false,
@@ -245,14 +277,18 @@ export function registerBatch4ACards(
           message: 'Necrotic Kriss can only discard a FAMILIAR card',
         };
       }
-      owner.hand.splice(idx, 1);
-      moveCardToDiscard(
-        ctx,
-        card,
-        owner.id,
-        true,
-        `CARD_44_${task.sourceCardInstanceId ?? 'KRISS'}`,
-      );
+      requestCardRemovalWithShieldCheck(ctx, {
+        playerId: owner.id,
+        kind: 'DISCARD_HAND',
+        cardInstanceId: card.instanceId,
+        faceUp: true,
+        reason: `CARD_44_${task.sourceCardInstanceId ?? 'KRISS'}`,
+        continuationId: 'CARD_44_KRISS_GAIN_ENERGY',
+        continuationPayload: {
+          ownerId: owner.id,
+          sourceCardInstanceId: task.sourceCardInstanceId,
+        },
+      });
     } else {
       const card = owner.inPlay.find((c) => c.instanceId === cardInstanceId);
       if (!card) {
@@ -269,25 +305,18 @@ export function registerBatch4ACards(
           message: 'Necrotic Kriss can only sacrifice a FAMILIAR card',
         };
       }
-      sacrificeCardInPlay(
-        ctx,
-        owner.id,
-        card.instanceId,
-        `CARD_44_${task.sourceCardInstanceId ?? 'KRISS'}`,
-      );
+      requestCardRemovalWithShieldCheck(ctx, {
+        playerId: owner.id,
+        kind: 'SACRIFICE',
+        cardInstanceId: card.instanceId,
+        reason: `CARD_44_${task.sourceCardInstanceId ?? 'KRISS'}`,
+        continuationId: 'CARD_44_KRISS_GAIN_ENERGY',
+        continuationPayload: {
+          ownerId: owner.id,
+          sourceCardInstanceId: task.sourceCardInstanceId,
+        },
+      });
     }
-
-    ctx.pushInterrupt({
-      type: 'CHOOSE_GAIN_ENERGY',
-      targetPlayerId: owner.id,
-      sourceCardInstanceId: task.sourceCardInstanceId,
-      payload: {
-        count: 4,
-        target: 'RESERVE',
-        source: `CARD_44_${task.sourceCardInstanceId ?? 'KRISS'}`,
-      },
-      onResolveEffectId: 'CORE_CHOOSE_GAIN_ENERGY',
-    });
     return { ok: true };
   });
 

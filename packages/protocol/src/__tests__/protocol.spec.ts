@@ -21,11 +21,48 @@ describe('packages/protocol Zod schemas', () => {
       allowSpectators: true,
       timerPreset: 'UNLIMITED',
       expansions: [],
+      enchantmentMode: 'RANDOM',
+      enableSpecialAbilityTokens: true,
     });
   });
 
-  it('defines all 13 canonical InterruptTypes from spec 05', () => {
-    expect(InterruptTypeSchema.options).toHaveLength(13);
+  it('defines all 21 InterruptTypes (13 base + 8 Enchanted Kingdom)', () => {
+    expect(InterruptTypeSchema.options).toHaveLength(21);
+  });
+
+  it('validates Expansion 1 commands and events', () => {
+    expect(
+      PlayerCommandSchema.safeParse({
+        playerId: 'p1',
+        type: 'PICK_SPECIAL_ABILITY_TOKEN',
+        tokenId: 'SAT_05',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      PlayerCommandSchema.safeParse({
+        playerId: 'p1',
+        type: 'SPLIT_LIBRARIES',
+        year1: ['c1', 'c2', 'c3', 'c4'],
+        year2: ['c5', 'c6', 'c7', 'c8'],
+        year3: ['c9', 'c10', 'c11', 'c12'],
+      }).success,
+    ).toBe(true);
+
+    expect(
+      PlayerCommandSchema.safeParse({
+        playerId: 'p1',
+        type: 'USE_ENCHANTMENT_ACTION',
+        action: 'VISION_DISCARD_TOP',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      DomainEventSchema.safeParse({
+        type: 'ENCHANTMENT_REVEALED',
+        enchantmentId: 'EK_10_VISION_OF_DESTINY',
+      }).success,
+    ).toBe(true);
   });
 
   it('validates PlayerCommand variants and rejects malformed payloads', () => {

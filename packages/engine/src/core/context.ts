@@ -50,9 +50,11 @@ export interface OpponentTaxItem {
 export interface ComputedCost {
   /** 基础能量需求（已应用减费，保证原始能量费>=1时最低钳制为1） */
   energies: Partial<Record<ElementType, number>>;
-  /** 总减免次数（来自 #20 财富之手等，需由玩家或自动策略抵扣指定元素） */
+  /** EK_05 自然之灵附加的任意元素能量需求（通常为 0 或 1） */
+  anyEnergyCost: number;
+  /** 总减免次数（来自 #20 财富之手等，需由玩家或自动策略抵扣指定元素或任意能量） */
   energyReductionCount: number;
-  /** 原始能量总数 */
+  /** 原始能量总数（含 fixed energies + anyEnergyCost） */
   originalEnergyTotal: number;
   /** 自身需支付的水晶费用（不含对手税费） */
   crystals: number;
@@ -241,6 +243,9 @@ export type BuiltinInterruptEffectId =
   | 'CORE_CHOOSE_GAIN_ENERGY'
   | 'CORE_CHOOSE_CARDS_FROM_REVEAL'
   | 'CORE_RESOLVE_SIMULTANEOUS_TRIGGERS'
-  | 'CORE_CONFIRM_DIE_OF_MALICE';
+  | 'CORE_CONFIRM_DIE_OF_MALICE'
+  | 'CORE_CONFIRM_SHIELD_OF_ZIRA'
+  | 'CORE_CHOOSE_STEADFAST_DIE_OPTION'
+  | 'CORE_CHOOSE_DISCARD_HAND_CARD';
 
 export type { InterruptType };

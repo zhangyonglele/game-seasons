@@ -67,8 +67,14 @@ export const PowerCard = memo(function PowerCard({
 
   const def = getCardDefinition(cardId);
   const text = getCardText(cardId);
+  const mimickedCardId =
+    typeof instance?.metadata?.mimickedCardId === 'number'
+      ? instance.metadata.mimickedCardId
+      : null;
+  const mimickedDef = mimickedCardId !== null ? getCardDefinition(mimickedCardId) : null;
+  const effectiveDef = mimickedDef ?? def;
   const baseCost = getBaseResourceCost(def, playerCount, useBgaBalanceErrata);
-  const timings = getEffectiveCardTimings(def, useBgaBalanceErrata);
+  const timings = getEffectiveCardTimings(effectiveDef, useBgaBalanceErrata);
   const isItem = def.category === 'ITEM';
   const isTapped = Boolean(instance?.isTapped);
 
@@ -136,7 +142,10 @@ export const PowerCard = memo(function PowerCard({
         </div>
 
         <div className="flex items-center justify-between gap-1">
-          <span className="text-[9px] text-slate-400">#{String(def.id).padStart(2, '0')}</span>
+          <span className="text-[9px] text-slate-400">
+            #{String(def.id).padStart(2, '0')}
+            {mimickedDef ? `→${mimickedDef.nameZh}` : ''}
+          </span>
           {isTapped && (
             <span className="text-[9px] px-1 rounded bg-slate-700 text-slate-300">已横置</span>
           )}
@@ -279,25 +288,60 @@ export const PowerCard = memo(function PowerCard({
         {text.summary}
       </p>
 
-      {/* 独立能量容器挂载槽（#04 水之护符 / #35 贪婪坩埚） */}
-      {hasIndependentContainer && instance && (
+      {/* 篡位者渡鸦拟态徽章 */}
+      {mimickedDef && (
+        <div className="mt-1 px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/50 text-[9px] font-bold text-violet-200 truncate shrink-0">
+          拟态：{mimickedDef.nameZh} (#{mimickedDef.id})
+        </div>
+      )}
+
+      {/* 独立能量容器挂载槽（#04 水之护符 / #35 贪婪坩埚 / #51 阿戈斯之心 / #53 仙灵巨石 / #62 远古宝石） */}
+      {(hasIndependentContainer || effectiveDef.flags?.hasIndependentEnergyContainer) && instance && (
         isHandRest ? (
           <div className="mt-1 flex items-center justify-between text-[9px] text-sky-300 bg-sky-950/60 border border-sky-400/25 -mx-0.5 px-1.5 py-0.5 rounded shrink-0">
-            <span>{def.id === 35 ? '坩埚容器' : '独立容器'}</span>
             <span>
-              {def.id === 35
+              {effectiveDef.id === 35
+                ? '坩埚容器'
+                : effectiveDef.id === 51
+                  ? '暂存土槽'
+                  : effectiveDef.id === 53
+                    ? '冻结巨石'
+                    : effectiveDef.id === 62
+                      ? '宝石锁存'
+                      : '独立容器'}
+            </span>
+            <span>
+              {effectiveDef.id === 35
                 ? `满7爆裂 (${instance.storedEnergies.length}/7)`
-                : `不计储备 (${instance.storedEnergies.length})`}
+                : effectiveDef.id === 51
+                  ? `轮末回储备 (${instance.storedEnergies.length}/1)`
+                  : effectiveDef.id === 62
+                    ? `${instance.storedEnergies.length}/3 (${instance.storedEnergies.length >= 3 ? '+35' : '-10'})`
+                    : `不计储备 (${instance.storedEnergies.length})`}
             </span>
           </div>
         ) : (
           <div className="mt-1.5 pt-1 border-t border-sky-400/30 bg-sky-950/50 -mx-1 px-1.5 py-1 rounded shrink-0">
             <div className="flex items-center justify-between text-[9px] text-sky-300 mb-0.5">
-              <span>{def.id === 35 ? '坩埚容器' : '独立容器'}</span>
               <span>
-                {def.id === 35
+                {effectiveDef.id === 35
+                  ? '坩埚容器'
+                  : effectiveDef.id === 51
+                    ? '暂存土槽'
+                    : effectiveDef.id === 53
+                      ? '冻结巨石'
+                      : effectiveDef.id === 62
+                        ? '宝石锁存'
+                        : '独立容器'}
+              </span>
+              <span>
+                {effectiveDef.id === 35
                   ? `满7爆裂 (${instance.storedEnergies.length}/7)`
-                  : `不计储备 (${instance.storedEnergies.length})`}
+                  : effectiveDef.id === 51
+                    ? `轮末回储备 (${instance.storedEnergies.length}/1)`
+                    : effectiveDef.id === 62
+                      ? `${instance.storedEnergies.length}/3 (${instance.storedEnergies.length >= 3 ? '+35' : '-10'})`
+                      : `不计储备 (${instance.storedEnergies.length})`}
               </span>
             </div>
             <div className="flex flex-wrap gap-0.5 min-h-[16px]">

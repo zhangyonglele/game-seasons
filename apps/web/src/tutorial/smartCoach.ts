@@ -1,4 +1,5 @@
 import {
+  canPlayerTransmuteNow,
   createRuleContext,
   getCardActivatability,
   getCardSummonability,
@@ -343,8 +344,16 @@ export function getLiveCoachAdvice(
   const reserveCap = getReserveCapacity(createRuleContext(state), viewer);
   const spendable = getSpendableEnergies(viewer);
 
-  const unusedStar = Boolean(selectedFace?.summonGauge && !viewer.turnFlags.dieStarUsed);
-  const unusedDraw = Boolean(selectedFace?.drawCard && !viewer.turnFlags.dieDrawUsed);
+  const unusedStar = Boolean(
+    selectedFace?.summonGauge &&
+      !viewer.turnFlags.dieStarUsed &&
+      !viewer.turnFlags.steadfastDieUsed,
+  );
+  const unusedDraw = Boolean(
+    selectedFace?.drawCard &&
+      !viewer.turnFlags.dieDrawUsed &&
+      !viewer.turnFlags.steadfastDieUsed,
+  );
 
   const summonableCards = viewer.hand.filter(
     (c) => getCardSummonability(state, viewer.id, c.instanceId).canSummon,
@@ -353,7 +362,7 @@ export function getLiveCoachAdvice(
     (c) => getCardActivatability(state, viewer.id, c.instanceId).canActivate,
   );
 
-  const canTransmute = viewer.turnFlags.canTransmuteThisTurn && spendable.length > 0;
+  const canTransmute = canPlayerTransmuteNow(state, viewer) && spendable.length > 0;
   const bestEnergyYield = spendable.reduce((max, el) => Math.max(max, chart[el]), 0);
   const isNearEndGame = state.board.year === 3 && state.board.month >= 10;
 

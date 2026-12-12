@@ -5,7 +5,9 @@ import { defaultInterruptRegistry } from './context';
 import { executeSingleCardEventListener } from './eventBus';
 import { nextRandomInt } from './prng';
 import {
+  addCardToHand,
   changeCrystals,
+  changeSummoningGauge,
   gainEnergies,
   getAvailableEnergyInPool,
   getReserveCapacity,
@@ -13,7 +15,9 @@ import {
   moveCardToDiscard,
   spendEnergySlotsToPool,
 } from './resources';
+import { requestCardRemovalWithShieldCheck } from './shieldOfZira';
 import {
+  getEffectiveCardId,
   getPlayerById,
   type CardInstance,
   type InterruptTask,
@@ -51,6 +55,15 @@ export function resolveMandatoryDieResources(ctx: ActionContext, playerId: strin
   player.turnFlags.mandatoryDieResolved = true;
   if (face.canTransmute) {
     player.turnFlags.canTransmuteThisTurn = true;
+    player.turnFlags.hasNonIoTransmuteSource = true;
+  }
+
+  // #59 伊奥的晶化器：若所选季节骰本身产出水晶（且未被坚定之骰跳过），本回合开放晶化权限
+  if (
+    face.crystals > 0 &&
+    player.inPlay.some((c) => getEffectiveCardId(c) === 59)
+  ) {
+    player.turnFlags.canTransmuteViaIoTransmuter = true;
   }
 
   if (face.crystals > 0) {
@@ -219,21 +232,40 @@ export function registerBuiltinInterruptHandlers(
     }
 
     const player = getPlayerById(ctx.state, task.targetPlayerId);
+    const restDestination = task.payload.restDestination as 'DISCARD_TOP' | 'DISCARD_BOTTOM' | undefined;
+    const unselectedToBottom: CardInstance[] = [];
+
     for (const card of revealedCards) {
       if (selectedSet.has(card.instanceId)) {
-        card.ownerId = player.id;
-        player.hand.push(card);
-        ctx.events.push({
-          type: 'CARD_DRAWN',
-          playerId: player.id,
-          cardInstanceId: card.instanceId,
-          cardId: card.cardId,
+        addCardToHand(ctx, player.id, card, reason, {
+          emitDrawEvent: true,
           kept: true,
-          source: reason,
         });
+      } else if (restDestination === 'DISCARD_BOTTOM') {
+        unselectedToBottom.push(card);
       } else {
         moveCardToDiscard(ctx, card, player.id, !discardRestFaceDown, reason);
       }
+    }
+
+    if (unselectedToBottom.length > 0) {
+      // 保留原有相对顺序放回弃牌堆底部（#61 复活药剂）
+      for (const card of unselectedToBottom) {
+        card.ownerId = null;
+        card.isTapped = false;
+      }
+      ctx.state.discardPile.unshift(...unselectedToBottom);
+    }
+
+    // 若携带 postResolveSacrificeCardId（如 #61 复活药剂：先结算药水，再经齐拉之盾检查献祭自身）
+    const postSacrificeId = task.payload.postResolveSacrificeCardId as string | undefined;
+    if (postSacrificeId) {
+      requestCardRemovalWithShieldCheck(ctx, {
+        playerId: player.id,
+        kind: 'SACRIFICE',
+        cardInstanceId: postSacrificeId,
+        reason: `ACTIVATE_${reason}`,
+      });
     }
 
     return { ok: true };
@@ -297,7 +329,7 @@ export function registerBuiltinInterruptHandlers(
     }
 
     const maliceCard = player.inPlay.find(
-      (c) => c.instanceId === activateCardInstanceId && c.cardId === 15 && !c.isTapped,
+      (c) => c.instanceId === activateCardInstanceId && getEffectiveCardId(c) === 15 && !c.isTapped,
     );
     if (!maliceCard) {
       return {
@@ -350,7 +382,9 @@ export function registerBuiltinInterruptHandlers(
     );
 
     // 若场上仍有第二张未横置的恶意之骰，继续在结算新骰面资源前询问是否二次重掷
-    const moreUntappedMalice = player.inPlay.filter((c) => c.cardId === 15 && !c.isTapped);
+    const moreUntappedMalice = player.inPlay.filter(
+      (c) => getEffectiveCardId(c) === 15 && !c.isTapped,
+    );
     if (moreUntappedMalice.length > 0) {
       ctx.pushInterrupt({
         type: 'CONFIRM_DIE_OF_MALICE_BEFORE_DIE',
@@ -365,6 +399,197 @@ export function registerBuiltinInterruptHandlers(
       resolveMandatoryDieResources(ctx, player.id);
     }
 
+    return { ok: true };
+  });
+
+  // 6. 回合前置窗口：#64 坚定之骰（及与 #15 恶意之骰共存时的联合决策）
+  registry.register('CORE_CHOOSE_STEADFAST_DIE_OPTION', (ctx, task, choice) => {
+    const mode = choice.mode;
+    const player = getPlayerById(ctx.state, task.targetPlayerId);
+
+    if (mode === 'KEEP_DIE') {
+      player.turnFlags.dieOfMaliceChecked = true;
+      resolveMandatoryDieResources(ctx, player.id);
+      return { ok: true };
+    }
+
+    if (mode === 'REROLL_MALICE') {
+      const maliceId = choice.maliceCardInstanceId;
+      if (typeof maliceId !== 'string') {
+        return {
+          ok: false,
+          errorCode: 'INVALID_INTERRUPT_CHOICE',
+          message: 'REROLL_MALICE requires choice.maliceCardInstanceId: string',
+        };
+      }
+      const maliceCard = player.inPlay.find(
+        (c) => c.instanceId === maliceId && getEffectiveCardId(c) === 15 && !c.isTapped,
+      );
+      if (!maliceCard) {
+        return {
+          ok: false,
+          errorCode: 'INVALID_INTERRUPT_CHOICE',
+          message: `Untapped Die of Malice ${maliceId} not found in play`,
+        };
+      }
+      const die = ctx.state.board.currentRoundDice.find((d) => d.id === player.selectedDieId);
+      if (!die) {
+        return {
+          ok: false,
+          errorCode: 'DIE_NOT_AVAILABLE',
+          message: 'Player has no selected die to reroll',
+        };
+      }
+
+      maliceCard.isTapped = true;
+      ctx.markUndoUnsafe();
+      const fromFaceIndex = die.currentFaceIndex;
+      const toFaceIndex = nextRandomInt(ctx.state, 6);
+      die.currentFaceIndex = toFaceIndex;
+
+      ctx.events.push({
+        type: 'CARD_ACTIVATED',
+        playerId: player.id,
+        cardInstanceId: maliceCard.instanceId,
+        cardId: maliceCard.cardId,
+      });
+      ctx.events.push({
+        type: 'DIE_REROLLED',
+        playerId: player.id,
+        dieId: die.id,
+        fromFaceIndex,
+        toFaceIndex,
+        sourceCardInstanceId: maliceCard.instanceId,
+      });
+      changeCrystals(ctx, player.id, 2, `CARD_15_${maliceCard.instanceId}`);
+      ctx.enqueueEvent(
+        'CARD_ACTIVATED',
+        {
+          playerId: player.id,
+          cardInstanceId: maliceCard.instanceId,
+          cardId: maliceCard.cardId,
+        },
+        ctx.state.activePlayerIndex,
+      );
+
+      // 重掷完成后继续展示坚定之骰联合窗（允许看新骰面后再决定是否放弃骰子或二次重掷）
+      const remainingMaliceIds = player.inPlay
+        .filter((c) => getEffectiveCardId(c) === 15 && !c.isTapped)
+        .map((c) => c.instanceId);
+      ctx.pushInterrupt({
+        type: 'CHOOSE_STEADFAST_DIE_OPTION',
+        targetPlayerId: player.id,
+        payload: {
+          availableMaliceIds: remainingMaliceIds,
+          hasSteadfastDie: true,
+        },
+        onResolveEffectId: 'CORE_CHOOSE_STEADFAST_DIE_OPTION',
+      });
+      return { ok: true };
+    }
+
+    if (
+      mode === 'STEADFAST_GAUGE' ||
+      mode === 'STEADFAST_ENERGY' ||
+      mode === 'STEADFAST_TRANSMUTE'
+    ) {
+      // 完全忽略所选季节骰的所有符号与行动
+      player.turnFlags.dieOfMaliceChecked = true;
+      player.turnFlags.mandatoryDieResolved = true;
+      player.turnFlags.steadfastDieUsed = true;
+
+      if (mode === 'STEADFAST_GAUGE') {
+        changeSummoningGauge(ctx, player.id, 1, 'CARD_64_STEADFAST_DIE');
+      } else if (mode === 'STEADFAST_ENERGY') {
+        ctx.pushInterrupt({
+          type: 'CHOOSE_GAIN_ENERGY',
+          targetPlayerId: player.id,
+          payload: {
+            count: 1,
+            target: 'RESERVE',
+            source: 'CARD_64_STEADFAST_DIE',
+          },
+          onResolveEffectId: 'CORE_CHOOSE_GAIN_ENERGY',
+        });
+      } else {
+        player.turnFlags.canTransmuteThisTurn = true;
+        player.turnFlags.hasNonIoTransmuteSource = true;
+      }
+      return { ok: true };
+    }
+
+    return {
+      ok: false,
+      errorCode: 'INVALID_INTERRUPT_CHOICE',
+      message: `Invalid Steadfast Die mode: ${String(mode)}`,
+    };
+  });
+
+  // 7. 通用弃 1 张手牌（或可选献祭 1 张场上牌）处理器（服务 EK_06 / SAT_02 / #69 / #60 等）
+  registry.register('CORE_CHOOSE_DISCARD_HAND_CARD', (ctx, task, choice) => {
+    const player = getPlayerById(ctx.state, task.targetPlayerId);
+    const allowSacrificeInPlay = Boolean(task.payload.allowSacrificeInPlay);
+    const reason = (task.payload.reason as string | undefined) ?? 'DISCARD_HAND_CARD';
+    const continuationId = task.payload.continuationId as string | undefined;
+    const continuationPayload =
+      (task.payload.continuationPayload as Record<string, unknown> | undefined) ?? {};
+
+    const kind =
+      choice.kind === 'IN_PLAY' || choice.kind === 'HAND'
+        ? choice.kind
+        : 'HAND';
+    const cardInstanceId = choice.cardInstanceId;
+    if (typeof cardInstanceId !== 'string') {
+      return {
+        ok: false,
+        errorCode: 'INVALID_INTERRUPT_CHOICE',
+        message: 'CHOOSE_DISCARD_HAND_CARD requires choice.cardInstanceId: string',
+      };
+    }
+
+    if (kind === 'IN_PLAY') {
+      if (!allowSacrificeInPlay) {
+        return {
+          ok: false,
+          errorCode: 'INVALID_INTERRUPT_CHOICE',
+          message: 'Sacrificing an in-play card is not allowed for this interrupt',
+        };
+      }
+      if (!player.inPlay.some((c) => c.instanceId === cardInstanceId)) {
+        return {
+          ok: false,
+          errorCode: 'INVALID_INTERRUPT_CHOICE',
+          message: `Card ${cardInstanceId} is not in player's play area`,
+        };
+      }
+      requestCardRemovalWithShieldCheck(ctx, {
+        playerId: player.id,
+        kind: 'SACRIFICE',
+        cardInstanceId,
+        reason,
+        continuationId,
+        continuationPayload,
+      });
+      return { ok: true };
+    }
+
+    if (!player.hand.some((c) => c.instanceId === cardInstanceId)) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_INTERRUPT_CHOICE',
+        message: `Card ${cardInstanceId} is not in player's hand`,
+      };
+    }
+
+    requestCardRemovalWithShieldCheck(ctx, {
+      playerId: player.id,
+      kind: 'DISCARD_HAND',
+      cardInstanceId,
+      reason,
+      faceUp: Boolean(task.payload.faceUp),
+      continuationId,
+      continuationPayload,
+    });
     return { ok: true };
   });
 }

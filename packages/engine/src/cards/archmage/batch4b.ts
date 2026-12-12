@@ -1,12 +1,13 @@
 import { ELEMENTS_ORDER, getCardDefinition, type ElementType } from '@seasons/game-data';
 import { ElementTypeSchema, EnergySourceSlotSchema, type EnergySourceSlot } from '@seasons/protocol';
-import { sacrificeCardInPlay, summonCardByFreeEffect } from '../../core/cardActions';
+import { summonCardByFreeEffect } from '../../core/cardActions';
 import type {
   ActionContext,
   CardScriptRegistry,
   InterruptHandlerRegistry,
 } from '../../core/context';
 import {
+  addCardToHand,
   canSpendEnergySlots,
   changeCrystals,
   changeSummoningGauge,
@@ -17,7 +18,17 @@ import {
   moveCardToDiscard,
   spendEnergySlotsToPool,
 } from '../../core/resources';
-import { getPlayerById, type CardInstance, type PlayerState } from '../../core/state';
+import {
+  registerShieldContinuation,
+  requestCardRemovalWithShieldCheck,
+} from '../../core/shieldOfZira';
+import {
+  getEffectiveCardId,
+  getPlayerById,
+  isSpendableEnergyContainerCard,
+  type CardInstance,
+  type PlayerState,
+} from '../../core/state';
 
 function getAllSpendableSlots(player: PlayerState): EnergySourceSlot[] {
   const slots: EnergySourceSlot[] = [];
@@ -25,7 +36,7 @@ function getAllSpendableSlots(player: PlayerState): EnergySourceSlot[] {
     slots.push({ source: 'RESERVE', element: el });
   }
   for (const card of player.inPlay) {
-    if (card.cardId === 4) {
+    if (isSpendableEnergyContainerCard(card)) {
       for (const el of card.storedEnergies) {
         slots.push({ source: 'CARD', cardInstanceId: card.instanceId, element: el });
       }
@@ -41,7 +52,9 @@ function loadGluttonCauldron(
   element: ElementType,
 ): boolean {
   const owner = getPlayerById(ctx.state, ownerId);
-  const cauldron = owner.inPlay.find((c) => c.instanceId === cauldronInstanceId && c.cardId === 35);
+  const cauldron = owner.inPlay.find(
+    (c) => c.instanceId === cauldronInstanceId && getEffectiveCardId(c) === 35,
+  );
   if (!cauldron) return false;
 
   const rIdx = owner.reserve.indexOf(element);
@@ -89,7 +102,12 @@ function loadGluttonCauldron(
       source: `CARD_35_BURST_${cauldron.instanceId}`,
     });
 
-    sacrificeCardInPlay(ctx, owner.id, cauldron.instanceId, 'CARD_35_GLUTTON_CAULDRON_BURST');
+    requestCardRemovalWithShieldCheck(ctx, {
+      playerId: owner.id,
+      kind: 'SACRIFICE',
+      cardInstanceId: cauldron.instanceId,
+      reason: 'CARD_35_GLUTTON_CAULDRON_BURST',
+    });
     changeCrystals(ctx, owner.id, 15, `CARD_35_BURST_${cauldron.instanceId}`);
     checkAndPushReserveOverflow(ctx, owner.id);
   }
@@ -106,16 +124,9 @@ function resolveVampiricCrownDraw(
   if (!drawn) return;
 
   const owner = getPlayerById(ctx.state, ownerId);
-  drawn.ownerId = owner.id;
-  owner.hand.push(drawn);
-
-  ctx.events.push({
-    type: 'CARD_DRAWN',
-    playerId: owner.id,
-    cardInstanceId: drawn.instanceId,
-    cardId: drawn.cardId,
+  addCardToHand(ctx, owner.id, drawn, `CARD_36_VAMPIRIC_CROWN_PUBLIC_${sourceCardInstanceId}`, {
+    emitDrawEvent: true,
     kept: true,
-    source: `CARD_36_VAMPIRIC_CROWN_PUBLIC_${sourceCardInstanceId}`,
   });
 
   const gainCount = Math.max(0, getCardDefinition(drawn.cardId).prestigePoints);
@@ -166,15 +177,9 @@ export function registerBatch4BCards(
       if (elementSet.has('fire')) {
         const drawn = drawCardFromDeck(ctx);
         if (drawn) {
-          drawn.ownerId = owner.id;
-          owner.hand.push(drawn);
-          ctx.events.push({
-            type: 'CARD_DRAWN',
-            playerId: owner.id,
-            cardInstanceId: drawn.instanceId,
-            cardId: drawn.cardId,
+          addCardToHand(ctx, owner.id, drawn, `CARD_31_FIRE_${self.instanceId}`, {
+            emitDrawEvent: true,
             kept: true,
-            source: `CARD_31_FIRE_${self.instanceId}`,
           });
         }
       }
@@ -225,22 +230,20 @@ export function registerBatch4BCards(
         message: 'Elemental Amulet (2012 legacy air) requires choice.cardInstanceId',
       };
     }
-    const idx = owner.hand.findIndex((c) => c.instanceId === cardInstanceId);
-    if (idx === -1) {
+    if (!owner.hand.some((c) => c.instanceId === cardInstanceId)) {
       return {
         ok: false,
         errorCode: 'INVALID_INTERRUPT_CHOICE',
         message: `Card ${cardInstanceId} is not in ${owner.id}'s hand`,
       };
     }
-    const [card] = owner.hand.splice(idx, 1);
-    moveCardToDiscard(
-      ctx,
-      card!,
-      owner.id,
-      true,
-      `CARD_31_AIR_LEGACY_${task.sourceCardInstanceId ?? '31'}`,
-    );
+    requestCardRemovalWithShieldCheck(ctx, {
+      playerId: owner.id,
+      kind: 'DISCARD_HAND',
+      cardInstanceId,
+      faceUp: true,
+      reason: `CARD_31_AIR_LEGACY_${task.sourceCardInstanceId ?? '31'}`,
+    });
     return { ok: true };
   });
 
@@ -296,7 +299,9 @@ export function registerBatch4BCards(
 
       const spendableSlots = getAllSpendableSlots(owner);
       const canFreeSummon =
-        owner.inPlay.length < owner.summoningGauge && spendableSlots.length >= 4;
+        !getCardDefinition(topCard.cardId).flags?.cannotEnterPlayViaOtherCards &&
+        owner.inPlay.length < owner.summoningGauge &&
+        spendableSlots.length >= 4;
 
       ctx.pushInterrupt({
         type: 'CHOOSE_CARD_MODE_OR_OPTION',
@@ -333,6 +338,13 @@ export function registerBatch4BCards(
     }
 
     if (action === 'SUMMON') {
+      if (getCardDefinition(topCard.cardId).flags?.cannotEnterPlayViaOtherCards) {
+        return {
+          ok: false,
+          errorCode: 'CARD_CONDITION_NOT_MET',
+          message: `Card #${topCard.cardId} cannot enter play via another card's effect`,
+        };
+      }
       if (owner.inPlay.length >= owner.summoningGauge) {
         return {
           ok: false,
@@ -483,6 +495,23 @@ export function registerBatch4BCards(
     },
   });
 
+  registerShieldContinuation('CARD_36_AFTER_DISCARD', (c, p) => {
+    const count = Number(p.gainCount ?? 0);
+    if (count > 0) {
+      c.pushInterrupt({
+        type: 'CHOOSE_GAIN_ENERGY',
+        targetPlayerId: p.ownerId as string,
+        sourceCardInstanceId: p.sourceId as string,
+        payload: {
+          count,
+          target: 'RESERVE',
+          source: `CARD_36_${p.sourceId as string}`,
+        },
+        onResolveEffectId: 'CORE_CHOOSE_GAIN_ENERGY',
+      });
+    }
+  });
+
   interrupts.register('CARD_36_VAMPIRIC_CROWN', (ctx, task, choice) => {
     const owner = getPlayerById(ctx.state, task.targetPlayerId);
     const sourceId = task.sourceCardInstanceId ?? 'CROWN';
@@ -509,32 +538,28 @@ export function registerBatch4BCards(
           message: 'Vampiric Crown DISCARD requires choice.cardInstanceId',
         };
       }
-      const idx = owner.hand.findIndex((c) => c.instanceId === cardInstanceId);
-      if (idx === -1) {
+      const card = owner.hand.find((c) => c.instanceId === cardInstanceId);
+      if (!card) {
         return {
           ok: false,
           errorCode: 'INVALID_INTERRUPT_CHOICE',
           message: `Card ${cardInstanceId} is not in ${owner.id}'s hand`,
         };
       }
-      const [card] = owner.hand.splice(idx, 1);
-      // 公开展示后进入弃牌堆（faceUp = true）
-      moveCardToDiscard(ctx, card!, owner.id, true, `CARD_36_VAMPIRIC_CROWN_PUBLIC_${sourceId}`);
-
-      const gainCount = Math.max(0, getCardDefinition(card!.cardId).prestigePoints);
-      if (gainCount > 0) {
-        ctx.pushInterrupt({
-          type: 'CHOOSE_GAIN_ENERGY',
-          targetPlayerId: owner.id,
-          sourceCardInstanceId: sourceId,
-          payload: {
-            count: gainCount,
-            target: 'RESERVE',
-            source: `CARD_36_${sourceId}`,
-          },
-          onResolveEffectId: 'CORE_CHOOSE_GAIN_ENERGY',
-        });
-      }
+      const gainCount = Math.max(0, getCardDefinition(card.cardId).prestigePoints);
+      requestCardRemovalWithShieldCheck(ctx, {
+        playerId: owner.id,
+        kind: 'DISCARD_HAND',
+        cardInstanceId: card.instanceId,
+        faceUp: true,
+        reason: `CARD_36_VAMPIRIC_CROWN_PUBLIC_${sourceId}`,
+        continuationId: 'CARD_36_AFTER_DISCARD',
+        continuationPayload: {
+          ownerId: owner.id,
+          sourceId,
+          gainCount,
+        },
+      });
       return { ok: true };
     }
 

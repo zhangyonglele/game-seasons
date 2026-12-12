@@ -443,6 +443,11 @@ export class RoomManager {
     }
 
     if (state.phase === 'PRELUDE_DRAFT' && state.prelude) {
+      if (state.prelude.mode === 'EK_01_SELECT_9_OF_18' && state.prelude.pendingMultiSelectPicks) {
+        return state.players
+          .filter((p) => state.prelude!.pendingMultiSelectPicks![p.id] === null)
+          .map((p) => p.id);
+      }
       return state.players
         .filter((p) => state.prelude!.pendingDraftPicks[p.id] === null)
         .map((p) => p.id);
@@ -451,6 +456,12 @@ export class RoomManager {
     if (state.phase === 'PRELUDE_SPLIT' && state.prelude) {
       return state.players
         .filter((p) => !state.prelude!.splitSubmitted[p.id])
+        .map((p) => p.id);
+    }
+
+    if (state.phase === 'PRELUDE_TOKEN_PICK' && state.prelude) {
+      return state.players
+        .filter((p) => !state.prelude!.pendingTokenPicks?.[p.id])
         .map((p) => p.id);
     }
 
@@ -1394,8 +1405,13 @@ export class RoomManager {
     // 2. 乐观并发锁校验：序章同步屏障指令豁免 expectedVersion 互斥，避免并行锁牌冲突
     const isSyncBarrierCmd =
       (room.authState.phase === 'PRELUDE_DRAFT' &&
-        (command.type === 'DRAFT_PICK_CARD' || command.type === 'DRAFT_CANCEL_LOCK')) ||
-      (room.authState.phase === 'PRELUDE_SPLIT' && command.type === 'SPLIT_LIBRARIES');
+        (command.type === 'DRAFT_PICK_CARD' ||
+          command.type === 'DRAFT_CANCEL_LOCK' ||
+          command.type === 'ELEMENTAL_CONSTRUCTION_SUBMIT')) ||
+      (room.authState.phase === 'PRELUDE_SPLIT' && command.type === 'SPLIT_LIBRARIES') ||
+      (room.authState.phase === 'PRELUDE_TOKEN_PICK' &&
+        (command.type === 'PICK_SPECIAL_ABILITY_TOKEN' ||
+          command.type === 'CANCEL_TOKEN_PICK_LOCK'));
 
     if (!isSyncBarrierCmd && expectedVersion !== room.stateVersion) {
       const ack: Extract<ServerMessage, { type: 'COMMAND_ACK' }> = {
@@ -1646,13 +1662,24 @@ export class RoomManager {
         const topTarget = state.interruptStack[state.interruptStack.length - 1]!.targetPlayerId;
         if (botIds.has(topTarget)) actorBotId = topTarget;
       } else if (state.phase === 'PRELUDE_DRAFT' && state.prelude) {
-        const waitingBot = state.players.find(
-          (p) => botIds.has(p.id) && state.prelude!.pendingDraftPicks[p.id] === null,
-        );
+        const waitingBot =
+          state.prelude.mode === 'EK_01_SELECT_9_OF_18' && state.prelude.pendingMultiSelectPicks
+            ? state.players.find(
+                (p) =>
+                  botIds.has(p.id) && state.prelude!.pendingMultiSelectPicks![p.id] === null,
+              )
+            : state.players.find(
+                (p) => botIds.has(p.id) && state.prelude!.pendingDraftPicks[p.id] === null,
+              );
         actorBotId = waitingBot?.id ?? null;
       } else if (state.phase === 'PRELUDE_SPLIT' && state.prelude) {
         const waitingBot = state.players.find(
           (p) => botIds.has(p.id) && !state.prelude!.splitSubmitted[p.id],
+        );
+        actorBotId = waitingBot?.id ?? null;
+      } else if (state.phase === 'PRELUDE_TOKEN_PICK' && state.prelude) {
+        const waitingBot = state.players.find(
+          (p) => botIds.has(p.id) && !state.prelude!.pendingTokenPicks?.[p.id],
         );
         actorBotId = waitingBot?.id ?? null;
       } else {

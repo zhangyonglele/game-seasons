@@ -2,16 +2,21 @@ import {
   ALL_SEASON_DICE,
   APPRENTICE_PRESET_DECKS,
   CARD_DEFINITIONS,
-  FINITE_ENERGY_STOCKPILE_PER_ELEMENT,
+  EK_CARD_DEFINITIONS,
+  EK_ENCHANTMENT_DEFINITIONS,
+  EK_SPECIAL_ABILITY_TOKENS,
   PLAYER_COLORS,
   SEASON_DICE_POOL,
   SEASONS_ORDER,
   getDefaultPresetSplit,
   getDiceCountForPlayerCount,
+  getEnergyStockpilePerElement,
   type ElementType,
+  type EnchantmentId,
   type PlayerColor,
   type Season,
   type SeasonDie,
+  type SpecialAbilityTokenId,
 } from '@seasons/game-data';
 import {
   createDefaultGameConfig,
@@ -38,6 +43,18 @@ export interface CardInstance {
   metadata?: Record<string, unknown>;
 }
 
+export interface PrivatePeekCardEntry {
+  cardInstanceId: string;
+  cardId: number;
+  ownerId?: string;
+}
+
+export interface PrivatePeekRecord {
+  source: string;
+  title: string;
+  cards: PrivatePeekCardEntry[];
+}
+
 export interface PlayerTurnFlags {
   dieOfMaliceChecked: boolean;
   mandatoryDieResolved: boolean;
@@ -45,8 +62,24 @@ export interface PlayerTurnFlags {
   dieDrawUsed: boolean;
   /** 晶化权限（持续整个回合；注意 #26 生命药水不得将其置为 true） */
   canTransmuteThisTurn: boolean;
-  /** 强化晶化奖励提供的额外每枚 +1 水晶加成 */
+  /** 强化晶化奖励 / SAT_06 提供的额外每枚 +1 水晶加成 */
   transmuteBonusFromAction: number;
+  /** EK_04 纠缠之根：本回合从手牌常规召唤次数 */
+  handSummonsThisTurn: number;
+  /** EK_10 命运视野：本回合是否已使用付 5 水晶弃置顶牌 */
+  visionDiscardUsedThisTurn: boolean;
+  /** #64 坚定之骰：本回合是否忽略所选季节骰 */
+  steadfastDieUsed: boolean;
+  /** 是否由非季节骰来源授予了本回合常规晶化权（如强化晶化 / SAT_06 / #32 光之树） */
+  nonDieTransmuteGranted?: boolean;
+  /** #59 伊奥的晶化器：本回合是否拥有非伊奥晶化器的常规晶化权 */
+  hasNonIoTransmuteSource: boolean;
+  /** #59 伊奥的晶化器：本回合是否借由伊奥的晶化器获得晶化权限 */
+  canTransmuteViaIoTransmuter: boolean;
+  /** #59 伊奥的晶化器：本回合是否借由伊奥的晶化器执行过晶化 */
+  transmutedViaIoTransmuterThisTurn: boolean;
+  /** #51 阿戈斯之心：本回合已触发过暂存土能量的实例 ID 列表 */
+  heartOfArgosTriggeredIds: string[];
 }
 
 export interface PlayerState {
@@ -56,6 +89,8 @@ export interface PlayerState {
   crystals: number;
   summoningGauge: number;
   bonusesUsed: number;
+  /** 永久储备区容量扣减（来源：EK_09 干旱） */
+  permanentReservePenalty: number;
   /** 个人储备区能量（默认上限 7，有 #18 附魔魔典封顶 10） */
   reserve: ElementType[];
   hand: CardInstance[];
@@ -64,6 +99,14 @@ export interface PlayerState {
   inPlay: CardInstance[];
   selectedDieId: string | null;
   turnFlags: PlayerTurnFlags;
+  /** 扩展 1：序章前暗抽的 3 枚个人能力候选标记（揭示后清空） */
+  specialAbilityCandidates: SpecialAbilityTokenId[];
+  /** 扩展 1：选定的个人特殊能力标记 ID */
+  specialAbilityTokenId: SpecialAbilityTokenId | null;
+  /** 扩展 1：个人特殊能力标记是否已翻面使用（SAT_05 永不翻面） */
+  specialAbilityTokenUsed: boolean;
+  /** 仅本人可见的私密检视记录（如 #57 看牌库顶 1 张 / SAT_11 看对手手牌） */
+  privatePeek: PrivatePeekRecord | null;
 }
 
 export interface BoardState {
@@ -71,7 +114,7 @@ export interface BoardState {
   month: number; // 1..12
   season: Season;
   round: number;
-  /** 第 3 年经由 #07 时光之靴越过第 12 格时的延迟终局标记 */
+  /** 第 3 年经由 #07 时光之靴 / SAT_10 越过第 12 格时的延迟终局标记 */
   pendingGameEndAfterRound: boolean;
   /** 开局按 playerCount + 1 抽定并固定整局的各季骰池 */
   seasonDicePool: Record<Season, SeasonDie[]>;
@@ -79,6 +122,10 @@ export interface BoardState {
   currentRoundDice: SeasonDie[];
   /** 本轮未被任何玩家选走的时间骰 ID */
   unpickedDieId: string | null;
+  /** 扩展 1：本局生效的全局结界 ID（未启用结界时为 null） */
+  activeEnchantmentId: EnchantmentId | null;
+  /** EK_09 干旱：已触发过干旱的年份（确保每年最多触发 1 次） */
+  droughtTriggeredYears: number[];
 }
 
 export interface InterruptTask {
@@ -118,6 +165,8 @@ export interface PendingRoundEndContinuation {
   crossedYearBoundary?: boolean;
   previousSeason?: Season;
   newSeason?: Season;
+  fromMonth?: number;
+  toMonth?: number;
 }
 
 export interface FinalPlayerScore {
@@ -126,22 +175,41 @@ export interface FinalPlayerScore {
   crystals: number;
   cardPrestige: number;
   endGameBonus: number;
+  specialAbilityBonus: number;
   handPenalty: number;
   bonusPenalty: number;
   cardsInPlayCount: number;
 }
 
+export type PreludeDraftMode =
+  | 'STANDARD_9'
+  | 'EK_01_SELECT_9_OF_18'
+  | 'EK_02_DRAFT_12'
+  | 'EK_03_NATURAL_SELECTION';
+
+export type NaturalSelectionStage = 'INITIAL_DISCARD_1' | 'DRAFT_10' | 'FINAL_DISCARD_1';
+
 export interface PreludeState {
-  /** 当前轮抽轮次 1..9（仅 PRELUDE_DRAFT 期间递增） */
+  /** 序章轮抽模式（标准 9 选 9 或 EK_01/EK_02/EK_03） */
+  mode: PreludeDraftMode;
+  /** 每年藏书分堆张数（常规 3 张，EK_02 为 4 张） */
+  splitSize: 3 | 4;
+  /** 仅 EK_03 自然选择使用：当前子阶段 */
+  naturalSelectionStage?: NaturalSelectionStage;
+  /** 当前轮抽轮次（标准 1..9，EK_02 1..12，EK_03 0..10） */
   draftRound: number;
   /** 每位玩家当前持有的待选轮抽包（playerId -> CardInstance[]） */
   draftPacks: Record<string, CardInstance[]>;
-  /** 每位玩家已通过轮抽获得的卡牌（playerId -> CardInstance[]，满 9 张后进入 PRELUDE_SPLIT） */
+  /** 每位玩家已通过轮抽获得的卡牌（playerId -> CardInstance[]） */
   draftedCards: Record<string, CardInstance[]>;
-  /** 本轮已秘密锁定选择的卡牌实例 ID（全员锁定后统一结算并顺时针传包） */
+  /** 本轮已秘密锁定选择的单张卡牌实例 ID（全员锁定后统一结算） */
   pendingDraftPicks: Record<string, string | null>;
-  /** 已完成 3+3+3 藏书分堆的玩家标记 */
+  /** 仅 EK_01 元素构筑使用：玩家同步锁定的 9 张卡牌实例 ID */
+  pendingMultiSelectPicks?: Record<string, string[] | null>;
+  /** 已完成藏书分堆的玩家标记 */
   splitSubmitted: Record<string, boolean>;
+  /** 扩展 1：PRELUDE_TOKEN_PICK 阶段每位玩家秘密锁定的能力标记 */
+  pendingTokenPicks?: Record<string, SpecialAbilityTokenId | null>;
 }
 
 export interface GameState {
@@ -187,6 +255,30 @@ export interface CreateGameOptions {
   initialFirstPlayerIndex?: number;
 }
 
+export function isEnchantedKingdomEnabled(config: GameConfig): boolean {
+  return config.difficulty !== 'APPRENTICE' && config.expansions.includes('ENCHANTED_KINGDOM');
+}
+
+export function getEnergyStockpileLimit(config: GameConfig): number {
+  return getEnergyStockpilePerElement(isEnchantedKingdomEnabled(config) ? config.expansions : []);
+}
+
+/**
+ * 返回卡牌的功能生效 ID（#68 篡位者渡鸦拟态对手魔器时，功能/费用/容器/激活代理至被拟态魔器，
+ * 而物理类别 FAMILIAR 与声望分 2 永远读取 card.cardId）。
+ */
+export function getEffectiveCardId(card: CardInstance): number {
+  const mimicked = card.metadata?.mimickedCardId;
+  return typeof mimicked === 'number' ? mimicked : card.cardId;
+}
+
+/**
+ * 是否为允许直接支付/晶化/转换的独立能量容器卡牌（#04 水之护符，或拟态 #04 的渡鸦）。
+ */
+export function isSpendableEnergyContainerCard(card: CardInstance): boolean {
+  return getEffectiveCardId(card) === 4;
+}
+
 export function createFreshTurnFlags(): PlayerTurnFlags {
   return {
     dieOfMaliceChecked: false,
@@ -195,6 +287,14 @@ export function createFreshTurnFlags(): PlayerTurnFlags {
     dieDrawUsed: false,
     canTransmuteThisTurn: false,
     transmuteBonusFromAction: 0,
+    handSummonsThisTurn: 0,
+    visionDiscardUsedThisTurn: false,
+    steadfastDieUsed: false,
+    nonDieTransmuteGranted: false,
+    hasNonIoTransmuteSource: false,
+    canTransmuteViaIoTransmuter: false,
+    transmutedViaIoTransmuterThisTurn: false,
+    heartOfArgosTriggeredIds: [],
   };
 }
 
@@ -260,10 +360,16 @@ export function createInitialGameState(
   // 验证静态骰池引用有效
   void ALL_SEASON_DICE;
 
+  const ekEnabled = isEnchantedKingdomEnabled(config);
+
   // 2. 生成所选卡池的全部实体卡牌实例
-  const allowedCards = CARD_DEFINITIONS.filter((def) =>
+  const baseAllowedCards = CARD_DEFINITIONS.filter((def) =>
     config.difficulty === 'ARCHMAGE' ? true : def.tier === 'BASIC',
   );
+  const allowedCards = ekEnabled
+    ? [...baseAllowedCards, ...EK_CARD_DEFINITIONS]
+    : baseAllowedCards;
+
   const allInstances: CardInstance[] = [];
   for (const def of allowedCards) {
     for (let copy = 1; copy <= def.copies; copy++) {
@@ -277,6 +383,26 @@ export function createInitialGameState(
     }
   }
 
+  // 2.5 扩展 1：抽取本局全局结界牌与每位玩家 3 枚暗抽个人特殊能力标记
+  let activeEnchantmentId: EnchantmentId | null = null;
+  if (ekEnabled && config.enchantmentMode !== 'NONE') {
+    if (config.enchantmentMode === 'SPECIFIED' && config.specifiedEnchantmentId) {
+      activeEnchantmentId = config.specifiedEnchantmentId;
+    } else {
+      const idx = nextRandomInt(rngHolder, EK_ENCHANTMENT_DEFINITIONS.length);
+      activeEnchantmentId = EK_ENCHANTMENT_DEFINITIONS[idx]!.id;
+    }
+  }
+
+  const dealtTokenPools: SpecialAbilityTokenId[][] = options.players.map(() => []);
+  if (ekEnabled && config.enableSpecialAbilityTokens) {
+    const allTokens = EK_SPECIAL_ABILITY_TOKENS.map((t) => t.id);
+    const sampled = sampleWithoutReplacement(rngHolder, allTokens, options.players.length * 3);
+    for (let i = 0; i < options.players.length; i++) {
+      dealtTokenPools[i] = sampled.slice(i * 3, i * 3 + 3);
+    }
+  }
+
   // 3. 初始化玩家面板
   const players: PlayerState[] = options.players.map((spec, idx) => ({
     id: spec.id,
@@ -285,6 +411,7 @@ export function createInitialGameState(
     crystals: 0,
     summoningGauge: 0,
     bonusesUsed: 0,
+    permanentReservePenalty: 0,
     reserve: [],
     hand: [],
     libraryYear2: [],
@@ -292,6 +419,10 @@ export function createInitialGameState(
     inPlay: [],
     selectedDieId: null,
     turnFlags: createFreshTurnFlags(),
+    specialAbilityCandidates: dealtTokenPools[idx] ?? [],
+    specialAbilityTokenId: null,
+    specialAbilityTokenUsed: false,
+    privatePeek: null,
   }));
 
   const takeCardInstanceByCardId = (cardId: number, ownerId: string): CardInstance => {
@@ -323,39 +454,66 @@ export function createInitialGameState(
   // 5. 洗混剩余抽牌堆
   shuffleInPlace(rngHolder, allInstances);
 
-  // 5.5 魔法师 / 大法师模式初始化序章 9 选 9 轮抽包（每人从洗混后的牌库暗抽 9 张）
+  // 5.5 魔法师 / 大法师模式初始化序章（兼容标准 9 选 9 与 EK_01/EK_02/EK_03 三大序章结界）
   let prelude: PreludeState | null = null;
   if (config.difficulty !== 'APPRENTICE') {
+    const mode: PreludeDraftMode =
+      activeEnchantmentId === 'EK_01_ELEMENTAL_CONSTRUCTION'
+        ? 'EK_01_SELECT_9_OF_18'
+        : activeEnchantmentId === 'EK_02_EXTENDED_EXPERIENCE'
+          ? 'EK_02_DRAFT_12'
+          : activeEnchantmentId === 'EK_03_NATURAL_SELECTION'
+            ? 'EK_03_NATURAL_SELECTION'
+            : 'STANDARD_9';
+
+    const dealCount =
+      mode === 'EK_01_SELECT_9_OF_18'
+        ? 18
+        : mode === 'EK_02_DRAFT_12'
+          ? 12
+          : mode === 'EK_03_NATURAL_SELECTION'
+            ? 11
+            : 9;
+    const splitSize: 3 | 4 = mode === 'EK_02_DRAFT_12' ? 4 : 3;
+
     const draftPacks: Record<string, CardInstance[]> = {};
     const draftedCards: Record<string, CardInstance[]> = {};
     const pendingDraftPicks: Record<string, string | null> = {};
+    const pendingMultiSelectPicks: Record<string, string[] | null> = {};
     const splitSubmitted: Record<string, boolean> = {};
 
     for (const player of players) {
       const pack: CardInstance[] = [];
-      for (let k = 0; k < 9; k++) {
+      for (let k = 0; k < dealCount; k++) {
         const card = allInstances.pop();
         if (!card) {
-          throw new Error('Not enough cards in deck to deal 9-card draft packs');
+          throw new Error(`Not enough cards in deck to deal ${dealCount}-card prelude packs`);
         }
         pack.push(card);
       }
       draftPacks[player.id] = pack;
       draftedCards[player.id] = [];
       pendingDraftPicks[player.id] = null;
+      pendingMultiSelectPicks[player.id] = null;
       splitSubmitted[player.id] = false;
     }
 
     prelude = {
-      draftRound: 1,
+      mode,
+      splitSize,
+      ...(mode === 'EK_03_NATURAL_SELECTION'
+        ? { naturalSelectionStage: 'INITIAL_DISCARD_1' as const }
+        : {}),
+      draftRound: mode === 'EK_03_NATURAL_SELECTION' ? 0 : 1,
       draftPacks,
       draftedCards,
       pendingDraftPicks,
+      ...(mode === 'EK_01_SELECT_9_OF_18' ? { pendingMultiSelectPicks } : {}),
       splitSubmitted,
     };
   }
 
-  // 6. 决定初始起始玩家
+  // 6. 决定初始起始玩家（扩展 1 同样在序章前决定初始起始玩家）
   const firstPlayerIndex =
     options.initialFirstPlayerIndex !== undefined
       ? options.initialFirstPlayerIndex
@@ -369,6 +527,8 @@ export function createInitialGameState(
   for (const p of players) {
     endGameBonuses[p.id] = 0;
   }
+
+  const stockpileLimit = getEnergyStockpileLimit(config);
 
   const state: GameState = {
     version: 0,
@@ -387,12 +547,14 @@ export function createInitialGameState(
       seasonDicePool,
       currentRoundDice: [],
       unpickedDieId: null,
+      activeEnchantmentId,
+      droughtTriggeredYears: [],
     },
     energyStockpile: {
-      water: FINITE_ENERGY_STOCKPILE_PER_ELEMENT,
-      earth: FINITE_ENERGY_STOCKPILE_PER_ELEMENT,
-      fire: FINITE_ENERGY_STOCKPILE_PER_ELEMENT,
-      air: FINITE_ENERGY_STOCKPILE_PER_ELEMENT,
+      water: stockpileLimit,
+      earth: stockpileLimit,
+      fire: stockpileLimit,
+      air: stockpileLimit,
     },
     drawPile: allInstances,
     discardPile: [],
@@ -413,6 +575,12 @@ export function createInitialGameState(
       seed: initialSeed,
     },
   ];
+  if (activeEnchantmentId) {
+    events.push({
+      type: 'ENCHANTMENT_REVEALED',
+      enchantmentId: activeEnchantmentId,
+    });
+  }
 
   // 学徒模式进入第 1 轮：按配置决定先停在待掷骰仪式阶段，还是自动掷出并直接选骰
   if (config.difficulty === 'APPRENTICE') {

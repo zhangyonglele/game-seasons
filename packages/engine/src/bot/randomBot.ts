@@ -14,11 +14,19 @@ import {
 } from '../core/context';
 import { nextRandomInt, type RngHolder } from '../core/prng';
 import {
+  canPlayerTransmuteNow,
   getAvailableEnergyInPool,
   getReserveCapacity,
   getTotalAvailableEnergiesInPool,
 } from '../core/resources';
-import { getPlayerById, type CardInstance, type GameState } from '../core/state';
+import {
+  getEffectiveCardId,
+  getPlayerById,
+  isSpendableEnergyContainerCard,
+  type CardInstance,
+  type GameState,
+} from '../core/state';
+import { getSpecialAbilityTokenUsability } from '../expansions/specialAbilityTokens';
 
 /**
  * 返回当前状态必须提交指令的玩家 ID（优先中断栈顶目标玩家）。
@@ -29,6 +37,14 @@ export function getExpectedActorId(state: GameState): string | null {
     return state.interruptStack[state.interruptStack.length - 1]!.targetPlayerId;
   }
   if (state.phase === 'PRELUDE_DRAFT' && state.prelude) {
+    if (state.prelude.mode === 'EK_01_SELECT_9_OF_18' && state.prelude.pendingMultiSelectPicks) {
+      for (const p of state.players) {
+        if (state.prelude.pendingMultiSelectPicks[p.id] === null) {
+          return p.id;
+        }
+      }
+      return null;
+    }
     for (const p of state.players) {
       if (state.prelude.pendingDraftPicks[p.id] === null) {
         return p.id;
@@ -39,6 +55,14 @@ export function getExpectedActorId(state: GameState): string | null {
   if (state.phase === 'PRELUDE_SPLIT' && state.prelude) {
     for (const p of state.players) {
       if (!state.prelude.splitSubmitted[p.id]) {
+        return p.id;
+      }
+    }
+    return null;
+  }
+  if (state.phase === 'PRELUDE_TOKEN_PICK' && state.prelude) {
+    for (const p of state.players) {
+      if (!state.prelude.pendingTokenPicks?.[p.id]) {
         return p.id;
       }
     }
@@ -70,6 +94,12 @@ export function getCardSummonability(
   if (!active || active.id !== playerId) {
     return { canSummon: false, reason: '非当前回合玩家' };
   }
+  if (
+    state.board.activeEnchantmentId === 'EK_04_ENTANGLING_ROOTS' &&
+    active.turnFlags.handSummonsThisTurn >= 1
+  ) {
+    return { canSummon: false, reason: '结界【纠缠之根】：每回合仅可从手牌常规召唤 1 张牌' };
+  }
   const card = active.hand.find((c) => c.instanceId === cardInstanceId);
   if (!card) {
     return { canSummon: false, reason: '手牌中不存在该卡牌' };
@@ -97,12 +127,17 @@ export function getCardSummonability(
     const spendableCount =
       active.reserve.length +
       active.inPlay
-        .filter((c) => c.cardId === 4)
+        .filter((c) => isSpendableEnergyContainerCard(c))
         .reduce((sum, c) => sum + c.storedEnergies.length, 0);
-    if (spendableCount < 1) {
+    const minRequired =
+      state.board.activeEnchantmentId === 'EK_05_NATURE_SPIRIT' &&
+      !active.inPlay.some((c) => getEffectiveCardId(c) === 20)
+        ? 2
+        : 1;
+    if (spendableCount < minRequired) {
       return {
         canSummon: false,
-        reason: '至少需要 1 枚可用能量以召唤元素护符',
+        reason: `至少需要 ${minRequired} 枚可用能量以召唤元素护符`,
       };
     }
     return { canSummon: true };
@@ -137,13 +172,14 @@ export function getCardActivatability(
   if (card.isTapped) {
     return { canActivate: false, reason: '本轮已横置激活' };
   }
-  const def = getCardDefinition(card.cardId);
+  const effectiveId = getEffectiveCardId(card);
+  const def = getCardDefinition(effectiveId);
   const timings = getEffectiveCardTimings(def, state.config.useBgaBalanceErrata);
   if (!timings.includes('ACTIVATE')) {
     return { canActivate: false, reason: '该卡牌无主动激活效果' };
   }
   const ctx = createRuleContext(state, registry);
-  const script = ctx.getCardScript(card.cardId);
+  const script = ctx.getCardScript(effectiveId);
   if (script.canActivate && !script.canActivate(ctx, active, card)) {
     return { canActivate: false, reason: '未满足激活前置条件' };
   }
@@ -249,7 +285,11 @@ export function getLegalCommands(
 
       case 'CHOOSE_CARDS_FROM_REVEAL': {
         const revealed = (top.payload.revealedCards as CardInstance[] | undefined) ?? [];
-        const minSelect = Math.min(Number(top.payload.minSelect ?? 0), revealed.length);
+        const isFreeSummon = top.payload.actionOnSelect === 'FREE_SUMMON';
+        const eligible = isFreeSummon
+          ? revealed.filter((c) => !getCardDefinition(c.cardId).flags?.cannotEnterPlayViaOtherCards)
+          : revealed;
+        const minSelect = Math.min(Number(top.payload.minSelect ?? 0), eligible.length);
         if (minSelect === 0) {
           cmds.push({
             playerId,
@@ -258,7 +298,7 @@ export function getLegalCommands(
             choice: { selectedInstanceIds: [] },
           });
         }
-        for (const card of revealed) {
+        for (const card of eligible) {
           cmds.push({
             playerId,
             type: 'RESOLVE_INTERRUPT',
@@ -328,9 +368,10 @@ export function getLegalCommands(
       }
 
       case 'PLAYER_BOUNCE_ITEM': {
-        const items = player.inPlay.filter(
-          (c) => getCardDefinition(c.cardId).category === 'ITEM',
-        );
+        const explicitIds = top.payload.eligibleItemInstanceIds as string[] | undefined;
+        const items = explicitIds
+          ? player.inPlay.filter((c) => explicitIds.includes(c.instanceId))
+          : player.inPlay.filter((c) => getCardDefinition(c.cardId).category === 'ITEM');
         if (items.length === 0) {
           return [
             {
@@ -587,7 +628,363 @@ export function getLegalCommands(
             choice: { energySource },
           }));
         }
+        // ---- Expansion 1 CHOOSE_CARD_MODE_OR_OPTION handlers ----
+        if (top.onResolveEffectId === 'EK_09_DROUGHT_DECISION') {
+          cmds.push({
+            playerId,
+            type: 'RESOLVE_INTERRUPT',
+            interruptId: top.id,
+            choice: { mode: 'REDUCE_RESERVE' },
+          });
+          for (const c of player.inPlay) {
+            cmds.push({
+              playerId,
+              type: 'RESOLVE_INTERRUPT',
+              interruptId: top.id,
+              choice: { mode: 'SACRIFICE_CARD', cardInstanceId: c.instanceId },
+            });
+          }
+          return cmds;
+        }
+        if (top.onResolveEffectId === 'CARD_52_HORN_OF_PLENTY') {
+          const seenReserve = new Set<ElementType>();
+          for (const el of player.reserve) {
+            if (!seenReserve.has(el)) {
+              seenReserve.add(el);
+              cmds.push({
+                playerId,
+                type: 'RESOLVE_INTERRUPT',
+                interruptId: top.id,
+                choice: { slot: { source: 'RESERVE', element: el } },
+              });
+            }
+          }
+          for (const card of player.inPlay) {
+            if (isSpendableEnergyContainerCard(card) && card.storedEnergies.length > 0) {
+              cmds.push({
+                playerId,
+                type: 'RESOLVE_INTERRUPT',
+                interruptId: top.id,
+                choice: {
+                  slot: {
+                    source: 'CARD',
+                    cardInstanceId: card.instanceId,
+                    element: card.storedEnergies[0]!,
+                  },
+                },
+              });
+            }
+          }
+          return cmds;
+        }
+        if (top.onResolveEffectId === 'CARD_53_FAIRY_MONOLITH_STORE') {
+          cmds.push({
+            playerId,
+            type: 'RESOLVE_INTERRUPT',
+            interruptId: top.id,
+            choice: { element: null },
+          });
+          for (const el of new Set(player.reserve)) {
+            cmds.push({
+              playerId,
+              type: 'RESOLVE_INTERRUPT',
+              interruptId: top.id,
+              choice: { element: el },
+            });
+          }
+          return cmds;
+        }
+        if (top.onResolveEffectId === 'CARD_53_FAIRY_MONOLITH_RETRIEVE') {
+          const stored = (top.payload.storedEnergies as ElementType[] | undefined) ?? [];
+          if (stored.length > 0) {
+            cmds.push({
+              playerId,
+              type: 'RESOLVE_INTERRUPT',
+              interruptId: top.id,
+              choice: { elements: [stored[0]!] },
+            });
+            if (stored.length > 1) {
+              cmds.push({
+                playerId,
+                type: 'RESOLVE_INTERRUPT',
+                interruptId: top.id,
+                choice: { elements: [...stored] },
+              });
+            }
+          }
+          return cmds;
+        }
+        if (top.onResolveEffectId === 'CARD_55_SCROLL_CHOOSE_ELEMENT') {
+          return ELEMENTS_ORDER.map((element) => ({
+            playerId,
+            type: 'RESOLVE_INTERRUPT',
+            interruptId: top.id,
+            choice: { element },
+          }));
+        }
+        if (top.onResolveEffectId === 'CARD_57_STATUE_OF_EOLIS') {
+          return [
+            {
+              playerId,
+              type: 'RESOLVE_INTERRUPT',
+              interruptId: top.id,
+              choice: { mode: 'GAIN_ENERGY' },
+            },
+            {
+              playerId,
+              type: 'RESOLVE_INTERRUPT',
+              interruptId: top.id,
+              choice: { mode: 'CRYSTALS_AND_PEEK' },
+            },
+          ];
+        }
+        if (top.onResolveEffectId === 'CARD_62_JEWEL_OF_ANCIENTS') {
+          const eligible = (top.payload.eligibleElements as ElementType[] | undefined) ?? [];
+          return eligible.map((element) => ({
+            playerId,
+            type: 'RESOLVE_INTERRUPT',
+            interruptId: top.id,
+            choice: { element },
+          }));
+        }
+        if (top.onResolveEffectId === 'CARD_69_WARDEN_MODE') {
+          return [
+            {
+              playerId,
+              type: 'RESOLVE_INTERRUPT',
+              interruptId: top.id,
+              choice: { mode: 'DISCARD_4_ENERGY' },
+            },
+            {
+              playerId,
+              type: 'RESOLVE_INTERRUPT',
+              interruptId: top.id,
+              choice: { mode: 'DISCARD_1_HAND' },
+            },
+          ];
+        }
+        if (top.onResolveEffectId === 'CARD_69_WARDEN_DISCARD_ENERGIES') {
+          const req = Math.min(Number(top.payload.discardCount ?? 4), player.reserve.length);
+          return [
+            {
+              playerId,
+              type: 'RESOLVE_INTERRUPT',
+              interruptId: top.id,
+              choice: { elements: player.reserve.slice(0, req) },
+            },
+          ];
+        }
         return [];
+      }
+
+      case 'CONFIRM_SHIELD_OF_ZIRA': {
+        const shieldIds = (top.payload.availableShieldIds as string[] | undefined) ?? [];
+        cmds.push({
+          playerId,
+          type: 'RESOLVE_INTERRUPT',
+          interruptId: top.id,
+          choice: { useShieldInstanceId: null },
+        });
+        for (const id of shieldIds) {
+          cmds.push({
+            playerId,
+            type: 'RESOLVE_INTERRUPT',
+            interruptId: top.id,
+            choice: { useShieldInstanceId: id },
+          });
+        }
+        return cmds;
+      }
+
+      case 'CHOOSE_STEADFAST_DIE_OPTION': {
+        const maliceIds = (top.payload.availableMaliceIds as string[] | undefined) ?? [];
+        cmds.push(
+          { playerId, type: 'RESOLVE_INTERRUPT', interruptId: top.id, choice: { mode: 'KEEP_DIE' } },
+          {
+            playerId,
+            type: 'RESOLVE_INTERRUPT',
+            interruptId: top.id,
+            choice: { mode: 'STEADFAST_GAUGE' },
+          },
+          {
+            playerId,
+            type: 'RESOLVE_INTERRUPT',
+            interruptId: top.id,
+            choice: { mode: 'STEADFAST_ENERGY' },
+          },
+          {
+            playerId,
+            type: 'RESOLVE_INTERRUPT',
+            interruptId: top.id,
+            choice: { mode: 'STEADFAST_TRANSMUTE' },
+          },
+        );
+        for (const id of maliceIds) {
+          cmds.push({
+            playerId,
+            type: 'RESOLVE_INTERRUPT',
+            interruptId: top.id,
+            choice: { mode: 'REROLL_MALICE', maliceCardInstanceId: id },
+          });
+        }
+        return cmds;
+      }
+
+      case 'RESOLVE_DECK_SEARCH_KEEP_OR_RETRY': {
+        cmds.push({
+          playerId,
+          type: 'RESOLVE_INTERRUPT',
+          interruptId: top.id,
+          choice: { action: 'KEEP' },
+        });
+        if (top.payload.allowElementChange) {
+          for (const el of ELEMENTS_ORDER) {
+            cmds.push({
+              playerId,
+              type: 'RESOLVE_INTERRUPT',
+              interruptId: top.id,
+              choice: { action: 'RETRY', nextElement: el },
+            });
+          }
+        } else {
+          cmds.push({
+            playerId,
+            type: 'RESOLVE_INTERRUPT',
+            interruptId: top.id,
+            choice: { action: 'RETRY' },
+          });
+        }
+        return cmds;
+      }
+
+      case 'REORDER_TOP_DECK_CARDS': {
+        const revealed = (top.payload.revealedCards as CardInstance[] | undefined) ?? [];
+        const ids = revealed.map((c) => c.instanceId);
+        cmds.push({
+          playerId,
+          type: 'RESOLVE_INTERRUPT',
+          interruptId: top.id,
+          choice: { orderedInstanceIds: ids },
+        });
+        if (ids.length > 1) {
+          cmds.push({
+            playerId,
+            type: 'RESOLVE_INTERRUPT',
+            interruptId: top.id,
+            choice: { orderedInstanceIds: [...ids].reverse() },
+          });
+        }
+        return cmds;
+      }
+
+      case 'CHOOSE_RAVEN_TARGET': {
+        const candidates =
+          (top.payload.candidates as
+            | Array<{ ownerId: string; cardInstanceId: string; cardId: number }>
+            | undefined) ?? [];
+        const ruleCtx = createRuleContext(state, registry);
+        for (const cand of candidates) {
+          const opp = getPlayerById(state, cand.ownerId);
+          const targetCard = opp.inPlay.find((c) => c.instanceId === cand.cardInstanceId);
+          if (!targetCard) continue;
+          const def = getCardDefinition(targetCard.cardId);
+          if (def.cost.isDynamicElementChoice) {
+            const ownedEl = ELEMENTS_ORDER.find(
+              (el) =>
+                player.reserve.includes(el) ||
+                player.inPlay.some(
+                  (c) => isSpendableEnergyContainerCard(c) && c.storedEnergies.includes(el),
+                ),
+            );
+            if (ownedEl) {
+              cmds.push({
+                playerId,
+                type: 'RESOLVE_INTERRUPT',
+                interruptId: top.id,
+                choice: {
+                  targetCardInstanceId: cand.cardInstanceId,
+                  payment: { chosenElements: [ownedEl] },
+                },
+              });
+            }
+          } else {
+            const computed = computeSummonCost(ruleCtx, player, targetCard, 'HAND', undefined, {
+              skipNatureSpirit: true,
+              skipOpponentTaxes: true,
+            });
+            if (resolveSummonPayment(player, computed).ok) {
+              cmds.push({
+                playerId,
+                type: 'RESOLVE_INTERRUPT',
+                interruptId: top.id,
+                choice: { targetCardInstanceId: cand.cardInstanceId },
+              });
+            }
+          }
+        }
+        return cmds;
+      }
+
+      case 'CHOOSE_MULTI_DISCARD_FOR_REDRAW': {
+        cmds.push({
+          playerId,
+          type: 'RESOLVE_INTERRUPT',
+          interruptId: top.id,
+          choice: { cardInstanceIds: [] },
+        });
+        if (player.hand.length >= 1) {
+          cmds.push({
+            playerId,
+            type: 'RESOLVE_INTERRUPT',
+            interruptId: top.id,
+            choice: { cardInstanceIds: [player.hand[0]!.instanceId] },
+          });
+        }
+        if (player.hand.length >= 2) {
+          cmds.push({
+            playerId,
+            type: 'RESOLVE_INTERRUPT',
+            interruptId: top.id,
+            choice: { cardInstanceIds: player.hand.slice(0, 2).map((c) => c.instanceId) },
+          });
+        }
+        return cmds;
+      }
+
+      case 'CHOOSE_DISCARD_HAND_CARD': {
+        for (const c of player.hand) {
+          cmds.push({
+            playerId,
+            type: 'RESOLVE_INTERRUPT',
+            interruptId: top.id,
+            choice: { kind: 'HAND', cardInstanceId: c.instanceId },
+          });
+        }
+        if (top.payload.allowSacrificeInPlay) {
+          for (const c of player.inPlay) {
+            cmds.push({
+              playerId,
+              type: 'RESOLVE_INTERRUPT',
+              interruptId: top.id,
+              choice: { kind: 'IN_PLAY', cardInstanceId: c.instanceId },
+            });
+          }
+        }
+        return cmds;
+      }
+
+      case 'CHOOSE_STEAL_ENERGY': {
+        const victimId = top.payload.victimPlayerId as string;
+        const victim = getPlayerById(state, victimId);
+        const req = Math.min(Number(top.payload.maxSteal ?? 2), victim.reserve.length);
+        return [
+          {
+            playerId,
+            type: 'RESOLVE_INTERRUPT',
+            interruptId: top.id,
+            choice: { elements: victim.reserve.slice(0, req) },
+          },
+        ];
       }
 
       default:
@@ -595,39 +992,70 @@ export function getLegalCommands(
     }
   }
 
-  // 1.2 序章轮抽阶段
+  // 1.2 序章轮抽/构筑阶段
   if (state.phase === 'PRELUDE_DRAFT' && state.prelude) {
-    const pack = state.prelude.draftPacks[playerId] ?? [];
-    return pack.map((c) => ({
+    if (state.prelude.mode === 'EK_01_SELECT_9_OF_18') {
+      const pack = state.prelude.draftPacks[playerId] ?? [];
+      if (pack.length < 9) return [];
+      return [
+        {
+          playerId,
+          type: 'ELEMENTAL_CONSTRUCTION_SUBMIT',
+          selectedCardInstanceIds: pack.slice(0, 9).map((c) => c.instanceId),
+        },
+        {
+          playerId,
+          type: 'ELEMENTAL_CONSTRUCTION_SUBMIT',
+          selectedCardInstanceIds: pack.slice(pack.length - 9).map((c) => c.instanceId),
+        },
+      ];
+    }
+    const isFinalDiscard =
+      state.prelude.mode === 'EK_03_NATURAL_SELECTION' &&
+      state.prelude.naturalSelectionStage === 'FINAL_DISCARD_1';
+    const pool = isFinalDiscard
+      ? (state.prelude.draftedCards[playerId] ?? [])
+      : (state.prelude.draftPacks[playerId] ?? []);
+    return pool.map((c) => ({
       playerId,
       type: 'DRAFT_PICK_CARD' as const,
       cardInstanceId: c.instanceId,
     }));
   }
 
-  // 1.3 序章藏书分堆阶段
+  // 1.3 序章藏书分堆阶段（兼容 3+3+3 与 EK_02 的 4+4+4）
   if (state.phase === 'PRELUDE_SPLIT' && state.prelude) {
+    const splitSize = state.prelude.splitSize;
     const drafted = state.prelude.draftedCards[playerId] ?? [];
-    if (drafted.length !== 9) return [];
+    if (drafted.length !== splitSize * 3) return [];
     const ids = drafted.map((c) => c.instanceId);
-    // 提供多种合理 3+3+3 分法供 Bot / Fuzz 多样化采样
     const cmds: PlayerCommand[] = [
       {
         playerId,
         type: 'SPLIT_LIBRARIES',
-        year1: [ids[0]!, ids[1]!, ids[2]!],
-        year2: [ids[3]!, ids[4]!, ids[5]!],
-        year3: [ids[6]!, ids[7]!, ids[8]!],
+        year1: ids.slice(0, splitSize),
+        year2: ids.slice(splitSize, splitSize * 2),
+        year3: ids.slice(splitSize * 2, splitSize * 3),
       },
       {
         playerId,
         type: 'SPLIT_LIBRARIES',
-        year1: [ids[0]!, ids[3]!, ids[6]!],
-        year2: [ids[1]!, ids[4]!, ids[7]!],
-        year3: [ids[2]!, ids[5]!, ids[8]!],
+        year1: ids.filter((_, idx) => idx % 3 === 0),
+        year2: ids.filter((_, idx) => idx % 3 === 1),
+        year3: ids.filter((_, idx) => idx % 3 === 2),
       },
     ];
     return cmds;
+  }
+
+  // 1.4 扩展 1 个人特殊能力标记秘密 3 选 1 阶段
+  if (state.phase === 'PRELUDE_TOKEN_PICK' && state.prelude) {
+    const player = getPlayerById(state, playerId);
+    return player.specialAbilityCandidates.map((tokenId) => ({
+      playerId,
+      type: 'PICK_SPECIAL_ABILITY_TOKEN' as const,
+      tokenId,
+    }));
   }
 
   // 1.5 掷骰阶段
@@ -650,14 +1078,14 @@ export function getLegalCommands(
     const die = state.board.currentRoundDice.find((d) => d.id === player.selectedDieId);
     const face = die?.faces[die.currentFaceIndex];
 
-    if (face && face.summonGauge > 0 && !player.turnFlags.dieStarUsed) {
+    if (face && face.summonGauge > 0 && !player.turnFlags.dieStarUsed && !player.turnFlags.steadfastDieUsed) {
       cmds.push({ playerId, type: 'USE_DIE_STAR' });
     }
-    if (face && face.drawCard && !player.turnFlags.dieDrawUsed) {
+    if (face && face.drawCard && !player.turnFlags.dieDrawUsed && !player.turnFlags.steadfastDieUsed) {
       cmds.push({ playerId, type: 'USE_DIE_DRAW' });
     }
 
-    if (player.turnFlags.canTransmuteThisTurn) {
+    if (canPlayerTransmuteNow(state, player)) {
       const seenReserve = new Set<ElementType>();
       for (const el of player.reserve) {
         if (!seenReserve.has(el)) {
@@ -670,7 +1098,7 @@ export function getLegalCommands(
         }
       }
       for (const card of player.inPlay) {
-        if (card.cardId === 4 && card.storedEnergies.length > 0) {
+        if (isSpendableEnergyContainerCard(card) && card.storedEnergies.length > 0) {
           cmds.push({
             playerId,
             type: 'TRANSMUTE_ENERGY',
@@ -693,22 +1121,25 @@ export function getLegalCommands(
       }
       const def = getCardDefinition(card.cardId);
       if (def.cost.isDynamicElementChoice) {
-        // #31 元素护符：枚举合法的 1–4 种不同元素组合（支持结合 #20 财富之手减费）
+        // #31 元素护符：枚举合法的 1–4 种不同元素组合（支持结合 #20 财富之手减费与 EK_05 自然之灵）
         const ownedDistinct = ELEMENTS_ORDER.filter(
           (el) =>
             player.reserve.includes(el) ||
-            player.inPlay.some((c) => c.cardId === 4 && c.storedEnergies.includes(el)),
+            player.inPlay.some(
+              (c) => isSpendableEnergyContainerCard(c) && c.storedEnergies.includes(el),
+            ),
         );
         const candidates: ElementType[][] = [];
         if (ownedDistinct.length >= 1) {
-          // 单元素与全持有元素组合
           candidates.push([ownedDistinct[0]!]);
           if (ownedDistinct.length >= 2) {
             candidates.push([...ownedDistinct]);
           }
-          // 若有 #20 财富之手，额外测试加入 1 种未持有元素被自动减免的组合
           const unowned = ELEMENTS_ORDER.filter((el) => !ownedDistinct.includes(el));
-          if (unowned.length > 0 && player.inPlay.some((c) => c.cardId === 20)) {
+          if (
+            unowned.length > 0 &&
+            player.inPlay.some((c) => getEffectiveCardId(c) === 20)
+          ) {
             candidates.push([...ownedDistinct, unowned[0]!]);
           }
         }
@@ -734,11 +1165,35 @@ export function getLegalCommands(
       }
     }
 
+    if (getSpecialAbilityTokenUsability(state, playerId).canUse) {
+      cmds.push({ playerId, type: 'USE_SPECIAL_ABILITY_TOKEN' });
+    }
+
+    if (
+      state.board.activeEnchantmentId === 'EK_10_VISION_OF_DESTINY' &&
+      player.turnFlags.mandatoryDieResolved &&
+      !player.turnFlags.visionDiscardUsedThisTurn &&
+      player.crystals >= 5 &&
+      state.drawPile.length > 0
+    ) {
+      cmds.push({
+        playerId,
+        type: 'USE_ENCHANTMENT_ACTION',
+        action: 'VISION_DISCARD_TOP',
+      });
+    }
+
     if (player.bonusesUsed < MAX_BONUSES_PER_GAME) {
       cmds.push({ playerId, type: 'USE_BONUS_ACTION', bonusType: 'INCREASE_SUMMONING_GAUGE' });
       cmds.push({ playerId, type: 'USE_BONUS_ACTION', bonusType: 'ENHANCED_TRANSMUTATION' });
-      if (face && face.drawCard && !player.turnFlags.dieDrawUsed) {
+      if (face && face.drawCard && !player.turnFlags.dieDrawUsed && !player.turnFlags.steadfastDieUsed) {
         cmds.push({ playerId, type: 'USE_BONUS_ACTION', bonusType: 'ENHANCED_DRAW' });
+      }
+      if (
+        state.board.activeEnchantmentId === 'EK_08_OLAFS_KNOWLEDGE' &&
+        state.drawPile.length + state.discardPile.length > 0
+      ) {
+        cmds.push({ playerId, type: 'USE_BONUS_ACTION', bonusType: 'OLAF_DRAW_CARD' });
       }
       if (player.reserve.length >= 2) {
         const outSlots: [EnergySourceSlot, EnergySourceSlot] = [

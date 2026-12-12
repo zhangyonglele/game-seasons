@@ -1,12 +1,12 @@
 import { ELEMENTS_ORDER, type ElementType } from '@seasons/game-data';
 import { ElementTypeSchema, EnergySourceSlotSchema, type EnergySourceSlot } from '@seasons/protocol';
-import { sacrificeCardInPlay } from '../../core/cardActions';
 import type {
   ActionContext,
   CardScriptRegistry,
   InterruptHandlerRegistry,
 } from '../../core/context';
 import {
+  addCardToHand,
   canSpendEnergySlots,
   changeCrystals,
   changeSummoningGauge,
@@ -14,7 +14,13 @@ import {
   getCardTransmuteYieldBonus,
   spendEnergySlotsToPool,
 } from '../../core/resources';
-import { getPlayerById, type CardInstance, type PlayerState } from '../../core/state';
+import { requestCardRemovalWithShieldCheck } from '../../core/shieldOfZira';
+import {
+  getPlayerById,
+  isSpendableEnergyContainerCard,
+  type CardInstance,
+  type PlayerState,
+} from '../../core/state';
 
 function getSpendableSlotsByElement(
   player: PlayerState,
@@ -25,7 +31,7 @@ function getSpendableSlotsByElement(
     if (el === element) slots.push({ source: 'RESERVE', element });
   }
   for (const card of player.inPlay) {
-    if (card.cardId === 4) {
+    if (isSpendableEnergyContainerCard(card)) {
       for (const el of card.storedEnergies) {
         if (el === element) {
           slots.push({ source: 'CARD', cardInstanceId: card.instanceId, element });
@@ -42,7 +48,7 @@ function getAllSpendableSlots(player: PlayerState): EnergySourceSlot[] {
     slots.push({ source: 'RESERVE', element: el });
   }
   for (const card of player.inPlay) {
-    if (card.cardId === 4) {
+    if (isSpendableEnergyContainerCard(card)) {
       for (const el of card.storedEnergies) {
         slots.push({ source: 'CARD', cardInstanceId: card.instanceId, element: el });
       }
@@ -73,8 +79,10 @@ function resolveIshtarWithElement(
   spendEnergySlotsToPool(ctx, playerId, slotsToSpend, `CARD_05_${cardInstanceId}`);
   const purseBonus = getCardTransmuteYieldBonus(ctx, player, 'BALANCE_OF_ISHTAR');
   const actionBonus = player.turnFlags.transmuteBonusFromAction;
+  const enchantmentBonus = ctx.state.board.activeEnchantmentId === 'EK_07_IOS_BOUNTY' ? 1 : 0;
   const baseYieldPerEnergy = 3; // 3*3=9 (BGA) 或 4*3=12 (2012)
-  const totalCrystals = requiredCount * (baseYieldPerEnergy + purseBonus + actionBonus);
+  const totalCrystals =
+    requiredCount * (baseYieldPerEnergy + purseBonus + actionBonus + enchantmentBonus);
 
   ctx.events.push({
     type: 'ENERGY_TRANSMUTED',
@@ -167,7 +175,10 @@ export function registerBatch2BCards(
       }
 
       // 若只有 1 种满足条件的同色元素且无水之护符歧义，可直接结算；否则压入模式选择中断
-      if (eligibleElements.length === 1 && !owner.inPlay.some((c) => c.cardId === 4 && c.storedEnergies.length > 0)) {
+      if (
+        eligibleElements.length === 1 &&
+        !owner.inPlay.some((c) => isSpendableEnergyContainerCard(c) && c.storedEnergies.length > 0)
+      ) {
         resolveIshtarWithElement(ctx, owner.id, self.instanceId, eligibleElements[0]!);
         return;
       }
@@ -356,34 +367,38 @@ export function registerBatch2BCards(
     }),
   });
 
-  // #23 力量药水：献祭本牌 -> 抽 1 张牌（必留）+ 召唤等级 +2
+  // #23 力量药水：激活先结算效果（抽 1 张牌必留 + 召唤等级 +2），再经齐拉之盾检查献祭自身
   registry.register(23, {
     onActivate: (ctx, self) => {
       const ownerId = self.ownerId!;
-      sacrificeCardInPlay(ctx, ownerId, self.instanceId, 'ACTIVATE_CARD_23');
       const drawn = drawCardFromDeck(ctx);
       if (drawn) {
-        const owner = getPlayerById(ctx.state, ownerId);
-        drawn.ownerId = ownerId;
-        owner.hand.push(drawn);
-        ctx.events.push({
-          type: 'CARD_DRAWN',
-          playerId: ownerId,
-          cardInstanceId: drawn.instanceId,
-          cardId: drawn.cardId,
+        addCardToHand(ctx, ownerId, drawn, `CARD_23_${self.instanceId}`, {
+          emitDrawEvent: true,
           kept: true,
-          source: `CARD_23_${self.instanceId}`,
         });
       }
       changeSummoningGauge(ctx, ownerId, 2, `CARD_23_${self.instanceId}`);
+      requestCardRemovalWithShieldCheck(ctx, {
+        playerId: ownerId,
+        kind: 'SACRIFICE',
+        cardInstanceId: self.instanceId,
+        reason: 'ACTIVATE_CARD_23',
+      });
     },
   });
 
-  // #25 知识药水：献祭本牌 -> 自选 5 枚任意能量加入储备区（可触发溢出）
+  // #25 知识药水：激活先自选 5 枚任意能量加入储备区，再经齐拉之盾检查献祭自身（LIFO：先压盾确认在栈底，再压选能量在栈顶）
   registry.register(25, {
     onActivate: (ctx, self) => {
       const ownerId = self.ownerId!;
-      sacrificeCardInPlay(ctx, ownerId, self.instanceId, 'ACTIVATE_CARD_25');
+      // 若无齐拉之盾则直接献祭；有齐拉之盾时遵循黄金裁定：先结算药水（栈顶选能量），再询问是否献祭盾替代药水
+      requestCardRemovalWithShieldCheck(ctx, {
+        playerId: ownerId,
+        kind: 'SACRIFICE',
+        cardInstanceId: self.instanceId,
+        reason: 'ACTIVATE_CARD_25',
+      });
       ctx.pushInterrupt({
         type: 'CHOOSE_GAIN_ENERGY',
         targetPlayerId: ownerId,
@@ -394,32 +409,40 @@ export function registerBatch2BCards(
     },
   });
 
-  // #26 生命药水：献祭本牌 -> 将储备区所有能量一次性按每枚 4 水晶（钱袋+1=5）晶化；
+  // #26 生命药水：激活将储备区所有能量一次性按每枚 4 水晶（钱袋+1=5）晶化，再经齐拉之盾检查献祭自身；
   // 严格禁止将 turnFlags.canTransmuteThisTurn 置为 true！
   registry.register(26, {
     onActivate: (ctx, self) => {
       const ownerId = self.ownerId!;
-      sacrificeCardInPlay(ctx, ownerId, self.instanceId, 'ACTIVATE_CARD_26');
       const owner = getPlayerById(ctx.state, ownerId);
-      if (owner.reserve.length === 0) return;
+      if (owner.reserve.length > 0) {
+        const slots: EnergySourceSlot[] = owner.reserve.map((element) => ({
+          source: 'RESERVE',
+          element,
+        }));
+        const purseBonus = getCardTransmuteYieldBonus(ctx, owner, 'POTION_OF_LIFE');
+        const actionBonus = owner.turnFlags.transmuteBonusFromAction;
+        const enchantmentBonus =
+          ctx.state.board.activeEnchantmentId === 'EK_07_IOS_BOUNTY' ? 1 : 0;
+        const totalCrystals =
+          slots.length * (4 + purseBonus + actionBonus + enchantmentBonus);
 
-      const slots: EnergySourceSlot[] = owner.reserve.map((element) => ({
-        source: 'RESERVE',
-        element,
-      }));
-      const purseBonus = getCardTransmuteYieldBonus(ctx, owner, 'POTION_OF_LIFE');
-      const actionBonus = owner.turnFlags.transmuteBonusFromAction;
-      const totalCrystals = slots.length * (4 + purseBonus + actionBonus);
-
-      spendEnergySlotsToPool(ctx, ownerId, slots, `CARD_26_${self.instanceId}`);
-      ctx.events.push({
-        type: 'ENERGY_TRANSMUTED',
+        spendEnergySlotsToPool(ctx, ownerId, slots, `CARD_26_${self.instanceId}`);
+        ctx.events.push({
+          type: 'ENERGY_TRANSMUTED',
+          playerId: ownerId,
+          energies: slots.map((s) => s.element),
+          crystalsGained: totalCrystals,
+          source: 'POTION_OF_LIFE',
+        });
+        changeCrystals(ctx, ownerId, totalCrystals, `CARD_26_${self.instanceId}`);
+      }
+      requestCardRemovalWithShieldCheck(ctx, {
         playerId: ownerId,
-        energies: slots.map((s) => s.element),
-        crystalsGained: totalCrystals,
-        source: 'POTION_OF_LIFE',
+        kind: 'SACRIFICE',
+        cardInstanceId: self.instanceId,
+        reason: 'ACTIVATE_CARD_26',
       });
-      changeCrystals(ctx, ownerId, totalCrystals, `CARD_26_${self.instanceId}`);
     },
   });
 

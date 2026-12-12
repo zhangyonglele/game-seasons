@@ -1,5 +1,14 @@
-import type { PlayerCount } from '@seasons/game-data';
-import { createDefaultGameConfig, type GameConfig, type GameDifficulty } from '@seasons/protocol';
+import {
+  EK_ENCHANTMENT_DEFINITIONS,
+  type EnchantmentId,
+  type PlayerCount,
+} from '@seasons/game-data';
+import {
+  createDefaultGameConfig,
+  type EnchantmentMode,
+  type GameConfig,
+  type GameDifficulty,
+} from '@seasons/protocol';
 import { Clock, Crown, Dices, Lock, Plus, Sparkles, Users, X } from 'lucide-react';
 import { useState } from 'react';
 import { CLOCK_PRESETS, DIFFICULTY_META } from './lobbyHelpers';
@@ -30,12 +39,19 @@ export function CreateRoomModal({
   const [useBgaBalanceErrata, setUseBgaBalanceErrata] = useState(true);
   const [finiteEnergyPool, setFiniteEnergyPool] = useState(true);
   const [manualDiceRoll, setManualDiceRoll] = useState(true);
+  const [enableEK, setEnableEK] = useState(false);
+  const [enchantmentMode, setEnchantmentMode] = useState<EnchantmentMode>('RANDOM');
+  const [specifiedEnchantmentId, setSpecifiedEnchantmentId] = useState<EnchantmentId>(
+    EK_ENCHANTMENT_DEFINITIONS[0]!.id,
+  );
+  const [enableSpecialAbilityTokens, setEnableSpecialAbilityTokens] = useState(true);
   const [password, setPassword] = useState('');
 
   if (!open) return null;
 
   const handleSubmit = () => {
     const preset = CLOCK_PRESETS[clockPresetIdx]!;
+    const ekActive = enableEK && difficulty !== 'APPRENTICE';
     onCreate({
       roomName: roomName.trim() || `${defaultNickname || '大法师'}的牌桌`,
       config: createDefaultGameConfig({
@@ -44,6 +60,11 @@ export function CreateRoomModal({
         useBgaBalanceErrata,
         finiteEnergyPool,
         manualDiceRoll,
+        expansions: ekActive ? ['ENCHANTED_KINGDOM'] : [],
+        enchantmentMode: ekActive ? enchantmentMode : 'NONE',
+        specifiedEnchantmentId:
+          ekActive && enchantmentMode === 'SPECIFIED' ? specifiedEnchantmentId : undefined,
+        enableSpecialAbilityTokens: ekActive ? enableSpecialAbilityTokens : false,
       }),
       password: password.trim() || undefined,
       turnClockInitialSec: preset.initial,
@@ -158,6 +179,80 @@ export function CreateRoomModal({
                 );
               })}
             </div>
+          </div>
+
+          {/* 扩展 1：魔法王国 */}
+          <div className="rounded-2xl border border-violet-500/30 bg-violet-950/20 p-3.5 space-y-2.5">
+            <label
+              className={`flex items-start gap-2.5 ${
+                difficulty === 'APPRENTICE' ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+              }`}
+            >
+              <input
+                type="checkbox"
+                disabled={difficulty === 'APPRENTICE'}
+                checked={enableEK && difficulty !== 'APPRENTICE'}
+                onChange={(e) => setEnableEK(e.target.checked)}
+                className="mt-0.5 accent-violet-500"
+              />
+              <div>
+                <div className="text-xs font-extrabold text-violet-200 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-violet-300" />
+                  启用扩展 1：魔法王国（+40 牌 · 10 结界 · 12 能力标记）
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  {difficulty === 'APPRENTICE'
+                    ? '切换至魔法师或大法师模式即可启用'
+                    : '混入 #51–#70 力量牌并提升公共能量池至 20/色'}
+                </div>
+              </div>
+            </label>
+
+            {enableEK && difficulty !== 'APPRENTICE' && (
+              <div className="pt-2 border-t border-violet-500/20 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <div className="text-[11px] font-bold text-violet-200 mb-1">全局结界</div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(['RANDOM', 'SPECIFIED', 'NONE'] as EnchantmentMode[]).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setEnchantmentMode(mode)}
+                        className={`py-1 px-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                          enchantmentMode === mode
+                            ? 'bg-violet-500/25 border-violet-400 text-violet-100'
+                            : 'bg-slate-950/60 border-slate-700 text-slate-400'
+                        }`}
+                      >
+                        {mode === 'RANDOM' ? '随机' : mode === 'SPECIFIED' ? '指定' : '关闭'}
+                      </button>
+                    ))}
+                  </div>
+                  {enchantmentMode === 'SPECIFIED' && (
+                    <select
+                      value={specifiedEnchantmentId}
+                      onChange={(e) => setSpecifiedEnchantmentId(e.target.value as EnchantmentId)}
+                      className="mt-1.5 w-full rounded-lg bg-slate-950 border border-violet-500/40 px-2 py-1 text-[11px] text-violet-100"
+                    >
+                      {EK_ENCHANTMENT_DEFINITIONS.map((ench) => (
+                        <option key={ench.id} value={ench.id}>
+                          #{ench.numberInSet} {ench.nameZh}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+                <label className="flex items-center gap-2 p-2 rounded-xl bg-slate-950/50 border border-violet-500/20 text-xs text-violet-100 cursor-pointer self-start">
+                  <input
+                    type="checkbox"
+                    checked={enableSpecialAbilityTokens}
+                    onChange={(e) => setEnableSpecialAbilityTokens(e.target.checked)}
+                    className="accent-violet-500"
+                  />
+                  <span>启用个人特殊能力标记</span>
+                </label>
+              </div>
+            )}
           </div>
 
           {/* 棋钟预设 */}

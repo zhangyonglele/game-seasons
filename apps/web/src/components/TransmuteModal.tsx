@@ -1,6 +1,7 @@
 import {
   createRuleContext,
   getCardTransmuteYieldBonus,
+  isSpendableEnergyContainerCard,
   type GameState,
   type PlayerState,
 } from '@seasons/engine';
@@ -45,19 +46,20 @@ export function TransmuteModal({
       label: '储备区',
     })),
     ...player.inPlay
-      .filter((c) => c.cardId === 4)
+      .filter((c) => isSpendableEnergyContainerCard(c))
       .flatMap((card) =>
         card.storedEnergies.map((element, idx) => ({
           key: `card_${card.instanceId}_${idx}`,
           slot: { source: 'CARD' as const, cardInstanceId: card.instanceId, element },
-          label: '水之护符',
+          label: card.cardId === 68 ? '渡鸦(水护符)' : '水之护符',
         })),
       ),
   ];
 
   const cardBonus = getCardTransmuteYieldBonus(createRuleContext(state), player, 'REGULAR');
   const actionBonus = player.turnFlags.transmuteBonusFromAction;
-  const extraPerEnergy = cardBonus + actionBonus;
+  const enchantmentBonus = state.board.activeEnchantmentId === 'EK_07_IOS_BOUNTY' ? 1 : 0;
+  const extraPerEnergy = cardBonus + actionBonus + enchantmentBonus;
 
   const toggle = (key: string) => {
     setSelectedKeys((prev) => {

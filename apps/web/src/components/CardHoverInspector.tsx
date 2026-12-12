@@ -88,6 +88,19 @@ export function CardHoverInspector() {
         </div>
       )}
 
+      {hoveredCard.instance && typeof hoveredCard.instance.metadata?.mimickedCardId === 'number' && (() => {
+        const mDef = getCardDefinition(hoveredCard.instance!.metadata!.mimickedCardId as number);
+        const mText = getCardText(mDef.id);
+        return (
+          <div className="mt-2.5 text-xs text-violet-100 bg-violet-950/65 rounded-lg p-2.5 border border-violet-400/40 space-y-1">
+            <div className="font-bold text-violet-200">
+              渡鸦拟态中：{mDef.nameZh} (#{mDef.id})
+            </div>
+            <div className="text-[11px] leading-snug text-violet-100/90">{mText.summary}</div>
+          </div>
+        );
+      })()}
+
       {hoveredCard.instance && hoveredCard.instance.storedEnergies.length > 0 && (
         <div className="mt-2.5 text-xs text-sky-200 bg-sky-950/60 rounded-lg p-2 border border-sky-400/30">
           <div className="font-semibold mb-1">独立容器当前能量（不计储备区）：</div>

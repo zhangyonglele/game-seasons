@@ -902,4 +902,115 @@ describe('M5 Authoritative Multiplayer Server, Fog of War, Clocks, Undo & SQLite
     expect(bobSeat.online).toBe(false);
     expect(bobSeat.latencyMs).toBeUndefined();
   });
+
+  it('runs Enchanted Kingdom online match (EK_01 Elemental Construction + PRELUDE_TOKEN_PICK + Fog of War) with Bot into ROUND_PICK_DICE', () => {
+    const server = createSeasonsServer({
+      dbPath: ':memory:',
+      disableBackgroundTimers: true,
+      commandRateLimit: { capacity: 5000, refillPerSec: 5000 },
+    });
+    activeServers.push(server);
+
+    const human = connectMockClient(server, 'ek_h1', '王国法师');
+    human.ws.emitClientMessage({
+      type: 'ROOM_CREATE',
+      payload: {
+        roomName: '魔法王国测试局',
+        config: createDefaultGameConfig({
+          playerCount: 2,
+          difficulty: 'ARCHMAGE',
+          expansions: ['ENCHANTED_KINGDOM'],
+          enchantmentMode: 'SPECIFIED',
+          specifiedEnchantmentId: 'EK_01_ELEMENTAL_CONSTRUCTION',
+          enableSpecialAbilityTokens: true,
+          manualDiceRoll: false,
+          seed: 2026,
+        }),
+      },
+    });
+    human.ws.emitClientMessage({ type: 'ROOM_ADD_BOT', payload: { nickname: '王国 AI' } });
+    human.ws.emitClientMessage({ type: 'ROOM_START_GAME', payload: {} });
+
+    // 1. 应直接进入 EK_01 的 18 选 9 阶段，且 AI 已自动提交其 9 张，同时对人类严格保密 AI 候选标记
+    const snap1 = getLatestProjectedView(human.ws);
+    expect(snap1.view.phase).toBe('PRELUDE_DRAFT');
+    expect(snap1.view.board.activeEnchantmentId).toBe('EK_01_ELEMENTAL_CONSTRUCTION');
+    expect(snap1.view.prelude?.mode).toBe('EK_01_SELECT_9_OF_18');
+
+    const me1 = snap1.view.players.find((p) => p.id === human.playerId)!;
+    const bot1 = snap1.view.players.find((p) => p.id !== human.playerId)!;
+    expect(me1.specialAbilityCandidates).toHaveLength(3);
+    expect(bot1.specialAbilityCandidates).toBeNull();
+    expect(bot1.specialAbilityTokenId).toBeNull();
+
+    const myPack = snap1.view.prelude!.myDraftPack;
+    expect(myPack).toHaveLength(18);
+
+    // 2. 人类提交 9 张，立即推进至 PRELUDE_SPLIT
+    human.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: 1,
+        expectedVersion: snap1.stateVersion,
+        command: {
+          playerId: human.playerId,
+          type: 'ELEMENTAL_CONSTRUCTION_SUBMIT',
+          selectedCardInstanceIds: myPack.slice(0, 9).map((c) => c.instanceId),
+        },
+      },
+    });
+    expect(human.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+
+    const snap2 = getLatestProjectedView(human.ws);
+    expect(snap2.view.phase).toBe('PRELUDE_SPLIT');
+    const myDrafted = snap2.view.prelude!.myDraftedCards;
+    expect(myDrafted).toHaveLength(9);
+
+    // 3. 人类提交 3+3+3 分堆 -> 进入 PRELUDE_TOKEN_PICK（AI 自动暗选完毕，对人类保密）
+    human.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: 2,
+        expectedVersion: snap2.stateVersion,
+        command: {
+          playerId: human.playerId,
+          type: 'SPLIT_LIBRARIES',
+          year1: myDrafted.slice(0, 3).map((c) => c.instanceId),
+          year2: myDrafted.slice(3, 6).map((c) => c.instanceId),
+          year3: myDrafted.slice(6, 9).map((c) => c.instanceId),
+        },
+      },
+    });
+    expect(human.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+
+    const snap3 = getLatestProjectedView(human.ws);
+    expect(snap3.view.phase).toBe('PRELUDE_TOKEN_PICK');
+    const bot3 = snap3.view.players.find((p) => p.id !== human.playerId)!;
+    // 在人类未确认前，不能偷看 AI 选了哪枚特殊能力标记
+    expect(bot3.specialAbilityTokenId).toBeNull();
+
+    // 4. 人类暗选 1 枚特殊能力标记 -> 双方同时翻开并进入 ROUND_PICK_DICE
+    const chosenToken = snap3.view.players.find((p) => p.id === human.playerId)!
+      .specialAbilityCandidates![0]!;
+    human.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: 3,
+        expectedVersion: snap3.stateVersion,
+        command: {
+          playerId: human.playerId,
+          type: 'PICK_SPECIAL_ABILITY_TOKEN',
+          tokenId: chosenToken,
+        },
+      },
+    });
+    expect(human.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+
+    const snap4 = getLatestProjectedView(human.ws);
+    expect(snap4.view.phase).toBe('ROUND_PICK_DICE');
+    expect(snap4.view.players.find((p) => p.id === human.playerId)!.specialAbilityTokenId).toBe(
+      chosenToken,
+    );
+    expect(snap4.view.players.find((p) => p.id !== human.playerId)!.specialAbilityTokenId).toBeTruthy();
+  });
 });

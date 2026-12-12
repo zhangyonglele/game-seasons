@@ -5,11 +5,13 @@ import {
   InterruptTypeSchema,
   SeasonSchema,
 } from './commands';
+import { EnchantmentIdSchema, SpecialAbilityTokenIdSchema } from './config';
 
 export const GamePhaseSchema = z.enum([
   'SETUP',
   'PRELUDE_DRAFT',
   'PRELUDE_SPLIT',
+  'PRELUDE_TOKEN_PICK',
   'ROUND_ROLL_DICE',
   'ROUND_PICK_DICE',
   'PLAYER_TURN',
@@ -31,7 +33,7 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('DRAFT_ROUND_COMPLETED'),
-    draftRound: z.number().int().min(1).max(9),
+    draftRound: z.number().int().min(0).max(12),
   }),
   z.object({
     type: z.literal('LIBRARIES_SPLIT'),
@@ -193,6 +195,73 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
     newFirstPlayerId: z.string(),
   }),
   z.object({
+    type: z.literal('ENCHANTMENT_REVEALED'),
+    enchantmentId: EnchantmentIdSchema,
+  }),
+  z.object({
+    type: z.literal('SPECIAL_ABILITY_TOKENS_REVEALED'),
+    selections: z.record(SpecialAbilityTokenIdSchema),
+  }),
+  z.object({
+    type: z.literal('SPECIAL_ABILITY_TOKEN_USED'),
+    playerId: z.string(),
+    tokenId: SpecialAbilityTokenIdSchema,
+  }),
+  z.object({
+    type: z.literal('CARD_REVEALED_FROM_DECK'),
+    playerId: z.string(),
+    cards: z.array(
+      z.object({
+        cardInstanceId: z.string(),
+        cardId: z.number().int(),
+      }),
+    ),
+    source: z.string(),
+  }),
+  z.object({
+    type: z.literal('PRIVATE_PEEK_CARDS'),
+    viewerId: z.string(),
+    source: z.string(),
+    cardCount: z.number().int().nonnegative(),
+    cards: z
+      .array(
+        z.object({
+          cardInstanceId: z.string(),
+          cardId: z.number().int(),
+          ownerId: z.string().optional(),
+        }),
+      )
+      .optional(),
+  }),
+  z.object({
+    type: z.literal('SHIELD_OF_ZIRA_REPLACED'),
+    playerId: z.string(),
+    shieldInstanceId: z.string(),
+    savedCardInstanceId: z.string(),
+    savedKind: z.enum(['HAND', 'IN_PLAY']),
+    reason: z.string(),
+  }),
+  z.object({
+    type: z.literal('RAVEN_MIMIC_BOUND'),
+    playerId: z.string(),
+    ravenInstanceId: z.string(),
+    targetOwnerId: z.string(),
+    targetInstanceId: z.string(),
+    targetCardId: z.number().int(),
+  }),
+  z.object({
+    type: z.literal('RAVEN_MIMIC_CLEARED'),
+    playerId: z.string(),
+    ravenInstanceId: z.string(),
+    reason: z.string(),
+  }),
+  z.object({
+    type: z.literal('RESERVE_PENALTY_CHANGED'),
+    playerId: z.string(),
+    permanentReservePenalty: z.number().int().nonnegative(),
+    reason: z.string(),
+  }),
+  z.object({
     type: z.literal('GAME_ENDED'),
     winnerIds: z.array(z.string()),
     scores: z.array(
@@ -202,6 +271,7 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
         crystals: z.number().int(),
         cardPrestige: z.number().int(),
         endGameBonus: z.number().int(),
+        specialAbilityBonus: z.number().int().optional(),
         handPenalty: z.number().int(),
         bonusPenalty: z.number().int(),
         cardsInPlayCount: z.number().int(),

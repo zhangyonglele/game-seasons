@@ -1,4 +1,9 @@
-import { getAvailableEnergyInPool, type GameState, type PlayerState } from '@seasons/engine';
+import {
+  getAvailableEnergyInPool,
+  isSpendableEnergyContainerCard,
+  type GameState,
+  type PlayerState,
+} from '@seasons/engine';
 import { ELEMENTS_ORDER, MAX_BONUSES_PER_GAME, type ElementType } from '@seasons/game-data';
 import type { EnergySourceSlot } from '@seasons/protocol';
 import { ArrowRight } from 'lucide-react';
@@ -40,12 +45,12 @@ export function ExchangeEnergyModal({
       label: '储备区',
     })),
     ...player.inPlay
-      .filter((c) => c.cardId === 4)
+      .filter((c) => isSpendableEnergyContainerCard(c))
       .flatMap((card) =>
         card.storedEnergies.map((element, idx) => ({
           key: `card_${card.instanceId}_${idx}`,
           slot: { source: 'CARD' as const, cardInstanceId: card.instanceId, element },
-          label: '水之护符',
+          label: card.cardId === 68 ? '掠夺乌鸦(水之护符)' : '水之护符',
         })),
       ),
   ];

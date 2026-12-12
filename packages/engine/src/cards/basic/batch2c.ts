@@ -1,6 +1,6 @@
-import { MONTHS_PER_YEAR, TOTAL_YEARS } from '@seasons/game-data';
+import { MONTHS_PER_YEAR, TOTAL_YEARS, getCardDefinition } from '@seasons/game-data';
 import type { EnergySourceSlot } from '@seasons/protocol';
-import { sacrificeCardInPlay, summonCardByFreeEffect } from '../../core/cardActions';
+import { summonCardByFreeEffect } from '../../core/cardActions';
 import type {
   CardScriptRegistry,
   InterruptHandlerRegistry,
@@ -15,7 +15,12 @@ import {
   moveCardToDiscard,
   spendEnergySlotsToPool,
 } from '../../core/resources';
+import {
+  registerShieldContinuation,
+  requestCardRemovalWithShieldCheck,
+} from '../../core/shieldOfZira';
 import { getPlayerById, type CardInstance } from '../../core/state';
+import { checkAndTriggerDroughtEnchantment } from '../../expansions/enchantments';
 
 /**
  * Batch 2C（5 张）：独立容器、免费召唤、重掷拦截与时间操纵
@@ -74,13 +79,15 @@ export function registerBatch2CCards(
       };
     }
 
+    const fromMonth = ctx.state.board.month;
     const move = moveSeasonTrack(
       ctx,
       delta,
       `CARD_07_${task.sourceCardInstanceId ?? 'TEMPORAL_BOOTS'}`,
     );
+    const toMonth = ctx.state.board.month;
 
-    // 1. 无论前进或倒退，只要跨越季节边界立刻更新季节并触发换季事件
+    // 1. 无论前进或倒退，只要跨越季节边界立刻更新季节并触发换季事件与 EK_09 干旱检查
     if (move.crossedSeasonBoundary) {
       ctx.state.board.season = move.newSeason;
       ctx.events.push({
@@ -93,6 +100,7 @@ export function registerBatch2CCards(
         { fromSeason: move.previousSeason, toSeason: move.newSeason },
         ctx.state.firstPlayerIndex,
       );
+      checkAndTriggerDroughtEnchantment(ctx, fromMonth, toMonth, delta);
     }
 
     // 2. 向前跨过 12->1：第 1/2 年立刻跨年并解锁藏书（若未领过）；第 3 年设置延迟终局标记
@@ -133,8 +141,11 @@ export function registerBatch2CCards(
       }
       if (revealed.length === 0) return;
 
-      // 召唤位已满：无法免费召唤，全部暗置弃置
-      if (owner.inPlay.length >= owner.summoningGauge) {
+      // 召唤位已满或 4 张全部为不可免费入场牌（如 #56 梅索迪的魔灯）：无法免费召唤，全部暗置弃置
+      const summonableCards = revealed.filter(
+        (c) => !getCardDefinition(c.cardId).flags?.cannotEnterPlayViaOtherCards,
+      );
+      if (owner.inPlay.length >= owner.summoningGauge || summonableCards.length === 0) {
         for (const card of revealed) {
           moveCardToDiscard(ctx, card, owner.id, false, 'CARD_09_GAUGE_FULL');
         }
@@ -178,6 +189,13 @@ export function registerBatch2CCards(
         message: `Card ${chosenId} is not among Divine Chalice revealed cards`,
       };
     }
+    if (getCardDefinition(chosenCard.cardId).flags?.cannotEnterPlayViaOtherCards) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_INTERRUPT_CHOICE',
+        message: `Card #${chosenCard.cardId} cannot enter play via another card's effect`,
+      };
+    }
 
     // 其余 3 张暗置弃置
     for (const card of revealed) {
@@ -199,7 +217,8 @@ export function registerBatch2CCards(
       const die = ctx.state.board.currentRoundDice.find((d) => d.id === player.selectedDieId);
       if (!die) return false;
       const face = die.faces[die.currentFaceIndex]!;
-      // 若原骰面已有能量或水晶，则回合开始已强制结算，严禁再重掷
+      // 若原骰面已有能量或水晶，或已发动坚定之骰，则严禁再重掷
+      if (player.turnFlags.steadfastDieUsed) return false;
       if (face.energies.length > 0 || face.crystals > 0) return false;
       if (player.turnFlags.dieStarUsed || player.turnFlags.dieDrawUsed) return false;
       return true;
@@ -225,57 +244,88 @@ export function registerBatch2CCards(
 
       changeCrystals(ctx, owner.id, 2, `CARD_15_${self.instanceId}`);
 
-      // 重新按新骰面结算强制资源与晶化光环
+      // 重新按新骰面结算强制资源与晶化光环（保留非季节骰来源已授予的晶化权限）
+      const preserveNonDieTransmute = Boolean(owner.turnFlags.nonDieTransmuteGranted);
       owner.turnFlags.mandatoryDieResolved = false;
-      owner.turnFlags.canTransmuteThisTurn = false;
+      owner.turnFlags.canTransmuteThisTurn = preserveNonDieTransmute;
+      owner.turnFlags.hasNonIoTransmuteSource = preserveNonDieTransmute;
+      owner.turnFlags.canTransmuteViaIoTransmuter = false;
       resolveMandatoryDieResources(ctx, owner.id);
     },
   });
 
-  // #24 梦境药水：献祭本牌（先腾出 1 格位！）并弃光 reserve 全部能量（不动水之护符），免费召唤手牌 1 张牌
+  // #24 梦境药水：献祭本牌（或经齐拉之盾替代献祭齐拉之盾，均腾出 1 格位！）并弃光 reserve 全部能量，免费召唤手牌 1 张合法牌
+  registerShieldContinuation('CARD_24_AFTER_SACRIFICE', (ctx, payload) => {
+    const ownerId = payload.ownerId as string;
+    const sourceInstanceId = payload.sourceInstanceId as string;
+    const directId = payload.directId as string | undefined;
+    const owner = getPlayerById(ctx.state, ownerId);
+
+    // 弃光个人储备区全部能量（严格不影响 #04 水之护符）
+    if (owner.reserve.length > 0) {
+      const reserveSlots: EnergySourceSlot[] = owner.reserve.map((element) => ({
+        source: 'RESERVE',
+        element,
+      }));
+      spendEnergySlotsToPool(ctx, ownerId, reserveSlots, `CARD_24_${sourceInstanceId}`);
+    }
+
+    const eligibleHand = owner.hand.filter(
+      (c) => !getCardDefinition(c.cardId).flags?.cannotEnterPlayViaOtherCards,
+    );
+    if (eligibleHand.length === 0) return;
+
+    if (directId) {
+      const idx = owner.hand.findIndex(
+        (c) =>
+          c.instanceId === directId &&
+          !getCardDefinition(c.cardId).flags?.cannotEnterPlayViaOtherCards,
+      );
+      if (idx !== -1) {
+        const [chosen] = owner.hand.splice(idx, 1);
+        summonCardByFreeEffect(ctx, ownerId, chosen!, 'CARD_24_POTION_OF_DREAMS');
+        return;
+      }
+    }
+
+    ctx.pushInterrupt({
+      type: 'CHOOSE_CARD_MODE_OR_OPTION',
+      targetPlayerId: ownerId,
+      sourceCardInstanceId: sourceInstanceId,
+      payload: {
+        cardId: 24,
+        candidateHandCardIds: eligibleHand.map((c) => c.instanceId),
+      },
+      onResolveEffectId: 'CARD_24_POTION_OF_DREAMS_SUMMON',
+    });
+  });
+
   registry.register(24, {
     canActivate: (_ctx, player) => {
-      // 献祭自身后会腾出 1 个召唤位
-      return player.hand.length > 0 && player.inPlay.length - 1 < player.summoningGauge;
+      // 献祭自身（或替代献祭齐拉之盾）后会腾出 1 个召唤位，且手牌须含至少 1 张可免费入场的牌
+      const hasEligibleHand = player.hand.some(
+        (c) => !getCardDefinition(c.cardId).flags?.cannotEnterPlayViaOtherCards,
+      );
+      return hasEligibleHand && player.inPlay.length - 1 < player.summoningGauge;
     },
     onActivate: (ctx, self, payload) => {
       const ownerId = self.ownerId!;
-      sacrificeCardInPlay(ctx, ownerId, self.instanceId, 'ACTIVATE_CARD_24');
-      const owner = getPlayerById(ctx.state, ownerId);
+      const directId =
+        typeof payload?.targetCardInstanceId === 'string'
+          ? payload.targetCardInstanceId
+          : undefined;
 
-      // 弃光个人储备区全部能量（严格不影响 #04 水之护符）
-      if (owner.reserve.length > 0) {
-        const reserveSlots: EnergySourceSlot[] = owner.reserve.map((element) => ({
-          source: 'RESERVE',
-          element,
-        }));
-        spendEnergySlotsToPool(ctx, ownerId, reserveSlots, `CARD_24_${self.instanceId}`);
-      }
-
-      if (owner.hand.length === 0) return;
-
-      // 若直接通过 payload 指定了手牌目标，立即免费召唤
-      const directId = typeof payload?.targetCardInstanceId === 'string'
-        ? payload.targetCardInstanceId
-        : undefined;
-      if (directId) {
-        const idx = owner.hand.findIndex((c) => c.instanceId === directId);
-        if (idx !== -1) {
-          const [chosen] = owner.hand.splice(idx, 1);
-          summonCardByFreeEffect(ctx, ownerId, chosen!, 'CARD_24_POTION_OF_DREAMS');
-          return;
-        }
-      }
-
-      ctx.pushInterrupt({
-        type: 'CHOOSE_CARD_MODE_OR_OPTION',
-        targetPlayerId: ownerId,
-        sourceCardInstanceId: self.instanceId,
-        payload: {
-          cardId: 24,
-          candidateHandCardIds: owner.hand.map((c) => c.instanceId),
+      requestCardRemovalWithShieldCheck(ctx, {
+        playerId: ownerId,
+        kind: 'SACRIFICE',
+        cardInstanceId: self.instanceId,
+        reason: 'ACTIVATE_CARD_24',
+        continuationId: 'CARD_24_AFTER_SACRIFICE',
+        continuationPayload: {
+          ownerId,
+          sourceInstanceId: self.instanceId,
+          directId,
         },
-        onResolveEffectId: 'CARD_24_POTION_OF_DREAMS_SUMMON',
       });
     },
   });
@@ -297,6 +347,13 @@ export function registerBatch2CCards(
         ok: false,
         errorCode: 'INVALID_INTERRUPT_CHOICE',
         message: `Card ${targetId} is not in player hand`,
+      };
+    }
+    if (getCardDefinition(owner.hand[idx]!.cardId).flags?.cannotEnterPlayViaOtherCards) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_INTERRUPT_CHOICE',
+        message: `Card #${owner.hand[idx]!.cardId} cannot enter play via another card's effect`,
       };
     }
 

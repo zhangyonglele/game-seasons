@@ -4,6 +4,7 @@ import {
   getCardDefinition,
   getEffectiveCardTimings,
   getSeasonFromMonth,
+  type SpecialAbilityTokenId,
 } from '@seasons/game-data';
 import {
   PlayerCommandSchema,
@@ -11,6 +12,11 @@ import {
   type PlayerCommand,
 } from '@seasons/protocol';
 import { produce } from 'immer';
+import {
+  checkAndTriggerDroughtEnchantment,
+  executeVisionDiscardTop,
+} from '../expansions/enchantments';
+import { executeSpecialAbilityToken } from '../expansions/specialAbilityTokens';
 import type {
   ActionContext,
   CardScriptRegistry,
@@ -22,11 +28,14 @@ import { defaultCardRegistry, defaultInterruptRegistry } from './context';
 import { computeSummonCost, executeSummonPayment, resolveSummonPayment } from './cost';
 import { drainPendingTriggers, enqueueEventListeners } from './eventBus';
 import { resolveMandatoryDieResources, resolveTopInterruptTask } from './interrupt';
+import { shuffleInPlace } from './prng';
 import {
   changeSummoningGauge,
+  checkAndPushReserveOverflow,
   drawCardFromDeck,
   executeBonusAction,
   executeRegularTransmutation,
+  moveCardToDiscard,
 } from './resources';
 import { finalizeGameScoring } from './scoring';
 import {
@@ -34,6 +43,7 @@ import {
   createFreshTurnFlags,
   enterRoundRollDicePhase,
   getActivePlayer,
+  getEffectiveCardId,
   getPlayerById,
   rollSeasonDiceForCurrentRound,
   type GameState,
@@ -62,14 +72,20 @@ export function moveSeasonTrack(
   const fromMonth = ctx.state.board.month;
   const previousSeason = ctx.state.board.season;
 
-  // 将 (year, month) 转为 0-based 总月数 [0..35] 方便计算边界
-  const fromAbsolute = (fromYear - 1) * MONTHS_PER_YEAR + (fromMonth - 1);
+  // 将 (year, month) 转为 0-based 总月数（若已越过第 3 年第 12 格处于延迟终局区，则按第 4 年偏移计算）
+  const effectiveFromYear =
+    ctx.state.board.pendingGameEndAfterRound && fromYear === TOTAL_YEARS
+      ? TOTAL_YEARS + 1
+      : fromYear;
+  const fromAbsolute = (effectiveFromYear - 1) * MONTHS_PER_YEAR + (fromMonth - 1);
   const rawToAbsolute = fromAbsolute + steps;
 
   // 第 1 年第 1 格不可退回第 0 年
   const clampedMin = Math.max(0, rawToAbsolute);
   const crossedForwardYearBoundary =
-    steps > 0 && Math.floor(clampedMin / MONTHS_PER_YEAR) > Math.floor(fromAbsolute / MONTHS_PER_YEAR);
+    steps > 0 &&
+    effectiveFromYear <= TOTAL_YEARS &&
+    Math.floor(clampedMin / MONTHS_PER_YEAR) > Math.floor(fromAbsolute / MONTHS_PER_YEAR);
 
   // 计算新的 month (1..12) 与 year（注意第 3 年越过第 12 格时，month 落到 1..3 且 year 维持 3 直到终局判定）
   const toMonth = (clampedMin % MONTHS_PER_YEAR) + 1;
@@ -78,6 +94,14 @@ export function moveSeasonTrack(
   const newSeason = getSeasonFromMonth(toMonth);
 
   ctx.state.board.month = toMonth;
+  // 若从第 3 年延迟终局区向后倒退回第 3 年内（< 36），解除延迟终局标记
+  if (
+    steps < 0 &&
+    ctx.state.board.pendingGameEndAfterRound &&
+    clampedMin < TOTAL_YEARS * MONTHS_PER_YEAR
+  ) {
+    ctx.state.board.pendingGameEndAfterRound = false;
+  }
   // 若是向后倒退跨年（例如第 2 年冬退回第 1 年秋），立刻同步更新年份（保留已有手牌）
   if (steps < 0 && toYear < fromYear) {
     ctx.state.board.year = toYear;
@@ -105,14 +129,33 @@ export function moveSeasonTrack(
 
 /**
  * 进入当前 activePlayer 的个人回合：
- * 1. 若场上已有未横置的 #15 恶意之骰，先压入前置重掷询问中断；
- * 2. 否则直接强制结算骰面能量与水晶（并检查储备区溢出）。
+ * 1. 若场上存在 #64 坚定之骰（含渡鸦拟态），压入坚定之骰联合前置窗口（支持先用未横置 #15 恶意之骰重掷）；
+ * 2. 否则若场上已有未横置的 #15 恶意之骰（含渡鸦拟态），压入前置重掷询问中断；
+ * 3. 否则直接强制结算骰面能量与水晶（并检查储备区溢出）。
  */
 function startActivePlayerTurn(ctx: ActionContext): void {
   const player = getActivePlayer(ctx.state);
   player.turnFlags = createFreshTurnFlags();
+  // 注意：不在此处清空 privatePeek，保留轮末/对手回合由 #57 埃奥利斯雕像获得的私人偷看供本回合查看（回合结束时清空）
 
-  const untappedMalice = player.inPlay.filter((c) => c.cardId === 15 && !c.isTapped);
+  const untappedMalice = player.inPlay.filter(
+    (c) => getEffectiveCardId(c) === 15 && !c.isTapped,
+  );
+  const hasSteadfastDie = player.inPlay.some((c) => getEffectiveCardId(c) === 64);
+
+  if (hasSteadfastDie) {
+    ctx.pushInterrupt({
+      type: 'CHOOSE_STEADFAST_DIE_OPTION',
+      targetPlayerId: player.id,
+      payload: {
+        availableMaliceIds: untappedMalice.map((c) => c.instanceId),
+        hasSteadfastDie: true,
+      },
+      onResolveEffectId: 'CORE_CHOOSE_STEADFAST_DIE_OPTION',
+    });
+    return;
+  }
+
   if (untappedMalice.length > 0) {
     ctx.pushInterrupt({
       type: 'CONFIRM_DIE_OF_MALICE_BEFORE_DIE',
@@ -172,12 +215,16 @@ function advanceRoundEndPipeline(ctx: ActionContext): void {
           (d) => d.id === ctx.state.board.unpickedDieId,
         );
         const pips = unpickedDie ? unpickedDie.faces[unpickedDie.currentFaceIndex]!.pips : 1;
+        const fromMonth = ctx.state.board.month;
         const move = moveSeasonTrack(ctx, pips, `TIME_DIE_${unpickedDie?.id ?? 'UNKNOWN'}`);
+        const toMonth = ctx.state.board.month;
 
         cont.crossedSeasonBoundary = move.crossedSeasonBoundary;
         cont.crossedYearBoundary = move.crossedForwardYearBoundary;
         cont.previousSeason = move.previousSeason;
         cont.newSeason = move.newSeason;
+        cont.fromMonth = fromMonth;
+        cont.toMonth = toMonth;
         cont.step = 'SEASON_CHANGE';
         break;
       }
@@ -197,6 +244,9 @@ function advanceRoundEndPipeline(ctx: ActionContext): void {
             { fromSeason: cont.previousSeason, toSeason: cont.newSeason },
             ctx.state.firstPlayerIndex,
           );
+          if (cont.fromMonth !== undefined && cont.toMonth !== undefined) {
+            checkAndTriggerDroughtEnchantment(ctx, cont.fromMonth, cont.toMonth, 1);
+          }
           drainPendingTriggers(ctx);
           if (ctx.state.interruptStack.length > 0) return;
         }
@@ -381,7 +431,7 @@ export function dispatch(
       return;
     }
 
-    // 1.5 序章轮抽阶段（PRELUDE_DRAFT）：支持并发提交、取消锁定、全员锁定后顺时针传包及第 9 张自动收入
+    // 1.5 序章轮抽/构筑阶段（PRELUDE_DRAFT）：兼容标准 9 选 9 及 EK_01/EK_02/EK_03 三大序章结界
     if (draft.phase === 'PRELUDE_DRAFT') {
       const prelude = draft.prelude;
       if (!prelude) {
@@ -389,6 +439,77 @@ export function dispatch(
         return;
       }
 
+      // 模式 A：EK_01 元素构筑（每人 18 张同步选 9 张，其余洗回牌库）
+      if (prelude.mode === 'EK_01_SELECT_9_OF_18') {
+        const multiMap = (prelude.pendingMultiSelectPicks ??= Object.fromEntries(
+          draft.players.map((p) => [p.id, null]),
+        ));
+
+        if (cmd.type === 'DRAFT_CANCEL_LOCK') {
+          if (!multiMap[cmd.playerId]) {
+            fail('CARD_CONDITION_NOT_MET', 'No locked elemental construction selection to cancel');
+            return;
+          }
+          multiMap[cmd.playerId] = null;
+          draft.version += 1;
+          return;
+        }
+
+        if (cmd.type !== 'ELEMENTAL_CONSTRUCTION_SUBMIT') {
+          fail(
+            'INVALID_PHASE',
+            `Elemental Construction requires ELEMENTAL_CONSTRUCTION_SUBMIT or DRAFT_CANCEL_LOCK, got ${cmd.type}`,
+          );
+          return;
+        }
+
+        const pack = prelude.draftPacks[cmd.playerId] ?? [];
+        const uniqueIds = new Set(cmd.selectedCardInstanceIds);
+        if (uniqueIds.size !== 9) {
+          fail('INVALID_PAYMENT', 'Must select exactly 9 distinct cards out of 18');
+          return;
+        }
+        const packIds = new Set(pack.map((c) => c.instanceId));
+        for (const id of uniqueIds) {
+          if (!packIds.has(id)) {
+            fail('CARD_NOT_FOUND', `Card ${id} is not in ${cmd.playerId}'s 18-card pool`);
+            return;
+          }
+        }
+
+        multiMap[cmd.playerId] = [...cmd.selectedCardInstanceIds];
+
+        const allLocked = draft.players.every((p) => multiMap[p.id] !== null);
+        if (allLocked) {
+          ctx.markUndoUnsafe();
+          for (const p of draft.players) {
+            const selectedSet = new Set(multiMap[p.id]!);
+            const pPack = prelude.draftPacks[p.id] ?? [];
+            const kept: typeof draft.drawPile = [];
+            for (const c of pPack) {
+              if (selectedSet.has(c.instanceId)) {
+                c.ownerId = p.id;
+                kept.push(c);
+              } else {
+                c.ownerId = null;
+                draft.drawPile.push(c);
+              }
+            }
+            prelude.draftedCards[p.id] = kept;
+            prelude.draftPacks[p.id] = [];
+            multiMap[p.id] = null;
+          }
+          shuffleInPlace(draft, draft.drawPile);
+          events.push({ type: 'DRAFT_ROUND_COMPLETED', draftRound: 9 });
+          draft.phase = 'PRELUDE_SPLIT';
+          events.push({ type: 'PHASE_CHANGED', from: 'PRELUDE_DRAFT', to: 'PRELUDE_SPLIT' });
+        }
+
+        draft.version += 1;
+        return;
+      }
+
+      // 常规 / EK_02 / EK_03 取消锁定
       if (cmd.type === 'DRAFT_CANCEL_LOCK') {
         if (prelude.pendingDraftPicks[cmd.playerId] === null) {
           fail('CARD_CONDITION_NOT_MET', 'No locked draft pick to cancel');
@@ -407,22 +528,70 @@ export function dispatch(
         return;
       }
 
-      const pack = prelude.draftPacks[cmd.playerId] ?? [];
-      const hasCard = pack.some((c) => c.instanceId === cmd.cardInstanceId);
+      const isFinalDiscardStage =
+        prelude.mode === 'EK_03_NATURAL_SELECTION' &&
+        prelude.naturalSelectionStage === 'FINAL_DISCARD_1';
+      const sourcePool = isFinalDiscardStage
+        ? (prelude.draftedCards[cmd.playerId] ?? [])
+        : (prelude.draftPacks[cmd.playerId] ?? []);
+      const hasCard = sourcePool.some((c) => c.instanceId === cmd.cardInstanceId);
       if (!hasCard) {
-        fail('CARD_NOT_FOUND', `Card ${cmd.cardInstanceId} is not in ${cmd.playerId}'s draft pack`);
+        fail(
+          'CARD_NOT_FOUND',
+          `Card ${cmd.cardInstanceId} is not in ${cmd.playerId}'s active prelude pool`,
+        );
         return;
       }
 
       prelude.pendingDraftPicks[cmd.playerId] = cmd.cardInstanceId;
 
-      // 屏障检查：若所有玩家均已锁定本轮选择，统一收入已选牌并顺时针传包
+      // 屏障检查：所有玩家均已锁定本轮选择
       const allLocked = draft.players.every((p) => prelude.pendingDraftPicks[p.id] !== null);
       if (allLocked) {
         ctx.markUndoUnsafe();
-        const completedRound = prelude.draftRound;
 
-        // 1) 每位玩家将锁定的 1 张牌移入已选区
+        // EK_03 子阶段 1：每人从 11 张中弃 1 张入弃牌堆，不传包，进入 10 轮传包轮抽
+        if (
+          prelude.mode === 'EK_03_NATURAL_SELECTION' &&
+          prelude.naturalSelectionStage === 'INITIAL_DISCARD_1'
+        ) {
+          for (const p of draft.players) {
+            const pickedId = prelude.pendingDraftPicks[p.id]!;
+            const pPack = prelude.draftPacks[p.id]!;
+            const idx = pPack.findIndex((c) => c.instanceId === pickedId);
+            const [discarded] = pPack.splice(idx, 1);
+            if (discarded) {
+              moveCardToDiscard(ctx, discarded, p.id, false, 'EK_03_INITIAL_DISCARD');
+            }
+            prelude.pendingDraftPicks[p.id] = null;
+          }
+          events.push({ type: 'DRAFT_ROUND_COMPLETED', draftRound: 0 });
+          prelude.naturalSelectionStage = 'DRAFT_10';
+          prelude.draftRound = 1;
+          draft.version += 1;
+          return;
+        }
+
+        // EK_03 子阶段 3：从 10 张已选牌中弃 1 张入弃牌堆，留 9 张进入 PRELUDE_SPLIT
+        if (isFinalDiscardStage) {
+          for (const p of draft.players) {
+            const pickedId = prelude.pendingDraftPicks[p.id]!;
+            const pDrafted = prelude.draftedCards[p.id]!;
+            const idx = pDrafted.findIndex((c) => c.instanceId === pickedId);
+            const [discarded] = pDrafted.splice(idx, 1);
+            if (discarded) {
+              moveCardToDiscard(ctx, discarded, p.id, false, 'EK_03_FINAL_DISCARD');
+            }
+            prelude.pendingDraftPicks[p.id] = null;
+          }
+          draft.phase = 'PRELUDE_SPLIT';
+          events.push({ type: 'PHASE_CHANGED', from: 'PRELUDE_DRAFT', to: 'PRELUDE_SPLIT' });
+          draft.version += 1;
+          return;
+        }
+
+        // 标准 9 轮 / EK_02 12 轮 / EK_03 10 轮顺时针轮抽
+        const completedRound = prelude.draftRound;
         for (const p of draft.players) {
           const pickedId = prelude.pendingDraftPicks[p.id]!;
           const pPack = prelude.draftPacks[p.id]!;
@@ -435,7 +604,7 @@ export function dispatch(
 
         events.push({ type: 'DRAFT_ROUND_COMPLETED', draftRound: completedRound });
 
-        // 2) 顺时针传包：玩家 i 的剩余轮抽包传给左手边下一位玩家 (i + 1) % n
+        // 顺时针传包：玩家 i 的剩余轮抽包传给左手边下一位玩家 (i + 1) % n
         const n = draft.players.length;
         const rotatedPacks: Record<string, typeof draft.drawPile> = {};
         for (let i = 0; i < n; i++) {
@@ -445,7 +614,6 @@ export function dispatch(
         }
         prelude.draftPacks = rotatedPacks;
 
-        // 3) 若传包后每人轮抽包仅剩最后 1 张（第 8 轮选完 -> 第 9 张），官方规则自动归入己方已选区并进入 PRELUDE_SPLIT
         const remainingPackSize = prelude.draftPacks[draft.players[0]!.id]?.length ?? 0;
         if (remainingPackSize <= 1) {
           for (const p of draft.players) {
@@ -456,10 +624,16 @@ export function dispatch(
             }
             prelude.draftPacks[p.id] = [];
           }
-          prelude.draftRound = 9;
-          events.push({ type: 'DRAFT_ROUND_COMPLETED', draftRound: 9 });
-          draft.phase = 'PRELUDE_SPLIT';
-          events.push({ type: 'PHASE_CHANGED', from: 'PRELUDE_DRAFT', to: 'PRELUDE_SPLIT' });
+          const finalRound = prelude.mode === 'EK_02_DRAFT_12' ? 12 : prelude.mode === 'EK_03_NATURAL_SELECTION' ? 10 : 9;
+          prelude.draftRound = finalRound;
+          events.push({ type: 'DRAFT_ROUND_COMPLETED', draftRound: finalRound });
+
+          if (prelude.mode === 'EK_03_NATURAL_SELECTION') {
+            prelude.naturalSelectionStage = 'FINAL_DISCARD_1';
+          } else {
+            draft.phase = 'PRELUDE_SPLIT';
+            events.push({ type: 'PHASE_CHANGED', from: 'PRELUDE_DRAFT', to: 'PRELUDE_SPLIT' });
+          }
         } else {
           prelude.draftRound += 1;
         }
@@ -469,7 +643,7 @@ export function dispatch(
       return;
     }
 
-    // 1.6 序章三年藏书分堆阶段（PRELUDE_SPLIT）：每位玩家将 9 张已选牌拆为 3+3+3
+    // 1.6 序章三年藏书分堆阶段（PRELUDE_SPLIT）：支持 3+3+3 与 EK_02 的 4+4+4
     if (draft.phase === 'PRELUDE_SPLIT') {
       const prelude = draft.prelude;
       if (!prelude) {
@@ -490,11 +664,28 @@ export function dispatch(
         return;
       }
 
+      const splitSize = prelude.splitSize;
+      const expectedTotal = splitSize * 3;
       const drafted = prelude.draftedCards[cmd.playerId] ?? [];
+      if (
+        cmd.year1.length !== splitSize ||
+        cmd.year2.length !== splitSize ||
+        cmd.year3.length !== splitSize
+      ) {
+        fail(
+          'INVALID_PAYMENT',
+          `SPLIT_LIBRARIES requires ${splitSize}+${splitSize}+${splitSize} partition`,
+        );
+        return;
+      }
+
       const allIds = [...cmd.year1, ...cmd.year2, ...cmd.year3];
       const uniqueIds = new Set(allIds);
-      if (uniqueIds.size !== 9 || drafted.length !== 9) {
-        fail('INVALID_PAYMENT', 'SPLIT_LIBRARIES must partition all 9 drafted cards into 3+3+3');
+      if (uniqueIds.size !== expectedTotal || drafted.length !== expectedTotal) {
+        fail(
+          'INVALID_PAYMENT',
+          `SPLIT_LIBRARIES must partition all ${expectedTotal} drafted cards into ${splitSize}+${splitSize}+${splitSize}`,
+        );
         return;
       }
 
@@ -530,6 +721,81 @@ export function dispatch(
 
       const allSplitDone = draft.players.every((p) => prelude.splitSubmitted[p.id]);
       if (allSplitDone) {
+        const hasTokenPick = draft.players.some((p) => p.specialAbilityCandidates.length > 0);
+        if (hasTokenPick) {
+          prelude.pendingTokenPicks = Object.fromEntries(draft.players.map((p) => [p.id, null]));
+          draft.phase = 'PRELUDE_TOKEN_PICK';
+          events.push({
+            type: 'PHASE_CHANGED',
+            from: 'PRELUDE_SPLIT',
+            to: 'PRELUDE_TOKEN_PICK',
+          });
+        } else {
+          draft.prelude = null;
+          if (draft.config.manualDiceRoll) {
+            enterRoundRollDicePhase(draft, events);
+          } else {
+            rollSeasonDiceForCurrentRound(draft, events);
+          }
+        }
+      }
+
+      draft.version += 1;
+      return;
+    }
+
+    // 1.7 扩展 1 序章收官：个人特殊能力标记秘密 3 选 1 并统一公开（PRELUDE_TOKEN_PICK）
+    if (draft.phase === 'PRELUDE_TOKEN_PICK') {
+      const prelude = draft.prelude;
+      if (!prelude) {
+        fail('INVALID_PHASE', 'Prelude state is missing during PRELUDE_TOKEN_PICK');
+        return;
+      }
+      const tokenPicks = (prelude.pendingTokenPicks ??= Object.fromEntries(
+        draft.players.map((p) => [p.id, null]),
+      ));
+
+      if (cmd.type === 'CANCEL_TOKEN_PICK_LOCK') {
+        if (!tokenPicks[cmd.playerId]) {
+          fail('CARD_CONDITION_NOT_MET', 'No locked special ability token pick to cancel');
+          return;
+        }
+        tokenPicks[cmd.playerId] = null;
+        draft.version += 1;
+        return;
+      }
+
+      if (cmd.type !== 'PICK_SPECIAL_ABILITY_TOKEN') {
+        fail(
+          'INVALID_PHASE',
+          `Only PICK_SPECIAL_ABILITY_TOKEN or CANCEL_TOKEN_PICK_LOCK is allowed during PRELUDE_TOKEN_PICK, got ${cmd.type}`,
+        );
+        return;
+      }
+
+      const player = getPlayerById(draft, cmd.playerId);
+      if (!player.specialAbilityCandidates.includes(cmd.tokenId)) {
+        fail(
+          'CARD_NOT_FOUND',
+          `Token ${cmd.tokenId} is not among ${cmd.playerId}'s 3 candidate tokens`,
+        );
+        return;
+      }
+
+      tokenPicks[cmd.playerId] = cmd.tokenId;
+
+      const allPicked = draft.players.every((p) => tokenPicks[p.id] !== null);
+      if (allPicked) {
+        ctx.markUndoUnsafe();
+        const selections: Record<string, SpecialAbilityTokenId> = {};
+        for (const p of draft.players) {
+          const chosen = tokenPicks[p.id]!;
+          p.specialAbilityTokenId = chosen;
+          p.specialAbilityTokenUsed = false;
+          p.specialAbilityCandidates = [];
+          selections[p.id] = chosen;
+        }
+        events.push({ type: 'SPECIAL_ABILITY_TOKENS_REVEALED', selections });
         draft.prelude = null;
         if (draft.config.manualDiceRoll) {
           enterRoundRollDicePhase(draft, events);
@@ -623,6 +889,10 @@ export function dispatch(
 
       switch (cmd.type) {
         case 'USE_DIE_STAR': {
+          if (active.turnFlags.steadfastDieUsed) {
+            fail('DIE_ACTION_NOT_AVAILABLE', 'Season die actions are disabled because Steadfast Die was used');
+            return;
+          }
           const die = draft.board.currentRoundDice.find((d) => d.id === active.selectedDieId);
           const face = die?.faces[die.currentFaceIndex];
           if (!face || face.summonGauge <= 0) {
@@ -639,6 +909,10 @@ export function dispatch(
         }
 
         case 'USE_DIE_DRAW': {
+          if (active.turnFlags.steadfastDieUsed) {
+            fail('DIE_ACTION_NOT_AVAILABLE', 'Season die actions are disabled because Steadfast Die was used');
+            return;
+          }
           const die = draft.board.currentRoundDice.find((d) => d.id === active.selectedDieId);
           const face = die?.faces[die.currentFaceIndex];
           if (!face || !face.drawCard) {
@@ -690,7 +964,36 @@ export function dispatch(
           break;
         }
 
+        case 'USE_SPECIAL_ABILITY_TOKEN': {
+          const res = executeSpecialAbilityToken(ctx, active.id, cmd.payload);
+          if (!res.ok) {
+            fail(res.errorCode, res.message);
+            return;
+          }
+          drainPendingTriggers(ctx);
+          break;
+        }
+
+        case 'USE_ENCHANTMENT_ACTION': {
+          const res = executeVisionDiscardTop(ctx, active.id);
+          if (!res.ok) {
+            fail(res.errorCode, res.message);
+            return;
+          }
+          break;
+        }
+
         case 'SUMMON_CARD': {
+          if (
+            draft.board.activeEnchantmentId === 'EK_04_ENTANGLING_ROOTS' &&
+            active.turnFlags.handSummonsThisTurn >= 1
+          ) {
+            fail(
+              'CARD_CONDITION_NOT_MET',
+              'Entangling Roots limits normal hand summons to 1 card per turn',
+            );
+            return;
+          }
           const handIdx = active.hand.findIndex((c) => c.instanceId === cmd.cardInstanceId);
           if (handIdx === -1) {
             fail('CARD_NOT_FOUND', `Card ${cmd.cardInstanceId} is not in player's hand`);
@@ -744,6 +1047,7 @@ export function dispatch(
           card.ownerId = active.id;
           card.isTapped = false;
           active.inPlay.push(card);
+          active.turnFlags.handSummonsThisTurn += 1;
 
           events.push({
             type: 'CARD_SUMMONED',
@@ -766,6 +1070,8 @@ export function dispatch(
           );
 
           script.onSummon?.(ctx, card, cmd.payment as Record<string, unknown> | undefined);
+          // 入场若降低储备上限（如 #56 梅索迪的魔灯、#57 艾奥里斯雕像），立即检查溢出
+          checkAndPushReserveOverflow(ctx, active.id);
           drainPendingTriggers(ctx);
           break;
         }
@@ -781,16 +1087,17 @@ export function dispatch(
             return;
           }
 
-          const def = getCardDefinition(card.cardId);
+          const effectiveCardId = getEffectiveCardId(card);
+          const def = getCardDefinition(effectiveCardId);
           const effectiveTimings = getEffectiveCardTimings(def, draft.config.useBgaBalanceErrata);
           if (!effectiveTimings.includes('ACTIVATE')) {
-            fail('CARD_NOT_ACTIVATABLE', `Card #${card.cardId} does not have an ACTIVATE effect`);
+            fail('CARD_NOT_ACTIVATABLE', `Card #${effectiveCardId} does not have an ACTIVATE effect`);
             return;
           }
 
-          const script = ctx.getCardScript(card.cardId);
+          const script = ctx.getCardScript(effectiveCardId);
           if (script.canActivate && !script.canActivate(ctx, active, card)) {
-            fail('CARD_CONDITION_NOT_MET', `Card #${card.cardId} activation condition not met`);
+            fail('CARD_CONDITION_NOT_MET', `Card #${effectiveCardId} activation condition not met`);
             return;
           }
 
@@ -818,6 +1125,7 @@ export function dispatch(
         }
 
         case 'END_TURN': {
+          active.privatePeek = null;
           draft.playersActedThisPhase += 1;
           if (draft.playersActedThisPhase < draft.players.length) {
             draft.activePlayerIndex = (draft.activePlayerIndex + 1) % draft.players.length;

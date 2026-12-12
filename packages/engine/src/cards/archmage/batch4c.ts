@@ -1,12 +1,13 @@
 import type { ElementType } from '@seasons/game-data';
 import { EnergySourceSlotSchema, type EnergySourceSlot } from '@seasons/protocol';
-import { sacrificeCardInPlay } from '../../core/cardActions';
+import { notifyCardLeftPlay } from '../../core/cardActions';
 import type {
   ActionContext,
   CardScriptRegistry,
   InterruptHandlerRegistry,
 } from '../../core/context';
 import {
+  addCardToHand,
   canSpendEnergySlots,
   changeCrystals,
   changeSummoningGauge,
@@ -15,7 +16,13 @@ import {
   getAvailableEnergyInPool,
   spendEnergySlotsToPool,
 } from '../../core/resources';
-import { getClockwisePlayerOrder, getPlayerById, type PlayerState } from '../../core/state';
+import { requestCardRemovalWithShieldCheck } from '../../core/shieldOfZira';
+import {
+  getClockwisePlayerOrder,
+  getPlayerById,
+  isSpendableEnergyContainerCard,
+  type PlayerState,
+} from '../../core/state';
 
 function getSpendableWaterSlots(player: PlayerState): EnergySourceSlot[] {
   const slots: EnergySourceSlot[] = [];
@@ -23,7 +30,7 @@ function getSpendableWaterSlots(player: PlayerState): EnergySourceSlot[] {
     slots.push({ source: 'RESERVE', element: 'water' });
   }
   for (const card of player.inPlay) {
-    if (card.cardId === 4 && card.storedEnergies.includes('water')) {
+    if (isSpendableEnergyContainerCard(card) && card.storedEnergies.includes('water')) {
       slots.push({ source: 'CARD', cardInstanceId: card.instanceId, element: 'water' });
     }
   }
@@ -63,6 +70,7 @@ function transferDamnedSoul(
     cardId: 50,
   });
 
+  notifyCardLeftPlay(ctx, soul!.instanceId);
   return true;
 }
 
@@ -93,15 +101,9 @@ export function registerBatch4CCards(
         changeSummoningGauge(ctx, opp.id, -1, `CARD_38_${self.instanceId}`);
         const drawn = drawCardFromDeck(ctx);
         if (drawn) {
-          drawn.ownerId = opp.id;
-          opp.hand.push(drawn);
-          ctx.events.push({
-            type: 'CARD_DRAWN',
-            playerId: opp.id,
-            cardInstanceId: drawn.instanceId,
-            cardId: drawn.cardId,
+          addCardToHand(ctx, opp.id, drawn, `CARD_38_${self.instanceId}`, {
+            emitDrawEvent: true,
             kept: true,
-            source: `CARD_38_${self.instanceId}`,
           });
         }
       }
@@ -134,7 +136,12 @@ export function registerBatch4CCards(
         }
 
         if (anyOpponentBroke) {
-          sacrificeCardInPlay(ctx, self.ownerId!, self.instanceId, 'CARD_39_TITUS_BROKE');
+          requestCardRemovalWithShieldCheck(ctx, {
+            playerId: self.ownerId!,
+            kind: 'SACRIFICE',
+            cardInstanceId: self.instanceId,
+            reason: 'CARD_39_TITUS_BROKE',
+          });
         }
       },
     },

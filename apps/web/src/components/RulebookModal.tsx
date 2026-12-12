@@ -1,5 +1,7 @@
 import {
   BONUS_ACTION_PENALTIES,
+  EK_ENCHANTMENT_DEFINITIONS,
+  EK_SPECIAL_ABILITY_TOKENS,
   ELEMENTS_ORDER,
   HAND_PENALTY_PER_CARD,
   SEASONS_ORDER,
@@ -21,7 +23,7 @@ import { ELEMENT_LABELS, SEASON_LABELS } from '../data/cardTexts';
 import { useGameStore } from '../store/gameStore';
 import { CrystalBadge, ElementIcon, PipsView, TimingBadge } from './ElementIcon';
 
-type RuleTab = 'overview' | 'dice' | 'seasons' | 'cards' | 'bonuses' | 'scoring';
+type RuleTab = 'overview' | 'dice' | 'seasons' | 'cards' | 'bonuses' | 'scoring' | 'ek';
 
 const TABS: readonly { id: RuleTab; label: string; icon: typeof BookOpen }[] = [
   { id: 'overview', label: '3 分钟速通', icon: Compass },
@@ -30,6 +32,7 @@ const TABS: readonly { id: RuleTab; label: string; icon: typeof BookOpen }[] = [
   { id: 'cards', label: '卡牌与触发', icon: Layers },
   { id: 'bonuses', label: '4 项奖励行动', icon: Sparkles },
   { id: 'scoring', label: '算分与心法', icon: Trophy },
+  { id: 'ek', label: '扩展 1：魔法王国', icon: Sparkles },
 ];
 
 export function RulebookModal() {
@@ -535,6 +538,79 @@ export function RulebookModal() {
                         {i + 1}
                       </span>
                       <span className="text-slate-200">{tip}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ==================== Tab 7: 扩展 1：魔法王国 ==================== */}
+          {tab === 'ek' && (
+            <div className="space-y-5">
+              <div className="rounded-2xl border border-violet-400/35 bg-violet-950/30 p-4 space-y-2">
+                <h3 className="text-sm font-extrabold text-violet-200">
+                  扩展 1：魔法王国（Enchanted Kingdom）核心机制
+                </h3>
+                <ul className="text-xs text-slate-200 space-y-1.5 list-disc pl-4">
+                  <li>
+                    <strong>20 种新力量牌（#51–#70，计 40 张）</strong>：与魔法师（01–30）或大法师（01–50）牌池混洗，公共能量池每色由 16 枚扩容至 <strong>20 枚</strong>。
+                  </li>
+                  <li>
+                    <strong>全局结界牌（10 张）</strong>：开局抽取 1 张明置桌面，改写序章规则（元素构筑 / 进阶体验 / 自然选择）或整局锦标赛规则。
+                  </li>
+                  <li>
+                    <strong>个人特殊能力标记（12 枚）</strong>：序章前每人暗抽 3 枚预览，分堆后秘密 3 选 1 并同步公开；整局限发动 1 次（必须在结算季节骰后），翻面后按背面数字在终局加/减声望分（标记 #5 为永久常时，终局手牌每张改为 +3 分）。
+                  </li>
+                  <li>
+                    <strong>两大核心联动牌</strong>：<em>《齐拉之盾》</em>可替代任意弃手牌或献祭场上牌（含药水自献祭）并 +10 水晶；<em>《篡位者渡鸦》</em>复制对手魔器效果但永保神仆类别与 2 声望分，原卡离场时自动自毁。
+                  </li>
+                </ul>
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-violet-300">
+                  10 张全局结界牌速查
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  {EK_ENCHANTMENT_DEFINITIONS.map((e) => (
+                    <div
+                      key={e.id}
+                      className="p-2.5 rounded-xl bg-slate-800/70 border border-slate-700/80 space-y-0.5"
+                    >
+                      <div className="font-bold text-white flex items-center justify-between">
+                        <span>
+                          #{e.numberInSet} {e.nameZh}
+                        </span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200">
+                          {e.affectsPhase === 'PRELUDE' ? '序章' : '锦标赛'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-snug">{e.summaryZh}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                  12 枚个人特殊能力标记速查
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  {EK_SPECIAL_ABILITY_TOKENS.map((t) => (
+                    <div
+                      key={t.id}
+                      className="p-2.5 rounded-xl bg-slate-800/70 border border-slate-700/80 flex items-start justify-between gap-2"
+                    >
+                      <div>
+                        <span className="font-bold text-amber-200">#{t.tokenNumber} </span>
+                        <span className="text-slate-200">{t.summaryZh}</span>
+                      </div>
+                      <span className="shrink-0 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-bold text-amber-300">
+                        {t.prestigeModifier === 'HAND_CARD_PLUS_3'
+                          ? '手牌+3/张'
+                          : `${t.prestigeModifier >= 0 ? '+' : ''}${t.prestigeModifier}分`}
+                      </span>
                     </div>
                   ))}
                 </div>

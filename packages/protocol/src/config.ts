@@ -12,6 +12,39 @@ export type TimerPreset = z.infer<typeof TimerPresetSchema>;
 export const ExpansionIdSchema = z.enum(['ENCHANTED_KINGDOM', 'PATH_OF_DESTINY']);
 export type ExpansionId = z.infer<typeof ExpansionIdSchema>;
 
+export const EnchantmentModeSchema = z.enum(['NONE', 'RANDOM', 'SPECIFIED']);
+export type EnchantmentMode = z.infer<typeof EnchantmentModeSchema>;
+
+export const EnchantmentIdSchema = z.enum([
+  'EK_01_ELEMENTAL_CONSTRUCTION',
+  'EK_02_EXTENDED_EXPERIENCE',
+  'EK_03_NATURAL_SELECTION',
+  'EK_04_ENTANGLING_ROOTS',
+  'EK_05_NATURE_SPIRIT',
+  'EK_06_ARGOS_EMBRACE',
+  'EK_07_IOS_BOUNTY',
+  'EK_08_OLAFS_KNOWLEDGE',
+  'EK_09_DROUGHT',
+  'EK_10_VISION_OF_DESTINY',
+]);
+export type ProtocolEnchantmentId = z.infer<typeof EnchantmentIdSchema>;
+
+export const SpecialAbilityTokenIdSchema = z.enum([
+  'SAT_01',
+  'SAT_02',
+  'SAT_03',
+  'SAT_04',
+  'SAT_05',
+  'SAT_06',
+  'SAT_07',
+  'SAT_08',
+  'SAT_09',
+  'SAT_10',
+  'SAT_11',
+  'SAT_12',
+]);
+export type ProtocolSpecialAbilityTokenId = z.infer<typeof SpecialAbilityTokenIdSchema>;
+
 export const GameConfigSchema = z.object({
   playerCount: PlayerCountSchema,
   difficulty: GameDifficultySchema.default('APPRENTICE'),
@@ -23,6 +56,12 @@ export const GameConfigSchema = z.object({
   allowSpectators: z.boolean().default(true),
   timerPreset: TimerPresetSchema.default('UNLIMITED'),
   expansions: z.array(ExpansionIdSchema).default([]),
+  /** 扩展 1 全局结界模式（仅当 expansions 含 ENCHANTED_KINGDOM 时生效） */
+  enchantmentMode: EnchantmentModeSchema.default('RANDOM'),
+  /** 当 enchantmentMode === 'SPECIFIED' 时生效的指定结界 ID */
+  specifiedEnchantmentId: EnchantmentIdSchema.optional(),
+  /** 扩展 1 个人特殊能力标记开关（仅当 expansions 含 ENCHANTED_KINGDOM 时生效） */
+  enableSpecialAbilityTokens: z.boolean().default(true),
   seed: z.number().int().optional(),
 });
 

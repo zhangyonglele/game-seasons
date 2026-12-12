@@ -66,6 +66,7 @@ export function computeSplitDropAssignments(
   draggedCardId: string,
   targetBucket: YearBucket,
   swapTargetCardId?: string | null,
+  splitSize: 3 | 4 = 3,
 ): Record<string, YearBucket> {
   const sourceBucket = prev[draggedCardId] ?? 0;
   if (sourceBucket === targetBucket) return prev;
@@ -78,7 +79,7 @@ export function computeSplitDropAssignments(
     ([id, b]) => b === targetBucket && id !== draggedCardId,
   ).length;
 
-  if (currentInTarget < 3) {
+  if (currentInTarget < splitSize) {
     return { ...prev, [draggedCardId]: targetBucket };
   }
 

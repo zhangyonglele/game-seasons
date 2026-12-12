@@ -1,5 +1,9 @@
 import type { GameState } from '@seasons/engine';
-import { getCardDefinition } from '@seasons/game-data';
+import {
+  getCardDefinition,
+  getEnchantmentDefinition,
+  getSpecialAbilityTokenDefinition,
+} from '@seasons/game-data';
 import type { DomainEvent } from '@seasons/protocol';
 import type { StructuredLogEntry } from '../adapters/GameClientAdapter';
 import { ELEMENT_LABELS, SEASON_LABELS } from '../data/cardTexts';
@@ -20,11 +24,22 @@ function formatEventText(state: GameState, ev: DomainEvent): string | null {
     case 'GAME_STARTED':
       return `对局开始（种子 #${ev.seed}）`;
     case 'DRAFT_ROUND_COMPLETED':
+      if (state.board.activeEnchantmentId === 'EK_01_ELEMENTAL_CONSTRUCTION') {
+        return '序章《元素构筑》18 选 9 完成，进入三年藏书分堆';
+      }
+      if (state.board.activeEnchantmentId === 'EK_02_EXTENDED_EXPERIENCE') {
+        return ev.draftRound === 12
+          ? '序章《延展体验》第 12 张自动收入，进入三年藏书分堆'
+          : `序章轮抽第 ${ev.draftRound} 轮完成，剩余牌包顺时针传递`;
+      }
       return ev.draftRound === 9
         ? '序章轮抽第 9 张自动收入，进入三年藏书分堆'
         : `序章轮抽第 ${ev.draftRound} 轮完成，剩余牌包顺时针传递`;
-    case 'LIBRARIES_SPLIT':
-      return `${nameOf(ev.playerId)} 完成了三年藏书（3+3+3）构筑`;
+    case 'LIBRARIES_SPLIT': {
+      const splitLabel =
+        state.board.activeEnchantmentId === 'EK_02_EXTENDED_EXPERIENCE' ? '4+4+4' : '3+3+3';
+      return `${nameOf(ev.playerId)} 完成了三年藏书（${splitLabel}）构筑`;
+    }
     case 'CARD_TRANSFERRED':
       return `${nameOf(ev.fromPlayerId)} 将 ${cardName(ev.cardId)} 移交给了 ${nameOf(ev.toPlayerId)}`;
     case 'DICE_ROLLED':
@@ -59,6 +74,24 @@ function formatEventText(state: GameState, ev: DomainEvent): string | null {
       return `季节交替：${SEASON_LABELS[ev.fromSeason].zh} → ${SEASON_LABELS[ev.toSeason].zh}`;
     case 'YEAR_CHANGED':
       return `跨越新年：第 ${ev.fromYear} 年 → 第 ${ev.toYear} 年（解锁对应藏书）`;
+    case 'ENCHANTMENT_REVEALED': {
+      const def = getEnchantmentDefinition(ev.enchantmentId);
+      return `全局结界启封：【${def.nameZh}】— ${def.summaryZh}`;
+    }
+    case 'SPECIAL_ABILITY_TOKENS_REVEALED':
+      return `全体法师公开了各自的个人特殊能力标记`;
+    case 'SPECIAL_ABILITY_TOKEN_USED': {
+      const tdef = getSpecialAbilityTokenDefinition(ev.tokenId);
+      return `${nameOf(ev.playerId)} 发动了能力标记 #${tdef.tokenNumber}（${tdef.summaryZh}）`;
+    }
+    case 'SHIELD_OF_ZIRA_REPLACED':
+      return `${nameOf(ev.playerId)} 献祭《齐拉之盾》替代了弃牌/献祭并获得 +10 水晶`;
+    case 'RAVEN_MIMIC_BOUND':
+      return `${nameOf(ev.playerId)} 的《篡位者渡鸦》拟态了 ${nameOf(ev.targetOwnerId)} 的 ${cardName(ev.targetCardId)}`;
+    case 'RAVEN_MIMIC_CLEARED':
+      return `${nameOf(ev.playerId)} 的《篡位者渡鸦》失去拟态效果，变为白板神仆`;
+    case 'RESERVE_PENALTY_CHANGED':
+      return `${nameOf(ev.playerId)} 永久储备区上限惩罚变更为 -${ev.permanentReservePenalty}`;
     case 'GAME_ENDED':
       return `对局结束！胜者：${ev.winnerIds.map(nameOf).join('、')}`;
     default:

@@ -3,14 +3,61 @@ export type ElementType = 'water' | 'earth' | 'fire' | 'air';
 export type PlayerColor = 'blue' | 'green' | 'yellow' | 'red';
 export type CardCategory = 'ITEM' | 'FAMILIAR';
 export type CardEffectTiming = 'SUMMON' | 'ONGOING' | 'ACTIVATE' | 'END_GAME' | 'NONE';
-export type CardTier = 'BASIC' | 'ADVANCED';
+export type CardTier = 'BASIC' | 'ADVANCED' | 'EXPANSION';
+export type ExpansionSet = 'BASE_BASIC' | 'BASE_ADVANCED' | 'ENCHANTED_KINGDOM';
 export type PlayerCount = 2 | 3 | 4;
 
 export type BonusActionType =
   | 'EXCHANGE_ENERGY'
   | 'ENHANCED_TRANSMUTATION'
   | 'INCREASE_SUMMONING_GAUGE'
-  | 'ENHANCED_DRAW';
+  | 'ENHANCED_DRAW'
+  | 'OLAF_DRAW_CARD';
+
+export type EnchantmentId =
+  | 'EK_01_ELEMENTAL_CONSTRUCTION'
+  | 'EK_02_EXTENDED_EXPERIENCE'
+  | 'EK_03_NATURAL_SELECTION'
+  | 'EK_04_ENTANGLING_ROOTS'
+  | 'EK_05_NATURE_SPIRIT'
+  | 'EK_06_ARGOS_EMBRACE'
+  | 'EK_07_IOS_BOUNTY'
+  | 'EK_08_OLAFS_KNOWLEDGE'
+  | 'EK_09_DROUGHT'
+  | 'EK_10_VISION_OF_DESTINY';
+
+export type SpecialAbilityTokenId =
+  | 'SAT_01'
+  | 'SAT_02'
+  | 'SAT_03'
+  | 'SAT_04'
+  | 'SAT_05'
+  | 'SAT_06'
+  | 'SAT_07'
+  | 'SAT_08'
+  | 'SAT_09'
+  | 'SAT_10'
+  | 'SAT_11'
+  | 'SAT_12';
+
+export interface EnchantmentDefinition {
+  id: EnchantmentId;
+  expansionSet: 'ENCHANTED_KINGDOM';
+  numberInSet: number;
+  nameZh: string;
+  nameEn: string;
+  affectsPhase: 'PRELUDE' | 'TOURNAMENT';
+  summaryZh: string;
+}
+
+export interface SpecialAbilityTokenDefinition {
+  id: SpecialAbilityTokenId;
+  tokenNumber: number;
+  expansionSet: 'ENCHANTED_KINGDOM';
+  prestigeModifier: number | 'HAND_CARD_PLUS_3';
+  isPermanentPassive?: boolean;
+  summaryZh: string;
+}
 
 export interface DieFace {
   /** 底部时间黑点 (1, 2, 3) */
@@ -56,18 +103,26 @@ export interface CardCost {
 }
 
 export interface CardFlags {
-  /** 卡牌承载独立能量容器，不计入 player.reserve（#04 水之护符, #35 贪婪坩埚） */
+  /** 卡牌承载独立能量容器，不计入 player.reserve（#04 水之护符, #35 贪婪坩埚, #51 阿戈斯之心, #53 仙灵巨石, #62 远古宝石） */
   hasIndependentEnergyContainer?: boolean;
-  /** 激活时必须先献祭自身（#23-#26 四大药水） */
+  /** 激活时必须先献祭自身（#23-#26 四大药水, #61 复活药剂, #67 阿戈斯之鹰） */
   sacrificesSelfOnActivate?: boolean;
   /** 存在 BGA/二刷平衡性勘误开关（#05 伊什塔的天平, #31 元素护符, #43 神仆雕像） */
   hasBalanceErrata?: boolean;
   /** 储备上限扩容至 10 但多张不可叠加（#18 附魔魔典） */
   setsReserveCapacityTo10NonStacking?: boolean;
+  /** 禁止通过其他卡牌效果免费入场（#56 梅索迪的魔灯） */
+  cannotEnterPlayViaOtherCards?: boolean;
+  /** 在场时使持有者储备区上限 -1（#56 梅索迪的魔灯, #57 艾奥里斯雕像） */
+  reducesReserveCapacityBy1?: boolean;
+  /** 替代弃牌/献祭护盾（#63 齐拉之盾） */
+  isReplacementShield?: boolean;
 }
 
 export interface CardDefinition {
   id: number;
+  expansionSet?: ExpansionSet;
+  expansionCardNumber?: string;
   nameZh: string;
   nameEn: string;
   category: CardCategory;

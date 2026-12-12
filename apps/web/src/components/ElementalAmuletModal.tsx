@@ -1,6 +1,7 @@
 import {
   computeSummonCost,
   createRuleContext,
+  isSpendableEnergyContainerCard,
   resolveSummonPayment,
   type CardInstance,
   type GameState,
@@ -114,7 +115,7 @@ export function ElementalAmuletModal({
             const active = selected.includes(el);
             const inReserve = player.reserve.filter((e) => e === el).length;
             const inAmulet = player.inPlay
-              .filter((c) => c.cardId === 4)
+              .filter((c) => isSpendableEnergyContainerCard(c))
               .reduce((s, c) => s + c.storedEnergies.filter((e) => e === el).length, 0);
             const totalOwned = inReserve + inAmulet;
 

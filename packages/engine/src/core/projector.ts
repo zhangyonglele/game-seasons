@@ -1,4 +1,4 @@
-import type { ElementType } from '@seasons/game-data';
+import type { ElementType, SpecialAbilityTokenId } from '@seasons/game-data';
 import type { DomainEvent, GameConfig, GamePhase } from '@seasons/protocol';
 import type {
   BoardState,
@@ -6,15 +6,18 @@ import type {
   FinalPlayerScore,
   GameState,
   InterruptTask,
+  NaturalSelectionStage,
   PendingRoundEndContinuation,
   PendingTriggerEntry,
   PlayerState,
   PlayerTurnFlags,
+  PreludeDraftMode,
   PreludeState,
+  PrivatePeekRecord,
 } from './state';
 
 /**
- * 视野隔离后的玩家视图（对手/观战者严禁下发 hand / libraryYear2 / libraryYear3 实体卡牌）。
+ * 视野隔离后的玩家视图（对手/观战者严禁下发 hand / libraryYear2 / libraryYear3 / candidates / privatePeek）。
  */
 export interface ProjectedPlayerState {
   id: string;
@@ -23,6 +26,7 @@ export interface ProjectedPlayerState {
   crystals: number;
   summoningGauge: number;
   bonusesUsed: number;
+  permanentReservePenalty: number;
   reserve: ElementType[];
   handCount: number;
   /** 仅己方可见，对手与观战者为 null */
@@ -36,20 +40,34 @@ export interface ProjectedPlayerState {
   inPlay: CardInstance[];
   selectedDieId: string | null;
   turnFlags: PlayerTurnFlags;
+  /** 仅己方可见，对手与观战者为 null */
+  specialAbilityCandidates: SpecialAbilityTokenId[] | null;
+  specialAbilityCandidateCount: number;
+  /** PRELUDE_TOKEN_PICK 期间他人仅可见锁定态，揭示后全员可见 */
+  specialAbilityTokenId: SpecialAbilityTokenId | null;
+  specialAbilityTokenUsed: boolean;
+  /** 仅己方可见，对手与观战者为 null */
+  privatePeek: PrivatePeekRecord | null;
 }
 
 /**
  * 视野隔离后的序章视图（仅下发己方当前轮抽包与已选牌，他人仅可见锁定布尔态与张数）。
  */
 export interface ProjectedPreludeState {
+  mode: PreludeDraftMode;
+  splitSize: 3 | 4;
+  naturalSelectionStage?: NaturalSelectionStage;
   draftRound: number;
   myDraftPack: CardInstance[];
   myDraftedCards: CardInstance[];
   myPendingDraftPickId: string | null;
+  myPendingMultiSelectPickIds: string[] | null;
   draftLockedByPlayer: Record<string, boolean>;
   draftPackSizes: Record<string, number>;
   draftedCounts: Record<string, number>;
   splitSubmitted: Record<string, boolean>;
+  myPendingTokenPick: SpecialAbilityTokenId | null;
+  tokenPickLockedByPlayer: Record<string, boolean>;
 }
 
 /**
@@ -66,6 +84,8 @@ export interface ProjectedGameState {
   board: BoardState;
   energyStockpile: Record<ElementType, number>;
   drawPileCount: number;
+  /** 仅当 EK_10 命运视野生效时公开：抽牌堆顶最多 2 张 [top, second] */
+  visibleTopDeckCards?: CardInstance[];
   discardPileCount: number;
   /** 仅当 config.allowPublicDiscardView === true 时，暴露曾公开离场/展示的弃牌历史（绝不含暗置弃牌） */
   publicDiscardCards?: CardInstance[];
@@ -102,6 +122,21 @@ function cloneCard(card: CardInstance): CardInstance {
 }
 
 function projectInterruptTaskForViewer(task: InterruptTask, viewerId: string | null): InterruptTask {
+  // #55 伊什塔的卷轴 / #58 神仆捕捉器 属于官方规则「公开展示 (Reveal)」，全员可见翻牌流与命中牌
+  if (task.type === 'RESOLVE_DECK_SEARCH_KEEP_OR_RETRY') {
+    const payloadCopy: Record<string, unknown> = { ...task.payload };
+    if (Array.isArray(task.payload.revealedTrail)) {
+      payloadCopy.revealedTrail = (task.payload.revealedTrail as CardInstance[]).map(cloneCard);
+    }
+    if (task.payload.matchedCard && typeof task.payload.matchedCard === 'object') {
+      payloadCopy.matchedCard = cloneCard(task.payload.matchedCard as CardInstance);
+    }
+    return {
+      ...task,
+      payload: payloadCopy,
+    };
+  }
+
   const isTarget = viewerId !== null && task.targetPlayerId === viewerId;
   if (isTarget) {
     // 目标玩家本人需要看到其决策所需的 payload（如 revealedCards / handCardIds）
@@ -129,7 +164,23 @@ function projectInterruptTaskForViewer(task: InterruptTask, viewerId: string | n
       sanitizedPayload.handCardCount = value.length;
       continue;
     }
-    if (key === 'peekedCard' || key === 'hiddenCards' || key === 'secretCard') {
+    if (
+      key === 'peekedCard' ||
+      key === 'hiddenCards' ||
+      key === 'secretCard' ||
+      key === 'candidateHandCardIds' ||
+      key === 'handFamiliarIds' ||
+      key === 'continuationId' ||
+      key === 'continuationPayload'
+    ) {
+      continue;
+    }
+    // 齐拉之盾保护手牌时，不向对手泄露手牌的具体 cardId 与 cardInstanceId
+    if (
+      task.type === 'CONFIRM_SHIELD_OF_ZIRA' &&
+      task.payload.kind === 'DISCARD_HAND' &&
+      (key === 'cardId' || key === 'cardInstanceId')
+    ) {
       continue;
     }
     sanitizedPayload[key] = value;
@@ -148,6 +199,7 @@ function projectPreludeForViewer(
   const draftLockedByPlayer: Record<string, boolean> = {};
   const draftPackSizes: Record<string, number> = {};
   const draftedCounts: Record<string, number> = {};
+  const tokenPickLockedByPlayer: Record<string, boolean> = {};
 
   for (const [pid, pack] of Object.entries(prelude.draftPacks)) {
     draftPackSizes[pid] = pack.length;
@@ -156,19 +208,42 @@ function projectPreludeForViewer(
     draftedCounts[pid] = cards.length;
   }
   for (const [pid, pick] of Object.entries(prelude.pendingDraftPicks)) {
-    draftLockedByPlayer[pid] = pick !== null;
+    if (prelude.mode === 'EK_01_SELECT_9_OF_18' && prelude.pendingMultiSelectPicks) {
+      draftLockedByPlayer[pid] = prelude.pendingMultiSelectPicks[pid] !== null && prelude.pendingMultiSelectPicks[pid] !== undefined;
+    } else {
+      draftLockedByPlayer[pid] = pick !== null;
+    }
+  }
+  if (prelude.pendingTokenPicks) {
+    for (const [pid, pick] of Object.entries(prelude.pendingTokenPicks)) {
+      tokenPickLockedByPlayer[pid] = pick !== null;
+    }
   }
 
   const isValidPlayer = viewerId !== null && viewerId in prelude.draftPacks;
   return {
+    mode: prelude.mode,
+    splitSize: prelude.splitSize,
+    ...(prelude.naturalSelectionStage ? { naturalSelectionStage: prelude.naturalSelectionStage } : {}),
     draftRound: prelude.draftRound,
     myDraftPack: isValidPlayer ? (prelude.draftPacks[viewerId] ?? []).map(cloneCard) : [],
     myDraftedCards: isValidPlayer ? (prelude.draftedCards[viewerId] ?? []).map(cloneCard) : [],
     myPendingDraftPickId: isValidPlayer ? (prelude.pendingDraftPicks[viewerId] ?? null) : null,
+    myPendingMultiSelectPickIds:
+      isValidPlayer && prelude.pendingMultiSelectPicks
+        ? prelude.pendingMultiSelectPicks[viewerId]
+          ? [...prelude.pendingMultiSelectPicks[viewerId]!]
+          : null
+        : null,
     draftLockedByPlayer,
     draftPackSizes,
     draftedCounts,
     splitSubmitted: { ...prelude.splitSubmitted },
+    myPendingTokenPick:
+      isValidPlayer && prelude.pendingTokenPicks
+        ? (prelude.pendingTokenPicks[viewerId] ?? null)
+        : null,
+    tokenPickLockedByPlayer,
   };
 }
 
@@ -199,6 +274,7 @@ export function projectStateForViewer(
       crystals: p.crystals,
       summoningGauge: p.summoningGauge,
       bonusesUsed: p.bonusesUsed,
+      permanentReservePenalty: p.permanentReservePenalty,
       reserve: [...p.reserve],
       handCount: p.hand.length,
       hand: isSelf ? p.hand.map(cloneCard) : null,
@@ -208,9 +284,48 @@ export function projectStateForViewer(
       libraryYear3: isSelf ? p.libraryYear3.map(cloneCard) : null,
       inPlay: p.inPlay.map(cloneCard),
       selectedDieId: p.selectedDieId,
-      turnFlags: { ...p.turnFlags },
+      turnFlags: {
+        ...p.turnFlags,
+        heartOfArgosTriggeredIds: [...p.turnFlags.heartOfArgosTriggeredIds],
+      },
+      specialAbilityCandidates: isSelf ? [...p.specialAbilityCandidates] : null,
+      specialAbilityCandidateCount: p.specialAbilityCandidates.length,
+      specialAbilityTokenId:
+        authState.phase === 'PRELUDE_TOKEN_PICK' && !isSelf ? null : p.specialAbilityTokenId,
+      specialAbilityTokenUsed: p.specialAbilityTokenUsed,
+      privatePeek:
+        isSelf && p.privatePeek
+          ? {
+              ...p.privatePeek,
+              cards: p.privatePeek.cards.map((c) => ({ ...c })),
+            }
+          : null,
     };
   });
+
+  // EK_10 命运视野：抽牌堆顶最多 2 张全员可见（数组末尾为最顶牌，投影按 [top, second] 顺序）。
+  // 当栈上存在暂借牌库顶牌的暗看/重排中断（如 #66 秘法望远镜 / SAT_12 / #34 水晶球）时，
+  // 扣除被暂借的顶牌数量，防止提前暴露牌库深层暗牌。
+  let visibleTopDeckCards: CardInstance[] | undefined;
+  if (authState.board.activeEnchantmentId === 'EK_10_VISION_OF_DESTINY') {
+    let temporarilyPoppedTopCount = 0;
+    for (const task of authState.interruptStack) {
+      if (
+        task.type === 'REORDER_TOP_DECK_CARDS' ||
+        task.onResolveEffectId === 'CARD_34_CRYSTAL_ORB_PEEK_DECISION'
+      ) {
+        const popped = task.payload.revealedCards;
+        temporarilyPoppedTopCount += Array.isArray(popped) ? popped.length : 1;
+      }
+    }
+    const visibleCount = Math.max(0, 2 - temporarilyPoppedTopCount);
+    const len = authState.drawPile.length;
+    const topCards: CardInstance[] = [];
+    for (let offset = 1; offset <= Math.min(visibleCount, len); offset++) {
+      topCards.push(cloneCard(authState.drawPile[len - offset]!));
+    }
+    visibleTopDeckCards = topCards;
+  }
 
   // 仅当休闲开关 allowPublicDiscardView 开启时，暴露曾面朝上公开进入弃牌堆的记录
   const publicDiscardCards = authState.config.allowPublicDiscardView
@@ -226,6 +341,7 @@ export function projectStateForViewer(
     prelude: authState.prelude ? projectPreludeForViewer(authState.prelude, viewerId) : null,
     board: {
       ...authState.board,
+      droughtTriggeredYears: [...authState.board.droughtTriggeredYears],
       seasonDicePool: {
         winter: authState.board.seasonDicePool.winter.map((d) => ({ ...d })),
         spring: authState.board.seasonDicePool.spring.map((d) => ({ ...d })),
@@ -236,6 +352,7 @@ export function projectStateForViewer(
     },
     energyStockpile: { ...authState.energyStockpile },
     drawPileCount: authState.drawPile.length,
+    ...(visibleTopDeckCards !== undefined ? { visibleTopDeckCards } : {}),
     discardPileCount: authState.discardPile.length,
     ...(publicDiscardCards !== undefined ? { publicDiscardCards } : {}),
     players: projectedPlayers,
@@ -365,6 +482,34 @@ export function projectEventForViewer(
       };
     }
 
+    case 'PRIVATE_PEEK_CARDS': {
+      if (viewerId !== null && viewerId === event.viewerId) {
+        return {
+          ...event,
+          cards: event.cards ? event.cards.map((c) => ({ ...c })) : undefined,
+        };
+      }
+      return {
+        type: 'PRIVATE_PEEK_CARDS',
+        viewerId: event.viewerId,
+        source: event.source,
+        cardCount: event.cardCount,
+      };
+    }
+
+    case 'SHIELD_OF_ZIRA_REPLACED': {
+      if (
+        event.savedKind === 'HAND' &&
+        (viewerId === null || viewerId !== event.playerId)
+      ) {
+        return {
+          ...event,
+          savedCardInstanceId: 'hidden',
+        };
+      }
+      return { ...event };
+    }
+
     default:
       return event;
   }
@@ -397,6 +542,11 @@ export function materializeProjectedStateForUI(projected: ProjectedGameState): G
 
   const prelude: PreludeState | null = projected.prelude
     ? {
+        mode: projected.prelude.mode,
+        splitSize: projected.prelude.splitSize,
+        ...(projected.prelude.naturalSelectionStage
+          ? { naturalSelectionStage: projected.prelude.naturalSelectionStage }
+          : {}),
         draftRound: projected.prelude.draftRound,
         draftPacks: Object.fromEntries(
           projected.players.map((p) => [
@@ -428,9 +578,51 @@ export function materializeProjectedStateForUI(projected: ProjectedGameState): G
                 : null,
           ]),
         ),
+        ...(projected.prelude.mode === 'EK_01_SELECT_9_OF_18'
+          ? {
+              pendingMultiSelectPicks: Object.fromEntries(
+                projected.players.map((p) => [
+                  p.id,
+                  p.id === viewerId
+                    ? projected.prelude!.myPendingMultiSelectPickIds
+                    : projected.prelude!.draftLockedByPlayer[p.id]
+                      ? ['__locked__']
+                      : null,
+                ]),
+              ),
+            }
+          : {}),
         splitSubmitted: { ...projected.prelude.splitSubmitted },
+        ...(projected.phase === 'PRELUDE_TOKEN_PICK'
+          ? {
+              pendingTokenPicks: Object.fromEntries(
+                projected.players.map((p) => [
+                  p.id,
+                  p.id === viewerId
+                    ? projected.prelude!.myPendingTokenPick
+                    : projected.prelude!.tokenPickLockedByPlayer[p.id]
+                      ? ('SAT_01' as SpecialAbilityTokenId)
+                      : null,
+                ]),
+              ),
+            }
+          : {}),
       }
     : null;
+
+  // 若 EK_10 命运视野下发了明置顶牌 [top, second]，放入 drawPile 末尾保持 drawPile[last] === top
+  const drawPile = Array.from({ length: projected.drawPileCount }, (_, idx) =>
+    makeHiddenCardPlaceholder('draw', idx),
+  );
+  if (projected.visibleTopDeckCards && projected.visibleTopDeckCards.length > 0) {
+    const visible = projected.visibleTopDeckCards;
+    if (visible[0] && drawPile.length >= 1) {
+      drawPile[drawPile.length - 1] = cloneCard(visible[0]);
+    }
+    if (visible[1] && drawPile.length >= 2) {
+      drawPile[drawPile.length - 2] = cloneCard(visible[1]);
+    }
+  }
 
   return {
     version: projected.version,
@@ -442,9 +634,7 @@ export function materializeProjectedStateForUI(projected: ProjectedGameState): G
     prelude,
     board: projected.board,
     energyStockpile: projected.energyStockpile,
-    drawPile: Array.from({ length: projected.drawPileCount }, (_, idx) =>
-      makeHiddenCardPlaceholder('draw', idx),
-    ),
+    drawPile,
     discardPile: Array.from({ length: projected.discardPileCount }, (_, idx) =>
       makeHiddenCardPlaceholder('discard', idx),
     ),
@@ -455,6 +645,7 @@ export function materializeProjectedStateForUI(projected: ProjectedGameState): G
       crystals: p.crystals,
       summoningGauge: p.summoningGauge,
       bonusesUsed: p.bonusesUsed,
+      permanentReservePenalty: p.permanentReservePenalty,
       reserve: p.reserve,
       hand:
         p.hand ??
@@ -474,6 +665,10 @@ export function materializeProjectedStateForUI(projected: ProjectedGameState): G
       inPlay: p.inPlay,
       selectedDieId: p.selectedDieId,
       turnFlags: p.turnFlags,
+      specialAbilityCandidates: p.specialAbilityCandidates ?? [],
+      specialAbilityTokenId: p.specialAbilityTokenId,
+      specialAbilityTokenUsed: p.specialAbilityTokenUsed,
+      privatePeek: p.privatePeek,
     })),
     firstPlayerIndex: projected.firstPlayerIndex,
     activePlayerIndex: projected.activePlayerIndex,

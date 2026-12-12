@@ -125,6 +125,25 @@
   - [x] Task 5.5：前端 `WebSocketAdapter`、`OnlineLobbyScreen` 实时联机大厅（自动接入/实时牌桌浏览/在线法师名录/酒馆公屏/在线改名/具象化备战桌/邀请链接/AI 补位/房间聊天）、棋钟/在线状态灯/断线暂停提示，以及 `npm run dev` 一键拉起前后端联机
 - [ ] **M6 — 动效音效、录像回放、启发式 AI 与单容器部署**（Tasks 6.1 – 6.4；已完成单容器 `Dockerfile` 与前后端同源静态托管，其余排期中）
 
+### 扩展包 1（Expansion 1）：《魔法王国（Enchanted Kingdom）》（E1-M1 – E1-M6）
+> **目标**：在 100% 保持基础版向后兼容的前提下，完整落地《魔法王国》20 张力量牌（`#51`–`#70`）、10 张全局结界（`EK_01`–`EK_10`）、12 枚个人特殊能力标记（`SAT_01`–`SAT_12`）、20/色扩展公共能量池、联机战争迷雾隔离与全链路 UI 交互（详设见 [docs/15](./docs/15_扩展1_魔法王国（Enchanted%20Kingdom）技术设计与开发实施规划.md)）。
+
+- [x] **E1-M1 — 静态数据与协议契约**
+  - [x] `packages/game-data/src/expansions/enchantedKingdom.ts`：20 张扩展力量牌（`#51`–`#70` × 2 = 40 张）、10 张魔法附魔卡、12 枚特殊能力标记及 20/色扩展公共能量池常量 + 数据单测（`enchanted-kingdom-data.spec.ts`）
+  - [x] `packages/protocol`：扩展配置（`expansions` / `enchantmentMode` / `specifiedEnchantmentId` / `enableSpecialAbilityTokens`）、`PRELUDE_TOKEN_PICK` 阶段、5 个新指令、8 种新中断类型、第 5 项奖励行动 `OLAF_DRAW_CARD` 及对应领域事件
+- [x] **E1-M2 — 引擎六大核心底座**
+  - [x] 动态能量池上限（16/20）、`getEffectiveCardId` / `isSpendableEnergyContainerCard` 渡鸦代理、`anyEnergyCost`（`EK_05`）、`addCardToHand` 统一入口（`EK_06`）、`PRE_DIE_RESOLUTION`（`#15` 与 `#64` 共存）、`shieldOfZira.ts` 替换效应续体管线（含批量献祭排重与启动预注册）及 `projector.ts` 严格视野隔离（候选标记/未揭示暗选/私密偷看/`EK_10` 暂借防泄露/齐拉之盾手牌脱敏）
+- [x] **E1-M3 — 10 张全局结界 + 12 枚个人特殊能力标记**
+  - [x] 序章三大结界（`EK_01` 18 选 9、`EK_02` 12 轮抽 4+4+4、`EK_03` 自然选择）与锦标赛七大结界（`EK_04`–`EK_10`）
+  - [x] 开局暗抽 3 枚、`PRELUDE_TOKEN_PICK` 同步秘密 3 选 1、12 枚标记主动/常时效果与终局计分修正（含 `SAT_05` 手牌 `+3/张`）+ 专项单测（`ek-enchantments-tokens.spec.ts`，12 用例）
+- [x] **E1-M4 — `#51`–`#70` 全部 20 张一扩力量牌与跨卡交互矩阵**
+  - [x] 分 4 批落地 `batchEkA` / `batchEkB` / `batchEkC` / `batchEkD` + 全量单测与跨卡回归矩阵（`ek-cards.spec.ts`，15 用例）
+- [x] **E1-M5 — `RandomBot` 升级与 500 局一扩 Fuzz 压测**
+  - [x] `randomBot.ts` 完整支持所有一扩阶段、指令与中断；`fuzz-enchanted-kingdom.spec.ts` 跑通 `FUZZ_GAMES=500` **500/500 局**（0 崩溃、0 死锁、全不变量与确定性回放通过）
+- [x] **E1-M6 — 权威服务端适配、Web 全链路 UI 与 Code Review 加固**
+  - [x] 服务端 `roomManager.ts` 适配 `EK_01` / `PRELUDE_TOKEN_PICK` 同步屏障、棋钟与联机 Bot，补充联机一扩集成测试（`server.spec.ts`）
+  - [x] Web 前端完整交付开局/建房/等待桌配置、序章三大模式与能力标记暗选、主棋盘结界栏/能力标记槽/`EK_10` 顶牌槽/渡鸦拟态角标/8 种新中断弹窗/终局能力分列/对局日志与规则书《魔法王国》分页，并完成真实浏览器端到端点选验证与 17 项 Code Review（Critical/High/Medium）全量修复
+
 ### 待办优化点（Backlog）
 - [ ] **用户身份与登录态维度优化**：当前前端使用 `sessionStorage` 保存 `sessionToken` 与昵称，以「单个浏览器标签页」作为游客维度（方便单机双开自测，但关闭重开或新开标签页会被视为新用户）。后续按需升级为：
   - **浏览器级统一游客**：切换至 `localStorage` 持久化凭证与昵称；同时客户端需识别服务端顶号关闭码 `4000` 停止自动重连（提示「已在其他标签页打开，点击切回本页」防止双标签互踢死循环），并在进厅时优先回读已保存昵称；
@@ -136,21 +155,21 @@
 
 ```text
 seasons/
-├── docs/                        # 00–14 全套设计、规则、卡表、路线图及扩展包调研文档
+├── docs/                        # 00–15 全套设计、规则、卡表、路线图及扩展包调研与实施文档
 ├── packages/
-│   ├── game-data/               # 静态游戏数据（常量、01–50 卡表、预设组、20 颗季节骰）
+│   ├── game-data/               # 静态游戏数据（常量、01–50 基础卡 + 51–70 魔法王国卡、10 结界、12 能力标记、预设组、20 颗季节骰）
 │   ├── protocol/                # 指令、领域事件与网络协议契约（Zod）
-│   └── engine/                  # 100% 纯 TS 游戏规则引擎（FSM / 中断栈 / PRNG / 卡牌脚本）
+│   └── engine/                  # 100% 纯 TS 游戏规则引擎（FSM / 中断栈 / PRNG / 卡牌脚本 / 扩展 1 结界与标记）
 └── apps/
-    ├── web/                     # React + Vite + Tailwind + Three.js 前端应用（含 3D 季节骰、新手引导、规则指南与多人联机大厅）
+    ├── web/                     # React + Vite + Tailwind + Three.js 前端应用（含 3D 季节骰、新手引导、规则指南、魔法王国扩展与多人联机大厅）
     └── server/                  # Node.js 原生 HTTP/WS + SQLite (WAL) 零外部依赖权威联机服务端
 ```
 
 ```bash
 npm run dev        # 一键同时启动权威联机服务端（3001）与前端（5173），零外部中间件依赖
-npm run dev:web    # 仅启动前端本地试玩（支持新手引导局、单人 vs Bot 与本地热座）
+npm run dev:web    # 仅启动前端本地试玩（支持新手引导局、单人 vs Bot、魔法王国扩展与本地热座）
 npm run dev:server # 仅启动权威联机服务端（自动初始化 ./data/seasons.db WAL 数据库）
-npm test           # 运行全仓单元测试、9 域视野隔离安全测试、权威服务端/实时大厅/延迟同步/WAL 热恢复/前端交互与动效事件解析测试及回归 Fuzz 压测（19 文件 / 135 用例全绿）
+npm test           # 运行全仓单元测试、视野隔离安全测试、权威服务端/实时大厅/延迟同步/WAL 热恢复/一扩全卡与结界标记及回归 Fuzz 压测（23 文件 / 169 用例全绿）
 npm run test:fuzz  # 运行 500 局 2/3/4 人大法师全卡池 Fuzz 压测（覆盖全部 50 张基础版卡牌）
 npm run typecheck  # 全 Workspace 严格 TypeScript 类型检查
 npm run build      # 构建服务端与前端生产产物

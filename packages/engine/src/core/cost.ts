@@ -14,7 +14,13 @@ import type {
   SummonSource,
 } from './context';
 import { canSpendEnergySlots, changeCrystals, spendEnergySlotsToPool } from './resources';
-import { getClockwisePlayerOrder, type CardInstance, type PlayerState } from './state';
+import {
+  getClockwisePlayerOrder,
+  getEffectiveCardId,
+  isSpendableEnergyContainerCard,
+  type CardInstance,
+  type PlayerState,
+} from './state';
 
 function countTotalEnergies(energies: Partial<Record<ElementType, number>>): number {
   let total = 0;
@@ -37,6 +43,10 @@ export function computeSummonCost(
   targetCard: CardInstance,
   source: SummonSource,
   chosenElements?: readonly ElementType[],
+  options?: {
+    skipNatureSpirit?: boolean;
+    skipOpponentTaxes?: boolean;
+  },
 ): ComputedCost {
   const def = getCardDefinition(targetCard.cardId);
 
@@ -44,6 +54,7 @@ export function computeSummonCost(
   if (source === 'FREE_EFFECT') {
     return {
       energies: {},
+      anyEnergyCost: 0,
       energyReductionCount: 0,
       originalEnergyTotal: 0,
       crystals: 0,
@@ -79,10 +90,18 @@ export function computeSummonCost(
     baseCrystals = base.crystals ?? 0;
   }
 
-  const originalEnergyTotal = countTotalEnergies(baseEnergies);
+  // EK_05 自然之灵：常规手牌召唤额外叠加 1 枚任意元素能量
+  const anyEnergyCost =
+    !options?.skipNatureSpirit &&
+    ctx.state.board.activeEnchantmentId === 'EK_05_NATURE_SPIRIT'
+      ? 1
+      : 0;
+
+  const originalEnergyTotal = countTotalEnergies(baseEnergies) + anyEnergyCost;
 
   let computed: ComputedCost = {
     energies: baseEnergies,
+    anyEnergyCost,
     energyReductionCount: 0,
     originalEnergyTotal,
     crystals: baseCrystals,
@@ -90,9 +109,9 @@ export function computeSummonCost(
     isDynamicElementChoice: Boolean(def.cost.isDynamicElementChoice),
   };
 
-  // Stage 3: 收集己方 modifySummonCost 修饰器（如多张 #20 财富之手）
+  // Stage 3: 收集己方 modifySummonCost 修饰器（如多张 #20 财富之手，含渡鸦拟态）
   for (const inPlayCard of summoner.inPlay) {
-    const mod = ctx.getCardScript(inPlayCard.cardId).modifySummonCost;
+    const mod = ctx.getCardScript(getEffectiveCardId(inPlayCard)).modifySummonCost;
     if (mod) {
       computed = mod(ctx, inPlayCard, summoner, targetCard, computed);
     }
@@ -108,23 +127,25 @@ export function computeSummonCost(
     );
   }
 
-  // Stage 4: 按顺时针收集对手场上的前置召唤税（如 #33 奥术水蛭）
-  const summonerIdx = ctx.state.players.findIndex((p) => p.id === summoner.id);
-  const clockwise = getClockwisePlayerOrder(ctx.state, summonerIdx);
+  // Stage 4: 按顺时针收集对手场上的前置召唤税（如 #33 奥术水蛭，含渡鸦拟态）
   const opponentTaxes: OpponentTaxItem[] = [];
+  if (!options?.skipOpponentTaxes) {
+    const summonerIdx = ctx.state.players.findIndex((p) => p.id === summoner.id);
+    const clockwise = getClockwisePlayerOrder(ctx.state, summonerIdx);
 
-  for (const other of clockwise) {
-    if (other.id === summoner.id) continue;
-    for (const card of other.inPlay) {
-      const taxFn = ctx.getCardScript(card.cardId).getOpponentSummonTax;
-      if (taxFn) {
-        const taxCrystals = taxFn(ctx, card, summoner, targetCard, source);
-        if (taxCrystals > 0) {
-          opponentTaxes.push({
-            ownerId: other.id,
-            cardInstanceId: card.instanceId,
-            crystals: taxCrystals,
-          });
+    for (const other of clockwise) {
+      if (other.id === summoner.id) continue;
+      for (const card of other.inPlay) {
+        const taxFn = ctx.getCardScript(getEffectiveCardId(card)).getOpponentSummonTax;
+        if (taxFn) {
+          const taxCrystals = taxFn(ctx, card, summoner, targetCard, source);
+          if (taxCrystals > 0) {
+            opponentTaxes.push({
+              ownerId: other.id,
+              cardInstanceId: card.instanceId,
+              crystals: taxCrystals,
+            });
+          }
         }
       }
     }
@@ -135,7 +156,30 @@ export function computeSummonCost(
 }
 
 /**
- * 统计玩家所有可用于支付的能量（个人储备区 + 场上 #04 水之护符独立容器）。
+ * 判断某张魔器的实际召唤费用是否包含 >= 1 枚能量（专用于 #54 赛琳娜的法典）。
+ * 当 EK_05 自然之灵生效时，所有魔器召唤费均额外含 1 枚任意能量，故全部合法！
+ */
+export function doesItemHaveEnergySummonCost(
+  ctx: RuleContext,
+  card: CardInstance,
+): boolean {
+  if (ctx.state.board.activeEnchantmentId === 'EK_05_NATURE_SPIRIT') {
+    return true;
+  }
+  const def = getCardDefinition(card.cardId);
+  if (def.cost.isDynamicElementChoice) {
+    return true;
+  }
+  const base = getBaseResourceCost(
+    def,
+    ctx.state.config.playerCount,
+    ctx.state.config.useBgaBalanceErrata,
+  );
+  return countTotalEnergies(base.energies ?? {}) >= 1;
+}
+
+/**
+ * 统计玩家所有可用于支付的能量（个人储备区 + 场上 #04 水之护符独立容器，含渡鸦拟态）。
  */
 function getPlayerSpendableEnergyPool(player: PlayerState): Record<ElementType, number> {
   const counts: Record<ElementType, number> = { water: 0, earth: 0, fire: 0, air: 0 };
@@ -143,7 +187,7 @@ function getPlayerSpendableEnergyPool(player: PlayerState): Record<ElementType, 
     counts[el] += 1;
   }
   for (const card of player.inPlay) {
-    if (card.cardId === 4) {
+    if (isSpendableEnergyContainerCard(card)) {
       for (const el of card.storedEnergies) {
         counts[el] += 1;
       }
@@ -154,8 +198,7 @@ function getPlayerSpendableEnergyPool(player: PlayerState): Record<ElementType, 
 
 /**
  * 校验并解析最终要扣除的 EnergySourceSlot 列表与水晶总额。
- * 支持自动选槽（未显式传 energySources 时优先从储备区扣，不足再从 #04 水之护符扣）
- * 以及减费校验（若存在 energyReductionCount，自动或按 reducedElements 抵扣）。
+ * 支持自动选槽、#20 财富之手减费以及 EK_05 自然之灵附加任意能量槽位。
  */
 export function resolveSummonPayment(
   player: PlayerState,
@@ -176,13 +219,14 @@ export function resolveSummonPayment(
     };
   }
 
-  // 2. 应用能量减费（reducedElements）得到实际需要支付的各元素数量
+  // 2. 应用能量减费（reducedElements）得到实际需要支付的各固定元素与任意元素数量
   const required: Record<ElementType, number> = {
     water: computed.energies.water ?? 0,
     earth: computed.energies.earth ?? 0,
     fire: computed.energies.fire ?? 0,
     air: computed.energies.air ?? 0,
   };
+  let remainingAny = computed.anyEnergyCost;
 
   const maxReduction = computed.energyReductionCount;
   if (payment?.reducedElements && payment.reducedElements.length > 0) {
@@ -203,19 +247,29 @@ export function resolveSummonPayment(
       }
       required[el] -= 1;
     }
+    const leftoverReduction = maxReduction - payment.reducedElements.length;
+    if (leftoverReduction > 0 && remainingAny > 0) {
+      const reducedAny = Math.min(leftoverReduction, remainingAny);
+      remainingAny -= reducedAny;
+    }
   } else if (maxReduction > 0) {
-    // 自动减费策略：优先减免玩家当前短缺的元素，其次减免任意非零需求元素
+    // 自动减费策略：优先减免玩家当前短缺的固定元素 -> 再减免任意元素费用 -> 再减免剩余固定元素
     const available = getPlayerSpendableEnergyPool(player);
     let remainingReduction = maxReduction;
 
-    // 第一轮：优先减免玩家缺口元素
+    // 第一轮：优先减免玩家缺口的固定元素
     for (const el of ELEMENTS_ORDER) {
       while (remainingReduction > 0 && required[el] > available[el]) {
         required[el] -= 1;
         remainingReduction -= 1;
       }
     }
-    // 第二轮：仍有剩余减费额度时，从剩余需求中依次减免（不会超过 maxReduction，且已保证 >= 1）
+    // 第二轮：减免 EK_05 自然之灵附加的任意元素费用
+    while (remainingReduction > 0 && remainingAny > 0) {
+      remainingAny -= 1;
+      remainingReduction -= 1;
+    }
+    // 第三轮：仍有剩余减费额度时，从剩余固定需求中依次减免
     for (const el of ELEMENTS_ORDER) {
       while (remainingReduction > 0 && required[el] > 0) {
         required[el] -= 1;
@@ -224,22 +278,71 @@ export function resolveSummonPayment(
     }
   }
 
-  // 3. 若调用方显式提供 energySources，校验其精确匹配 required 且玩家拥有这些槽位
+  // 3. 若调用方显式提供 energySources（以及可选 anyEnergySlots），校验精确匹配且玩家拥有这些槽位
   if (payment?.energySources) {
-    const providedCounts: Record<ElementType, number> = { water: 0, earth: 0, fire: 0, air: 0 };
-    for (const slot of payment.energySources) {
-      providedCounts[slot.element] += 1;
-    }
-    for (const el of ELEMENTS_ORDER) {
-      if (providedCounts[el] !== required[el]) {
+    const providedFixed = payment.energySources;
+    const providedAny = payment.anyEnergySlots ?? [];
+    const totalFixedRequired = countTotalEnergies(required);
+
+    // 兼容调用方把任意能量直接混入 energySources 的写法，或单独放在 anyEnergySlots
+    if (providedAny.length > 0) {
+      if (providedAny.length !== remainingAny) {
         return {
           ok: false,
           errorCode: 'INVALID_PAYMENT',
-          message: `Payment mismatch for ${el}: expected ${required[el]}, provided ${providedCounts[el]}`,
+          message: `Expected ${remainingAny} any-energy slots, provided ${providedAny.length}`,
+        };
+      }
+      const providedCounts: Record<ElementType, number> = { water: 0, earth: 0, fire: 0, air: 0 };
+      for (const slot of providedFixed) {
+        providedCounts[slot.element] += 1;
+      }
+      for (const el of ELEMENTS_ORDER) {
+        if (providedCounts[el] !== required[el]) {
+          return {
+            ok: false,
+            errorCode: 'INVALID_PAYMENT',
+            message: `Payment mismatch for ${el}: expected ${required[el]}, provided ${providedCounts[el]}`,
+          };
+        }
+      }
+      const combined = [...providedFixed, ...providedAny];
+      const spendCheck = canSpendEnergySlots(player, combined);
+      if (!spendCheck.ok) {
+        return {
+          ok: false,
+          errorCode: 'INSUFFICIENT_RESOURCES',
+          message: spendCheck.message,
+        };
+      }
+      return {
+        ok: true,
+        energySlots: combined,
+        totalCrystalsRequired,
+      };
+    }
+
+    if (providedFixed.length !== totalFixedRequired + remainingAny) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_PAYMENT',
+        message: `Expected ${totalFixedRequired + remainingAny} energy slots, provided ${providedFixed.length}`,
+      };
+    }
+    const providedCounts: Record<ElementType, number> = { water: 0, earth: 0, fire: 0, air: 0 };
+    for (const slot of providedFixed) {
+      providedCounts[slot.element] += 1;
+    }
+    for (const el of ELEMENTS_ORDER) {
+      if (providedCounts[el] < required[el]) {
+        return {
+          ok: false,
+          errorCode: 'INVALID_PAYMENT',
+          message: `Payment mismatch for ${el}: expected at least ${required[el]}, provided ${providedCounts[el]}`,
         };
       }
     }
-    const spendCheck = canSpendEnergySlots(player, payment.energySources);
+    const spendCheck = canSpendEnergySlots(player, providedFixed);
     if (!spendCheck.ok) {
       return {
         ok: false,
@@ -249,7 +352,7 @@ export function resolveSummonPayment(
     }
     return {
       ok: true,
-      energySlots: [...payment.energySources],
+      energySlots: [...providedFixed],
       totalCrystalsRequired,
     };
   }
@@ -258,8 +361,45 @@ export function resolveSummonPayment(
   const autoSlots: EnergySourceSlot[] = [];
   const reserveCopy = [...player.reserve];
   const waterAmulets = player.inPlay
-    .filter((c) => c.cardId === 4)
+    .filter((c) => isSpendableEnergyContainerCard(c))
     .map((c) => ({ instanceId: c.instanceId, pool: [...c.storedEnergies] }));
+
+  // 若调用方显式指定了 anyEnergySlots（但未指定 energySources），先扣掉这些槽位
+  if (payment?.anyEnergySlots && payment.anyEnergySlots.length > 0) {
+    if (payment.anyEnergySlots.length !== remainingAny) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_PAYMENT',
+        message: `Expected ${remainingAny} any-energy slots, provided ${payment.anyEnergySlots.length}`,
+      };
+    }
+    for (const slot of payment.anyEnergySlots) {
+      if (slot.source === 'RESERVE') {
+        const idx = reserveCopy.indexOf(slot.element);
+        if (idx === -1) {
+          return {
+            ok: false,
+            errorCode: 'INSUFFICIENT_RESOURCES',
+            message: `Insufficient ${slot.element} in reserve for any-energy payment`,
+          };
+        }
+        reserveCopy.splice(idx, 1);
+      } else {
+        const amulet = waterAmulets.find((a) => a.instanceId === slot.cardInstanceId);
+        const idx = amulet ? amulet.pool.indexOf(slot.element) : -1;
+        if (!amulet || idx === -1) {
+          return {
+            ok: false,
+            errorCode: 'INSUFFICIENT_RESOURCES',
+            message: `Insufficient ${slot.element} on card ${slot.cardInstanceId} for any-energy payment`,
+          };
+        }
+        amulet.pool.splice(idx, 1);
+      }
+      autoSlots.push(slot);
+    }
+    remainingAny = 0;
+  }
 
   for (const el of ELEMENTS_ORDER) {
     let need = required[el];
@@ -289,6 +429,33 @@ export function resolveSummonPayment(
           message: `Insufficient ${el} energy to summon card`,
         };
       }
+    }
+  }
+
+  // 为剩余的任意元素费用自动选槽（优先从储备区，其次从水之护符）
+  while (remainingAny > 0) {
+    if (reserveCopy.length > 0) {
+      const el = reserveCopy.shift()!;
+      autoSlots.push({ source: 'RESERVE', element: el });
+      remainingAny -= 1;
+      continue;
+    }
+    let takenFromCard = false;
+    for (const amulet of waterAmulets) {
+      if (amulet.pool.length > 0) {
+        const el = amulet.pool.shift()!;
+        autoSlots.push({ source: 'CARD', cardInstanceId: amulet.instanceId, element: el });
+        remainingAny -= 1;
+        takenFromCard = true;
+        break;
+      }
+    }
+    if (!takenFromCard) {
+      return {
+        ok: false,
+        errorCode: 'INSUFFICIENT_RESOURCES',
+        message: 'Insufficient any energy to satisfy Nature Spirit cost',
+      };
     }
   }
 

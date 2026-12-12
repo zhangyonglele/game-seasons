@@ -5,8 +5,14 @@ import {
   type DispatchResult,
   type GameState,
 } from '@seasons/engine';
-import type { PlayerCount } from '@seasons/game-data';
-import type { GameConfig, GameDifficulty, PlayerCommand } from '@seasons/protocol';
+import type { EnchantmentId, PlayerCount } from '@seasons/game-data';
+import type {
+  EnchantmentMode,
+  ExpansionId,
+  GameConfig,
+  GameDifficulty,
+  PlayerCommand,
+} from '@seasons/protocol';
 import { create } from 'zustand';
 import type { GameClientAdapter, StructuredLogEntry } from '../adapters/GameClientAdapter';
 import { LocalHotseatAdapter } from '../adapters/LocalHotseatAdapter';
@@ -38,6 +44,10 @@ export interface LocalMatchOptions {
   hotseatPrivacyShield: boolean;
   /** 是否开启每轮手动掷骰与开局抽骰仪式（默认开启） */
   manualDiceRoll?: boolean;
+  expansions?: ExpansionId[];
+  enchantmentMode?: EnchantmentMode;
+  specifiedEnchantmentId?: EnchantmentId;
+  enableSpecialAbilityTokens?: boolean;
   seed?: number;
   initialFirstPlayerIndex?: number;
   presetDeckIndices?: number[];
@@ -199,6 +209,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         useBgaBalanceErrata: options.useBgaBalanceErrata,
         finiteEnergyPool: options.finiteEnergyPool,
         manualDiceRoll,
+        expansions: options.expansions ?? [],
+        enchantmentMode: options.enchantmentMode ?? 'RANDOM',
+        specifiedEnchantmentId: options.specifiedEnchantmentId,
+        enableSpecialAbilityTokens: options.enableSpecialAbilityTokens ?? true,
         seed,
       },
       players: activeSeats.map((s, idx) => ({

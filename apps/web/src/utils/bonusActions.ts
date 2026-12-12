@@ -59,6 +59,16 @@ export const BONUS_ACTION_META: Record<BonusActionType, BonusActionMeta> = {
       '消耗本轮季节骰的【🃏 抽牌】机会，从奥术卡兜翻开顶上 2 张力量卡牌，自选 1 张加入手牌，另一张暗置弃置。',
     accent: 'violet',
   },
+  OLAF_DRAW_CARD: {
+    type: 'OLAF_DRAW_CARD',
+    symbol: '📖',
+    label: '奥拉夫抽牌 (留/弃)',
+    shortLabel: '奥拉夫抽牌',
+    summary: '结界【奥拉夫的知识】：抽 1 张力量牌，选择加入手牌或立即弃置',
+    detail:
+      '仅在全局结界【奥拉夫的知识】生效时可用，不消耗季节骰抽牌图标；翻开牌库顶 1 张牌，可选择加入手牌或暗置弃置。',
+    accent: 'violet',
+  },
 };
 
 export interface BonusPenaltyPreview {
@@ -99,6 +109,7 @@ export function countTurnBonusUsage(
     ENHANCED_TRANSMUTATION: 0,
     INCREASE_SUMMONING_GAUGE: 0,
     ENHANCED_DRAW: 0,
+    OLAF_DRAW_CARD: 0,
   };
 
   for (const entry of logs) {
@@ -173,6 +184,13 @@ export function buildBonusActivationFeedback(
         bonusType,
         title: '🃏 强化抽牌 (2选1) 已激活',
         detail: `已翻开牌库顶 2 张力量卡牌，请选留 1 张加入手牌 · ${usageLabel}`,
+        accent: 'violet',
+      };
+    case 'OLAF_DRAW_CARD':
+      return {
+        bonusType,
+        title: '📖 奥拉夫的知识（抽 1 牌）已激活',
+        detail: `已翻开牌库顶 1 张力量卡牌，请选择加入手牌或弃置 · ${usageLabel}`,
         accent: 'violet',
       };
   }

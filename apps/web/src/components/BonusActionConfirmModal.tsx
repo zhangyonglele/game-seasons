@@ -193,15 +193,23 @@ export function BonusActionConfirmModal({
 
                 {/* 当季 4 元素单价变化预览 */}
                 <div className="space-y-1.5">
-                  <div className="text-[11px] text-slate-400 flex items-center justify-between">
+                  <div className="text-[11px] text-slate-400 flex items-center justify-between gap-2">
                     <span>当季（{SEASON_LABELS[state.board.season].zh}）每枚晶化收益预览</span>
-                    {cardTransmuteBonus > 0 && (
-                      <span className="text-emerald-300">含伊奥钱袋 +{cardTransmuteBonus}</span>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {state.board.activeEnchantmentId === 'EK_07_IOS_BOUNTY' && (
+                        <span className="text-indigo-300">含伊奥恩赐 +1</span>
+                      )}
+                      {cardTransmuteBonus > 0 && (
+                        <span className="text-emerald-300">含伊奥钱袋 +{cardTransmuteBonus}</span>
+                      )}
+                    </div>
                   </div>
                   <div className="grid grid-cols-4 gap-1.5">
                     {ELEMENTS_ORDER.map((el) => {
-                      const beforeRate = seasonChart[el] + cardTransmuteBonus + currentActionBonus;
+                      const ek07Bonus =
+                        state.board.activeEnchantmentId === 'EK_07_IOS_BOUNTY' ? 1 : 0;
+                      const beforeRate =
+                        seasonChart[el] + cardTransmuteBonus + currentActionBonus + ek07Bonus;
                       const afterRate = beforeRate + 1;
                       return (
                         <div

@@ -1,8 +1,12 @@
 import {
+  canPlayerTransmuteNow,
   createRuleContext,
   getCardActivatability,
+  getEffectiveCardId,
   getExpectedActorId,
   getReserveCapacity,
+  getSpecialAbilityTokenUsability,
+  isSpendableEnergyContainerCard,
   type CardInstance,
   type GameState,
 } from '@seasons/engine';
@@ -12,8 +16,11 @@ import {
   MAX_BONUSES_PER_GAME,
   MAX_SUMMONING_GAUGE,
   SEASONS_ORDER,
+  getCardDefinition,
+  getEnchantmentDefinition,
   getSeasonFromMonth,
   getSeasonTransmutationChart,
+  getSpecialAbilityTokenDefinition,
   type BonusActionType,
   type Season,
 } from '@seasons/game-data';
@@ -206,7 +213,9 @@ export function GameBoard({ state }: Props) {
       return;
     }
     const delayMs =
-      state.phase === 'PRELUDE_DRAFT' || state.phase === 'PRELUDE_SPLIT'
+      state.phase === 'PRELUDE_DRAFT' ||
+      state.phase === 'PRELUDE_SPLIT' ||
+      state.phase === 'PRELUDE_TOKEN_PICK'
         ? 220
         : state.phase === 'ROUND_ROLL_DICE'
           ? 780
@@ -259,14 +268,41 @@ export function GameBoard({ state }: Props) {
 
   const opponents = state.players.filter((p) => p.id !== viewerPlayer.id);
   const opponentArcanoLeechTax = opponents.reduce(
-    (sum, opp) => sum + opp.inPlay.filter((c) => c.cardId === 33).length,
+    (sum, opp) => sum + opp.inPlay.filter((c) => getEffectiveCardId(c) === 33).length,
     0,
   );
-  const isPreludePhase = state.phase === 'PRELUDE_DRAFT' || state.phase === 'PRELUDE_SPLIT';
+  const isPreludePhase =
+    state.phase === 'PRELUDE_DRAFT' ||
+    state.phase === 'PRELUDE_SPLIT' ||
+    state.phase === 'PRELUDE_TOKEN_PICK';
   const seasonMeta = SEASON_LABELS[state.board.season];
   const chart = getSeasonTransmutationChart(state.board.season);
   const reserveCap = getReserveCapacity(createRuleContext(state), viewerPlayer);
-  const handOfFortuneCount = viewerPlayer.inPlay.filter((c) => c.cardId === 20).length;
+  const handOfFortuneCount = viewerPlayer.inPlay.filter(
+    (c) => getEffectiveCardId(c) === 20,
+  ).length;
+  const activeEnchantment = state.board.activeEnchantmentId
+    ? getEnchantmentDefinition(state.board.activeEnchantmentId)
+    : null;
+  const setHoveredCard = useGameStore((s) => s.setHoveredCard);
+  const canTransmuteNow = canPlayerTransmuteNow(state, viewerPlayer);
+  const viewerTokenDef = viewerPlayer.specialAbilityTokenId
+    ? getSpecialAbilityTokenDefinition(viewerPlayer.specialAbilityTokenId)
+    : null;
+  const viewerTokenCheck = getSpecialAbilityTokenUsability(state, viewerPlayer.id);
+  const [showPrivatePeekModal, setShowPrivatePeekModal] = useState(false);
+  const [confirmingTokenUse, setConfirmingTokenUse] = useState(false);
+  const lastPeekSourceRef = useRef<string | null>(null);
+  useEffect(() => {
+    const src = viewerPlayer.privatePeek?.source ?? null;
+    if (src && src !== lastPeekSourceRef.current) {
+      setShowPrivatePeekModal(true);
+    }
+    if (!src) {
+      setShowPrivatePeekModal(false);
+    }
+    lastPeekSourceRef.current = src;
+  }, [viewerPlayer.privatePeek]);
 
   const selectedDie = state.board.currentRoundDice.find(
     (d) => d.id === viewerPlayer.selectedDieId,
@@ -353,6 +389,7 @@ export function GameBoard({ state }: Props) {
     setIsElementalAmuletMinimized(false);
     setEndTurnWarnings(null);
     setIsEndTurnWarningsMinimized(false);
+    setConfirmingTokenUse(false);
   }, [state.version]);
 
   // 监听新增奖励行动事件，给出即时横幅与局部高亮脉冲反馈（本地与联机统一生效，撤销时自动清除）
@@ -418,6 +455,8 @@ export function GameBoard({ state }: Props) {
       elementalAmuletCard !== null ||
       peekLibrary !== null ||
       endTurnWarnings !== null ||
+      confirmingTokenUse ||
+      showPrivatePeekModal ||
       privacyShieldForPlayerId !== null ||
       (topInterrupt && !botPlayerIds.has(topInterrupt.targetPlayerId)),
   );
@@ -430,6 +469,8 @@ export function GameBoard({ state }: Props) {
       (elementalAmuletCard !== null && !isElementalAmuletMinimized) ||
       (peekLibrary !== null && !isPeekLibraryMinimized) ||
       (endTurnWarnings !== null && !isEndTurnWarningsMinimized) ||
+      confirmingTokenUse ||
+      showPrivatePeekModal ||
       privacyShieldForPlayerId !== null ||
       (visibleInterrupt !== null && !isInterruptMinimized) ||
       (topInterrupt && !visibleInterrupt && !botPlayerIds.has(topInterrupt.targetPlayerId)) ||
@@ -520,7 +561,10 @@ export function GameBoard({ state }: Props) {
   );
 
   const canDieDrawNow = Boolean(
-    isViewerFreeTurn && selectedDieFace?.drawCard && !viewerPlayer.turnFlags.dieDrawUsed,
+    isViewerFreeTurn &&
+      selectedDieFace?.drawCard &&
+      !viewerPlayer.turnFlags.dieDrawUsed &&
+      !viewerPlayer.turnFlags.steadfastDieUsed,
   );
   const canEnhancedDrawNow = Boolean(
     canDieDrawNow && viewerPlayer.bonusesUsed < MAX_BONUSES_PER_GAME,
@@ -529,7 +573,7 @@ export function GameBoard({ state }: Props) {
   const spendableEnergyTotal =
     viewerPlayer.reserve.length +
     viewerPlayer.inPlay
-      .filter((c) => c.cardId === 4)
+      .filter((c) => isSpendableEnergyContainerCard(c))
       .reduce((sum, c) => sum + c.storedEnergies.length, 0);
 
   const turnBonusCounts = useMemo(
@@ -605,10 +649,20 @@ export function GameBoard({ state }: Props) {
     }
     if (guardMinimizedAction()) return;
     const warnings: string[] = [];
-    if (selectedDieFace && selectedDieFace.summonGauge > 0 && !viewerPlayer.turnFlags.dieStarUsed) {
+    if (
+      selectedDieFace &&
+      selectedDieFace.summonGauge > 0 &&
+      !viewerPlayer.turnFlags.dieStarUsed &&
+      !viewerPlayer.turnFlags.steadfastDieUsed
+    ) {
       warnings.push('本轮季节骰上的【★ 召唤等级 +1】尚未使用');
     }
-    if (selectedDieFace && selectedDieFace.drawCard && !viewerPlayer.turnFlags.dieDrawUsed) {
+    if (
+      selectedDieFace &&
+      selectedDieFace.drawCard &&
+      !viewerPlayer.turnFlags.dieDrawUsed &&
+      !viewerPlayer.turnFlags.steadfastDieUsed
+    ) {
       warnings.push('本轮季节骰上的【🃏 抽 1 张牌】尚未使用');
     }
     if (isEnhancedTransmuteActive && spendableEnergyTotal > 0 && !hasTransmutedThisRound) {
@@ -782,14 +836,23 @@ export function GameBoard({ state }: Props) {
                   : ''
             }`}
             title={
-              isEnhancedTransmuteActive
-                ? `当季基础晶化汇率 + 本回合强化晶化 (+${enhancedTransmuteStacks}/枚)`
+              isEnhancedTransmuteActive || state.board.activeEnchantmentId === 'EK_07_IOS_BOUNTY'
+                ? `当季基础晶化汇率${
+                    state.board.activeEnchantmentId === 'EK_07_IOS_BOUNTY'
+                      ? ' + 伊奥的恩赐 (+1/枚)'
+                      : ''
+                  }${
+                    isEnhancedTransmuteActive
+                      ? ` + 本回合强化晶化 (+${enhancedTransmuteStacks}/枚)`
+                      : ''
+                  }`
                 : '当季晶化转化谱（1 / 2 / 3 水晶）'
             }
           >
             <span className="text-slate-400 hidden xl:inline">汇率:</span>
             {ELEMENTS_ORDER.map((el) => {
-              const rate = chart[el] + enhancedTransmuteStacks;
+              const ek07Bonus = state.board.activeEnchantmentId === 'EK_07_IOS_BOUNTY' ? 1 : 0;
+              const rate = chart[el] + enhancedTransmuteStacks + ek07Bonus;
               return (
                 <span key={el} className="inline-flex items-center gap-0.5">
                   <ElementIcon element={el} size="xs" />
@@ -959,6 +1022,72 @@ export function GameBoard({ state }: Props) {
           </div>
         )}
 
+      {/* 扩展 1 全局结界与命运视野常驻信息条 */}
+      {!isPreludePhase && activeEnchantment && (
+        <div className="relative z-[1] px-4 py-1.5 bg-violet-950/55 border-b border-violet-500/35 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="px-2 py-0.5 rounded-md bg-violet-500/25 border border-violet-400/50 text-[11px] font-extrabold text-violet-200 shrink-0">
+              全局结界 #{activeEnchantment.numberInSet} · {activeEnchantment.nameZh}
+            </span>
+            <span className="text-[11px] text-violet-100/90 truncate" title={activeEnchantment.summaryZh}>
+              {activeEnchantment.summaryZh}
+            </span>
+          </div>
+
+          {state.board.activeEnchantmentId === 'EK_10_VISION_OF_DESTINY' && (() => {
+            const topCard = state.drawPile[state.drawPile.length - 1];
+            const secondCard = state.drawPile[state.drawPile.length - 2];
+            const canDiscardTop =
+              isViewerFreeTurn &&
+              viewerPlayer.turnFlags.mandatoryDieResolved &&
+              !viewerPlayer.turnFlags.visionDiscardUsedThisTurn &&
+              viewerPlayer.crystals >= 5 &&
+              Boolean(topCard && topCard.cardId > 0);
+            return (
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-[10px] font-bold text-amber-200/90">牌库顶明置：</span>
+                {topCard && topCard.cardId > 0 && (
+                  <button
+                    type="button"
+                    onMouseEnter={() => setHoveredCard({ cardId: topCard.cardId, instance: topCard })}
+                    onMouseLeave={() => setHoveredCard(null)}
+                    className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-[11px] font-bold text-amber-100 cursor-pointer"
+                  >
+                    ① 顶：{getCardDefinition(topCard.cardId).nameZh}
+                  </button>
+                )}
+                {secondCard && secondCard.cardId > 0 && (
+                  <button
+                    type="button"
+                    onMouseEnter={() =>
+                      setHoveredCard({ cardId: secondCard.cardId, instance: secondCard })
+                    }
+                    onMouseLeave={() => setHoveredCard(null)}
+                    className="px-2 py-0.5 rounded-md bg-slate-800/80 border border-slate-600/70 text-[11px] font-semibold text-slate-200 cursor-pointer"
+                  >
+                    ② 次：{getCardDefinition(secondCard.cardId).nameZh}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={!canDiscardTop}
+                  onClick={() =>
+                    sendCommand({
+                      playerId: viewerPlayer.id,
+                      type: 'USE_ENCHANTMENT_ACTION',
+                      action: 'VISION_DISCARD_TOP',
+                    })
+                  }
+                  className="px-2.5 py-0.5 rounded-md text-[11px] font-extrabold bg-fuchsia-500/25 hover:bg-fuchsia-500/35 border border-fuchsia-400/60 text-fuchsia-100 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  付 5 水晶弃顶牌
+                </button>
+              </div>
+            );
+          })()}
+        </div>
+      )}
+
       {/* ==================== 主体：序章轮抽/分堆 或 锦标赛四象限桌面 ==================== */}
       {isPreludePhase ? (
         <div className="relative z-[1] flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -1010,6 +1139,23 @@ export function GameBoard({ state }: Props) {
                       <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${COLOR_DOT[opp.color]}`} />
                       <span className="text-sm font-bold text-white truncate">{opp.name}</span>
                       {botPlayerIds.has(opp.id) && <Bot className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
+                      {opp.specialAbilityTokenId && (() => {
+                        const tdef = getSpecialAbilityTokenDefinition(opp.specialAbilityTokenId);
+                        return (
+                          <span
+                            title={`能力标记 #${tdef.tokenNumber}：${tdef.summaryZh}（${opp.specialAbilityTokenUsed ? '已使用翻面' : tdef.isPermanentPassive ? '永久常时' : '未使用'}）`}
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold border shrink-0 ${
+                              tdef.isPermanentPassive
+                                ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                                : opp.specialAbilityTokenUsed
+                                  ? 'bg-slate-800 border-slate-600 text-slate-400 line-through'
+                                  : 'bg-violet-500/20 border-violet-400/50 text-violet-200'
+                            }`}
+                          >
+                            标记#{tdef.tokenNumber}
+                          </span>
+                        );
+                      })()}
                       {isOnlineMatch && !botPlayerIds.has(opp.id) && oppNetwork && (
                         <span
                           title={oppNetwork.isOnline ? '在线' : '已掉线（保护中）'}
@@ -1395,7 +1541,7 @@ export function GameBoard({ state }: Props) {
             {/* 左：个人面板（水晶、储备槽、召唤轨、4项奖励） */}
             <div
               data-tutorial-target="player-panel"
-              className="col-span-4 xl:col-span-3 flex flex-col justify-between bg-slate-900/80 border border-slate-800 rounded-2xl p-3 overflow-hidden"
+              className="col-span-4 xl:col-span-3 flex flex-col justify-between bg-slate-900/80 border border-slate-800 rounded-2xl p-3 overflow-y-auto"
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
@@ -1660,7 +1806,8 @@ export function GameBoard({ state }: Props) {
                       !isViewerFreeTurn ||
                       viewerPlayer.bonusesUsed >= 3 ||
                       !selectedDieFace?.drawCard ||
-                      viewerPlayer.turnFlags.dieDrawUsed
+                      viewerPlayer.turnFlags.dieDrawUsed ||
+                      viewerPlayer.turnFlags.steadfastDieUsed
                     }
                     onClick={() => {
                       openBonusConfirm('ENHANCED_DRAW');
@@ -1683,7 +1830,81 @@ export function GameBoard({ state }: Props) {
                       </span>
                     )}
                   </button>
+                  {state.board.activeEnchantmentId === 'EK_08_OLAFS_KNOWLEDGE' && (
+                    <button
+                      type="button"
+                      disabled={
+                        !isViewerFreeTurn ||
+                        viewerPlayer.bonusesUsed >= 3 ||
+                        state.drawPile.length + state.discardPile.length === 0
+                      }
+                      onClick={() => openBonusConfirm('OLAF_DRAW_CARD')}
+                      title="结界【奥拉夫的知识】第 5 项奖励行动：抽 1 张牌，选留或弃置"
+                      className={`col-span-2 px-2 py-1 rounded-lg text-[10px] font-semibold border transition-all flex items-center justify-between gap-1 cursor-pointer disabled:cursor-not-allowed ${
+                        turnBonusCounts.OLAF_DRAW_CARD > 0
+                          ? 'bg-violet-500/20 border-violet-400/75 text-violet-100 disabled:opacity-70'
+                          : 'bg-violet-950/50 border-violet-500/50 text-violet-100 hover:border-amber-400/70 disabled:opacity-35'
+                      }`}
+                    >
+                      <span className="truncate">📖 奥拉夫抽牌 (抽1留/弃)</span>
+                      {turnBonusCounts.OLAF_DRAW_CARD > 0 && (
+                        <span className="shrink-0 px-1 rounded bg-violet-400/30 text-violet-100 text-[9px] font-extrabold">
+                          ✓+{turnBonusCounts.OLAF_DRAW_CARD}
+                        </span>
+                      )}
+                    </button>
+                  )}
                 </div>
+
+                {/* 扩展 1：个人特殊能力标记槽位 */}
+                {viewerTokenDef && (
+                  <div className="mt-1.5 pt-1.5 border-t border-slate-800/90 flex items-center justify-between gap-1.5">
+                    <button
+                      type="button"
+                      disabled={!isViewerFreeTurn || !viewerTokenCheck.canUse}
+                      onClick={() => {
+                        if (guardMinimizedAction()) return;
+                        setConfirmingTokenUse(true);
+                      }}
+                      title={
+                        isViewerFreeTurn && viewerTokenCheck.canUse
+                          ? `点击发动能力标记 #${viewerTokenDef.tokenNumber}：${viewerTokenDef.summaryZh}`
+                          : `${viewerTokenDef.summaryZh}（${!viewerTokenCheck.canUse ? viewerTokenCheck.reason : '当前非本人自由行动阶段'}）`
+                      }
+                      className={`w-full px-2 py-1 rounded-lg text-[10px] font-bold border flex items-center justify-between gap-1.5 transition-all cursor-pointer disabled:cursor-not-allowed ${
+                        viewerTokenDef.isPermanentPassive
+                          ? 'bg-emerald-950/60 border-emerald-400/50 text-emerald-200'
+                          : viewerPlayer.specialAbilityTokenUsed
+                            ? 'bg-slate-900/70 border-slate-700 text-slate-400'
+                            : isViewerFreeTurn && viewerTokenCheck.canUse
+                              ? 'bg-gradient-to-r from-violet-500/25 to-amber-500/25 border-amber-400 text-amber-100 hover:brightness-115 shadow-sm shadow-amber-500/15'
+                              : 'bg-slate-800/70 border-slate-700 text-slate-400 opacity-65'
+                      }`}
+                    >
+                      <span className="truncate">
+                        ✦ 标记#{viewerTokenDef.tokenNumber}：{viewerTokenDef.summaryZh}
+                      </span>
+                      <span className="shrink-0 px-1 rounded bg-slate-950/60 text-[9px]">
+                        {viewerTokenDef.isPermanentPassive
+                          ? '常时'
+                          : viewerPlayer.specialAbilityTokenUsed
+                            ? `已用 (${typeof viewerTokenDef.prestigeModifier === 'number' && viewerTokenDef.prestigeModifier >= 0 ? '+' : ''}${viewerTokenDef.prestigeModifier}分)`
+                            : '发动'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
+                {viewerPlayer.privatePeek && (
+                  <button
+                    type="button"
+                    onClick={() => setShowPrivatePeekModal(true)}
+                    className="mt-1.5 w-full px-2 py-1 rounded-lg text-[10px] font-bold bg-sky-500/20 border border-sky-400/50 text-sky-100 hover:bg-sky-500/30 flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Eye className="w-3 h-3" />
+                    查看本回合私密检视 ({viewerPlayer.privatePeek.cards.length} 张)
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1778,7 +1999,8 @@ export function GameBoard({ state }: Props) {
                     disabled={
                       !isViewerFreeTurn ||
                       !selectedDieFace?.summonGauge ||
-                      viewerPlayer.turnFlags.dieStarUsed
+                      viewerPlayer.turnFlags.dieStarUsed ||
+                      viewerPlayer.turnFlags.steadfastDieUsed
                     }
                     onClick={() => {
                       if (guardMinimizedAction()) return;
@@ -1787,7 +2009,8 @@ export function GameBoard({ state }: Props) {
                     className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-bold border text-left transition-all cursor-pointer disabled:cursor-not-allowed ${
                       isViewerFreeTurn &&
                       selectedDieFace?.summonGauge &&
-                      !viewerPlayer.turnFlags.dieStarUsed
+                      !viewerPlayer.turnFlags.dieStarUsed &&
+                      !viewerPlayer.turnFlags.steadfastDieUsed
                         ? 'bg-yellow-500/20 border-yellow-400 text-yellow-200 hover:bg-yellow-500/30'
                         : 'bg-slate-800/70 border-slate-700 text-slate-500 opacity-50'
                     }`}
@@ -1800,7 +2023,8 @@ export function GameBoard({ state }: Props) {
                     disabled={
                       !isViewerFreeTurn ||
                       !selectedDieFace?.drawCard ||
-                      viewerPlayer.turnFlags.dieDrawUsed
+                      viewerPlayer.turnFlags.dieDrawUsed ||
+                      viewerPlayer.turnFlags.steadfastDieUsed
                     }
                     onClick={() => {
                       if (guardMinimizedAction()) return;
@@ -1809,7 +2033,8 @@ export function GameBoard({ state }: Props) {
                     className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-bold border text-left transition-all cursor-pointer disabled:cursor-not-allowed ${
                       isViewerFreeTurn &&
                       selectedDieFace?.drawCard &&
-                      !viewerPlayer.turnFlags.dieDrawUsed
+                      !viewerPlayer.turnFlags.dieDrawUsed &&
+                      !viewerPlayer.turnFlags.steadfastDieUsed
                         ? 'bg-violet-500/20 border-violet-400 text-violet-200 hover:bg-violet-500/30'
                         : 'bg-slate-800/70 border-slate-700 text-slate-500 opacity-50'
                     }`}
@@ -1825,7 +2050,7 @@ export function GameBoard({ state }: Props) {
                   data-tutorial-target="transmute-btn"
                   disabled={
                     !isViewerFreeTurn ||
-                    !viewerPlayer.turnFlags.canTransmuteThisTurn ||
+                    !canTransmuteNow ||
                     spendableEnergyTotal === 0
                   }
                   onClick={() => {
@@ -1839,7 +2064,7 @@ export function GameBoard({ state }: Props) {
                   }}
                   className={`w-full py-2 px-2 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:cursor-not-allowed ${
                     isViewerFreeTurn &&
-                    viewerPlayer.turnFlags.canTransmuteThisTurn &&
+                    canTransmuteNow &&
                     spendableEnergyTotal > 0
                       ? isEnhancedTransmuteActive
                         ? 'bg-gradient-to-r from-fuchsia-500/35 via-pink-500/30 to-amber-500/30 border-fuchsia-300 text-white hover:brightness-115 bonus-transmute-glow'
@@ -2319,6 +2544,122 @@ export function GameBoard({ state }: Props) {
           >
             我已就位，显示桌面
           </button>
+        </div>
+      )}
+
+      {/* 扩展 1：发动个人特殊能力标记二次确认弹窗 */}
+      {confirmingTokenUse && viewerTokenDef && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setConfirmingTokenUse(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-amber-400/45 bg-slate-900 p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-amber-200">
+                发动能力标记 #{viewerTokenDef.tokenNumber}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setConfirmingTokenUse(false)}
+                className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-sm text-white leading-relaxed">{viewerTokenDef.summaryZh}</p>
+            <div className="rounded-xl bg-amber-500/10 border border-amber-400/30 p-3 text-xs text-amber-200">
+              本局仅可使用 <strong>1 次</strong>；发动后标记翻面，终局声望修正为：
+              <strong>
+                {typeof viewerTokenDef.prestigeModifier === 'number'
+                  ? `${viewerTokenDef.prestigeModifier >= 0 ? '+' : ''}${viewerTokenDef.prestigeModifier} 声望`
+                  : '常时生效'}
+              </strong>
+            </div>
+            <div className="flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setConfirmingTokenUse(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmingTokenUse(false);
+                  sendCommand({
+                    playerId: viewerPlayer.id,
+                    type: 'USE_SPECIAL_ABILITY_TOKEN',
+                  });
+                }}
+                className="px-5 py-2 rounded-xl text-xs font-extrabold bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 hover:brightness-110 cursor-pointer"
+              >
+                确认发动
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 扩展 1：私密检视弹窗（#57 艾奥里斯雕像 / SAT_11 偷看对手手牌） */}
+      {showPrivatePeekModal && viewerPlayer.privatePeek && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowPrivatePeekModal(false)}
+        >
+          <div
+            className="w-full max-w-3xl max-h-[85vh] overflow-y-auto rounded-2xl border border-sky-400/45 bg-slate-900 p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-extrabold text-sky-200 flex items-center gap-2">
+                <Eye className="w-4 h-4" />
+                {viewerPlayer.privatePeek.title}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowPrivatePeekModal(false)}
+                className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {viewerPlayer.privatePeek.cards.length === 0 ? (
+              <p className="text-sm text-slate-400 text-center py-6">当前无可检视的卡牌。</p>
+            ) : (
+              <div className="flex flex-wrap justify-center gap-3">
+                {viewerPlayer.privatePeek.cards.map((entry) => {
+                  const ownerName = entry.ownerId
+                    ? state.players.find((p) => p.id === entry.ownerId)?.name
+                    : undefined;
+                  return (
+                    <div key={entry.cardInstanceId} className="flex flex-col items-center gap-1">
+                      {ownerName && (
+                        <span className="text-[11px] font-bold text-amber-200">{ownerName}</span>
+                      )}
+                      <PowerCard
+                        cardId={entry.cardId}
+                        playerCount={state.config.playerCount}
+                        useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowPrivatePeekModal(false)}
+                className="px-5 py-2 rounded-xl text-xs font-extrabold bg-sky-500 text-slate-950 hover:bg-sky-400 cursor-pointer"
+              >
+                收起（本回合可随时重看）
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
