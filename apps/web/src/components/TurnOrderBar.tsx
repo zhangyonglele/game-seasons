@@ -1,5 +1,6 @@
 import type { GamePhase } from '@seasons/protocol';
 import { Bot, Check, ChevronDown, ChevronRight, Crown, Sparkles } from 'lucide-react';
+import { memo } from 'react';
 import { getTurnOrderTooltip, type PlayerTurnOrderEntry } from '../utils/turnOrder';
 
 const PLAYER_COLOR_DOT: Record<string, string> = {
@@ -26,7 +27,7 @@ export interface PlayerOrderBadgeProps {
 /**
  * 紧凑玩家执行位次角标（用于左侧对手席、底部己方面板及序章玩家标签）。
  */
-export function PlayerOrderBadge({
+export const PlayerOrderBadge = memo(function PlayerOrderBadge({
   entry,
   totalPlayers,
   phase,
@@ -76,7 +77,7 @@ export function PlayerOrderBadge({
       )}
     </span>
   );
-}
+});
 
 export interface TurnOrderBarProps {
   entries: readonly PlayerTurnOrderEntry[];
@@ -97,7 +98,7 @@ export interface TurnOrderBarProps {
  * 支持顶部横向条与游戏主区域左侧纵置顺位轨，完整呈现 #1 -> #2 -> #3 -> #4 顺时针执行链、
  * 起始玩家皇冠、当前行动/中断高亮、已完成勾选与“我”的标识。
  */
-export function TurnOrderBar({
+export const TurnOrderBar = memo(function TurnOrderBar({
   entries,
   viewerPlayerId,
   botPlayerIds,
@@ -359,4 +360,4 @@ export function TurnOrderBar({
       })}
     </div>
   );
-}
+});

@@ -1,6 +1,7 @@
 import type { ElementType } from '@seasons/game-data';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { computeCrystalShardCount } from '../utils/gameVfxEvents';
+import { createAnchorTracker, subscribeVfxFrame } from '../utils/vfxRuntime';
 import {
   playCrystalTick,
   playDiceResourceBurst,
@@ -84,19 +85,8 @@ function quadBezier(p0: number, p1: number, p2: number, t: number): number {
   return u * u * p0 + 2 * u * t * p1 + t * t * p2;
 }
 
-function queryCenter(selector: string): Point2D | null {
-  if (typeof document === 'undefined') return null;
-  const el = document.querySelector<HTMLElement>(selector);
-  if (!el) return null;
-  const r = el.getBoundingClientRect();
-  if (r.width === 0 && r.height === 0) return null;
-  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-}
-
-/** 多面体紫晶 SVG（与晶化动效同源视觉语言） */
-function DieCrystalSvg({ size }: { size: number }) {
-  const uid = useId();
-  const gradId = `${uid}-dc-grad`;
+/** 多面体紫晶 SVG（复用父层共享渐变 ID） */
+function DieCrystalSvg({ size, gradId }: { size: number; gradId: string }) {
   return (
     <svg
       width={size}
@@ -106,13 +96,6 @@ function DieCrystalSvg({ size }: { size: number }) {
       aria-hidden="true"
       className="overflow-visible"
     >
-      <defs>
-        <linearGradient id={gradId} x1="4" y1="2" x2="24" y2="34" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#fef08a" />
-          <stop offset="40%" stopColor="#e879f9" />
-          <stop offset="100%" stopColor="#9333ea" />
-        </linearGradient>
-      </defs>
       <polygon
         points="14,1 25,13 14,35 3,13"
         fill={`url(#${gradId})`}
@@ -252,21 +235,28 @@ function SingleDiceResourceEffect({
   onCompleteRef.current = onComplete;
 
   useEffect(() => {
-    let rafId = 0;
+    let startRafId = 0;
+    let unsubscribeFrame: (() => void) | null = null;
     let delayTimer = 0;
     let cancelled = false;
+    const tracker = createAnchorTracker();
 
     const startAnimation = () => {
       if (cancelled) return;
 
       const winW = window.innerWidth;
       const winH = window.innerHeight;
+      const dieSelector = `[data-player-die-anchor="${item.playerId}"]`;
+      const oppSelector = `[data-opponent-id="${item.playerId}"]`;
+      const reserveSelector = `[data-reserve-anchor="${item.playerId}"]`;
+      const crystalSelector = `[data-crystal-anchor="${item.playerId}"]`;
+      const gaugeSelector = `[data-gauge-anchor="${item.playerId}"]`;
 
       const measureOrigin = (): Point2D => {
-        const live = queryCenter(`[data-player-die-anchor="${item.playerId}"]`);
+        const live = tracker.getCenter(dieSelector);
         if (live) return live;
         if (item.isOpponent) {
-          const opp = queryCenter(`[data-opponent-id="${item.playerId}"]`);
+          const opp = tracker.getCenter(oppSelector);
           return opp ? { x: opp.x + 65, y: opp.y } : { x: 215, y: 180 };
         }
         return { x: winW * 0.78, y: winH - 190 };
@@ -274,12 +264,12 @@ function SingleDiceResourceEffect({
 
       const measureReserveSlot = (slotIdx: number | null, fallbackIndex: number): Point2D => {
         if (slotIdx !== null) {
-          const exact = queryCenter(
+          const exact = tracker.getCenter(
             `[data-reserve-anchor="${item.playerId}"] [data-reserve-slot-index="${slotIdx}"]`,
           );
           if (exact) return exact;
         }
-        const reserveCenter = queryCenter(`[data-reserve-anchor="${item.playerId}"]`);
+        const reserveCenter = tracker.getCenter(reserveSelector);
         if (reserveCenter) {
           return {
             x: reserveCenter.x + (fallbackIndex - (item.energies.length - 1) / 2) * 14,
@@ -292,7 +282,7 @@ function SingleDiceResourceEffect({
       };
 
       const measureCrystalTarget = (): Point2D => {
-        const live = queryCenter(`[data-crystal-anchor="${item.playerId}"]`);
+        const live = tracker.getCenter(crystalSelector);
         if (live) return live;
         return item.isOpponent
           ? { x: 220, y: 112 }
@@ -300,7 +290,7 @@ function SingleDiceResourceEffect({
       };
 
       const measureGaugeTarget = (): Point2D => {
-        const live = queryCenter(`[data-gauge-anchor="${item.playerId}"]`);
+        const live = tracker.getCenter(gaugeSelector);
         if (live) return live;
         return item.isOpponent
           ? { x: 75, y: 140 }
@@ -608,9 +598,9 @@ function SingleDiceResourceEffect({
           }
         }
 
-        if (rawT < 1) {
-          rafId = window.requestAnimationFrame(tick);
-        } else {
+        if (rawT >= 1) {
+          unsubscribeFrame?.();
+          unsubscribeFrame = null;
           // 兜底确保所有回调均已触发
           for (let i = 0; i < item.energies.length; i++) {
             notifyEnergyLand(i);
@@ -627,24 +617,28 @@ function SingleDiceResourceEffect({
         }
       };
 
-      rafId = window.requestAnimationFrame(tick);
+      unsubscribeFrame = subscribeVfxFrame(tick);
     };
 
     if (item.delayMs > 0) {
       delayTimer = window.setTimeout(() => {
-        rafId = window.requestAnimationFrame(startAnimation);
+        startRafId = window.requestAnimationFrame(startAnimation);
       }, item.delayMs);
     } else {
-      rafId = window.requestAnimationFrame(startAnimation);
+      startRafId = window.requestAnimationFrame(startAnimation);
     }
 
     return () => {
       cancelled = true;
       if (delayTimer) window.clearTimeout(delayTimer);
-      window.cancelAnimationFrame(rafId);
+      window.cancelAnimationFrame(startRafId);
+      unsubscribeFrame?.();
+      tracker.clear();
     };
   }, [item, shardCount, energySpecs, shardSpecs, burstSparks]);
 
+  const sharedUid = useId();
+  const crystalGradId = `${sharedUid}-dc-grad`;
   const primaryTint =
     item.kind === 'STAR'
       ? { main: '#fbbf24', glow: 'rgba(251, 191, 36, 0.9)', light: '#fef08a' }
@@ -655,8 +649,19 @@ function SingleDiceResourceEffect({
   return (
     <div
       className="fixed inset-0 pointer-events-none z-[68]"
-      style={{ visibility: visible ? 'visible' : 'hidden' }}
+      style={{ visibility: visible ? 'visible' : 'hidden', contain: 'layout style' }}
     >
+      {shardCount > 0 && (
+        <svg width="0" height="0" className="absolute" aria-hidden="true">
+          <defs>
+            <linearGradient id={crystalGradId} x1="4" y1="2" x2="24" y2="34" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#fef08a" />
+              <stop offset="40%" stopColor="#e879f9" />
+              <stop offset="100%" stopColor="#9333ea" />
+            </linearGradient>
+          </defs>
+        </svg>
+      )}
       {/* 骰面觉醒光爆 */}
       <div
         ref={burstFlashRef}
@@ -664,8 +669,7 @@ function SingleDiceResourceEffect({
         style={{
           width: item.isOpponent ? 54 : 96,
           height: item.isOpponent ? 54 : 96,
-          background: `radial-gradient(circle, rgba(255,255,255,0.95) 0%, ${primaryTint.light}cc 32%, ${primaryTint.main}55 62%, transparent 78%)`,
-          filter: 'blur(3px)',
+          background: `radial-gradient(circle, rgba(255,255,255,0.95) 0%, ${primaryTint.light}cc 32%, ${primaryTint.main}55 62%, transparent 80%)`,
         }}
       />
 
@@ -716,7 +720,6 @@ function SingleDiceResourceEffect({
                 height: trailSize,
                 background: colors.main,
                 boxShadow: `0 0 12px ${colors.glow}`,
-                filter: 'blur(1px)',
               }}
             />
             <div
@@ -729,7 +732,6 @@ function SingleDiceResourceEffect({
                 height: trailSize + 2,
                 background: colors.light,
                 boxShadow: `0 0 14px ${colors.glow}`,
-                filter: 'blur(0.5px)',
               }}
             />
             <div
@@ -765,7 +767,7 @@ function SingleDiceResourceEffect({
               'drop-shadow(0 0 10px rgba(253,224,71,0.75)) drop-shadow(0 0 14px rgba(232,121,249,0.9))',
           }}
         >
-          <DieCrystalSvg size={item.isOpponent ? 14 : 20} />
+          <DieCrystalSvg size={item.isOpponent ? 14 : 20} gradId={crystalGradId} />
         </div>
       ))}
 
@@ -780,7 +782,6 @@ function SingleDiceResourceEffect({
               height: item.isOpponent ? 10 : 16,
               background: '#f59e0b',
               boxShadow: '0 0 14px rgba(251, 191, 36, 0.9)',
-              filter: 'blur(1px)',
             }}
           />
           <div
@@ -812,7 +813,7 @@ function SingleDiceResourceEffect({
         className="fixed top-0 left-0 opacity-0 will-change-transform"
       >
         <div
-          className={`inline-flex items-center gap-1.5 rounded-full border shadow-2xl backdrop-blur-md whitespace-nowrap ${
+          className={`inline-flex items-center gap-1.5 rounded-full border shadow-2xl whitespace-nowrap ${
             item.isOpponent ? 'px-2 py-0.5 text-[10px]' : 'px-3 py-1 text-xs'
           } ${
             item.kind === 'STAR'
@@ -856,7 +857,7 @@ function SingleDiceResourceEffect({
  * 季节骰资源获取动效浮层（60fps GPU 合成）：
  * 骰面觉醒光爆 → 元素球/紫晶碎片/召唤星辰沿高抛弧线飞向储备槽、水晶徽章与召唤等级条 → 落地入槽脉冲与 +N 浮字。
  */
-export function DiceResourceVfxLayer({
+export const DiceResourceVfxLayer = memo(function DiceResourceVfxLayer({
   effects,
   reservePulses,
   gaugePulses,
@@ -929,4 +930,4 @@ export function DiceResourceVfxLayer({
       ))}
     </>
   );
-}
+});

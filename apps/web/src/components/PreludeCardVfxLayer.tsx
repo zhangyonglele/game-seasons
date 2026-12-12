@@ -1,6 +1,6 @@
 import type { CardInstance } from '@seasons/engine';
 import { getCardDefinition, type PlayerCount, type Season } from '@seasons/game-data';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   playCardDealFlutter,
   playCardFlipReveal,
@@ -8,6 +8,7 @@ import {
   playCardPackPass,
 } from '../utils/cardSound';
 import type { BucketTheme } from '../utils/preludeVfx';
+import { createAnchorTracker, subscribeVfxFrame } from '../utils/vfxRuntime';
 import { CardBackView } from './CardBackView';
 import type { SimpleRect } from './CardDrawFlightLayer';
 import { PowerCard } from './PowerCard';
@@ -96,15 +97,6 @@ function rectCenter(r: SimpleRect): { x: number; y: number } {
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 }
 
-function querySelectorRect(selector?: string): SimpleRect | null {
-  if (!selector || typeof document === 'undefined') return null;
-  const el = document.querySelector<HTMLElement>(selector);
-  if (!el) return null;
-  const r = el.getBoundingClientRect();
-  if (r.width === 0 && r.height === 0) return null;
-  return { left: r.left, top: r.top, width: r.width, height: r.height };
-}
-
 function getDuration(kind: PreludeFlightKind): number {
   switch (kind) {
     case 'PACK_DEAL_IN':
@@ -150,11 +142,13 @@ function SinglePreludeFlight({
   const isItem = def.category === 'ITEM';
 
   useEffect(() => {
-    let rafId = 0;
+    let startRafId = 0;
+    let unsubscribeFrame: (() => void) | null = null;
     let delayTimer = 0;
     let cancelled = false;
     let flipSoundPlayed = false;
     let lastEndRect: SimpleRect | null = null;
+    const tracker = createAnchorTracker();
 
     const startAnimation = () => {
       if (cancelled) return;
@@ -171,12 +165,14 @@ function SinglePreludeFlight({
       const centeredIndex = flight.staggerIndex - (flight.batchSize - 1) / 2;
 
       const measureEndRect = (): SimpleRect => {
-        const primary = querySelectorRect(flight.targetSelector);
+        const primary = flight.targetSelector ? tracker.getRect(flight.targetSelector) : null;
         if (primary) {
           lastEndRect = primary;
           return primary;
         }
-        const fallback = querySelectorRect(flight.fallbackTargetSelector);
+        const fallback = flight.fallbackTargetSelector
+          ? tracker.getRect(flight.fallbackTargetSelector)
+          : null;
         if (fallback) {
           lastEndRect = fallback;
           return fallback;
@@ -376,9 +372,9 @@ function SinglePreludeFlight({
           glintRef.current.style.opacity = glintOpacity.toFixed(3);
         }
 
-        if (rawT < 1) {
-          rafId = window.requestAnimationFrame(tick);
-        } else {
+        if (rawT >= 1) {
+          unsubscribeFrame?.();
+          unsubscribeFrame = null;
           if (!flight.muteAudio) {
             if (flight.kind === 'PICK_TO_DRAFTED') {
               playCardHandLand(soundEnabledRef.current);
@@ -393,19 +389,21 @@ function SinglePreludeFlight({
         }
       };
 
-      rafId = window.requestAnimationFrame(tick);
+      unsubscribeFrame = subscribeVfxFrame(tick);
     };
 
     if (flight.delayMs > 0) {
       delayTimer = window.setTimeout(startAnimation, flight.delayMs);
     } else {
-      rafId = window.requestAnimationFrame(startAnimation);
+      startRafId = window.requestAnimationFrame(startAnimation);
     }
 
     return () => {
       cancelled = true;
       window.clearTimeout(delayTimer);
-      window.cancelAnimationFrame(rafId);
+      window.cancelAnimationFrame(startRafId);
+      unsubscribeFrame?.();
+      tracker.clear();
     };
   }, [flight]);
 
@@ -421,7 +419,7 @@ function SinglePreludeFlight({
   return (
     <div
       className="fixed inset-0 pointer-events-none z-[65]"
-      style={{ visibility: visible ? 'visible' : 'hidden' }}
+      style={{ visibility: visible ? 'visible' : 'hidden', contain: 'layout style' }}
     >
       <div
         ref={moveRef}
@@ -501,7 +499,7 @@ function SinglePreludeFlight({
  * - 剩余牌包翻背聚拢并顺时针传给下家（PACK_PASS_OUT）
  * - 三年藏书分堆 / 退回 / 一键均分弧线飞行（SPLIT_MOVE）
  */
-export function PreludeCardVfxLayer({
+export const PreludeCardVfxLayer = memo(function PreludeCardVfxLayer({
   flights,
   season,
   playerCount,
@@ -526,4 +524,4 @@ export function PreludeCardVfxLayer({
       ))}
     </>
   );
-}
+});

@@ -26,38 +26,43 @@
   background: rgba(148, 163, 184, 0.55);
 }
 
-@keyframes pulse-glow-gold {
+@keyframes pulse-opacity-soft {
   0%,
   100% {
-    box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.7), 0 0 14px rgba(251, 191, 36, 0.35);
+    opacity: 0.35;
   }
   50% {
-    box-shadow: 0 0 0 2px rgba(251, 191, 36, 1), 0 0 22px rgba(251, 191, 36, 0.65);
+    opacity: 1;
   }
 }
 
 .card-actionable-glow {
-  animation: pulse-glow-gold 2s ease-in-out infinite;
+  box-shadow:
+    0 0 0 2px rgba(251, 191, 36, 0.72),
+    0 0 14px rgba(251, 191, 36, 0.36);
 }
 
-@keyframes pulse-dice-aura {
-  0%,
-  100% {
-    box-shadow:
-      0 0 20px 2px rgba(251, 191, 36, 0.32),
-      inset 0 0 14px rgba(253, 224, 71, 0.16);
-    border: 1.5px solid rgba(251, 191, 36, 0.45);
-  }
-  50% {
-    box-shadow:
-      0 0 34px 6px rgba(251, 191, 36, 0.58),
-      inset 0 0 20px rgba(253, 224, 71, 0.28);
-    border: 1.5px solid rgba(253, 224, 71, 0.85);
-  }
+.card-actionable-glow::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 0 0 2px rgba(251, 191, 36, 0.98),
+    0 0 22px rgba(251, 191, 36, 0.65),
+    inset 0 0 0 1px rgba(253, 224, 71, 0.75);
+  animation: pulse-opacity-soft 2s ease-in-out infinite;
+  will-change: opacity;
 }
 
 .dice-actionable-aura {
-  animation: pulse-dice-aura 2.2s ease-in-out infinite;
+  box-shadow:
+    0 0 34px 6px rgba(251, 191, 36, 0.58),
+    inset 0 0 20px rgba(253, 224, 71, 0.28);
+  border: 1.5px solid rgba(253, 224, 71, 0.85);
+  animation: pulse-opacity-soft 2.2s ease-in-out infinite;
+  will-change: opacity;
 }
 
 /* ==================== 掷骰池与抽骰仪式动效 ==================== */
@@ -147,22 +152,12 @@
   animation: pool-die-reveal 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-@keyframes time-die-seal-pulse {
-  0%,
-  100% {
-    box-shadow:
-      0 0 0 2px rgba(251, 113, 133, 0.7),
-      0 0 28px rgba(244, 63, 94, 0.45);
-  }
-  50% {
-    box-shadow:
-      0 0 0 4px rgba(253, 186, 116, 0.95),
-      0 0 46px rgba(244, 63, 94, 0.75);
-  }
-}
-
 .time-die-seal-pulse {
-  animation: time-die-seal-pulse 1.2s ease-in-out infinite;
+  box-shadow:
+    0 0 0 4px rgba(253, 186, 116, 0.95),
+    0 0 46px rgba(244, 63, 94, 0.75);
+  animation: pulse-opacity-soft 1.2s ease-in-out infinite;
+  will-change: opacity;
 }
 
 @keyframes time-track-hop {
@@ -184,22 +179,24 @@
   animation: time-track-hop 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-@keyframes time-target-pulse {
-  0%,
-  100% {
-    box-shadow:
-      0 0 0 2px rgba(251, 191, 36, 0.85),
-      0 0 12px rgba(251, 113, 133, 0.45);
-  }
-  50% {
-    box-shadow:
-      0 0 0 3px rgba(253, 224, 71, 1),
-      0 0 20px rgba(251, 191, 36, 0.75);
-  }
+.time-target-pulse {
+  position: relative;
+  box-shadow:
+    0 0 0 2px rgba(251, 191, 36, 0.82),
+    0 0 12px rgba(251, 113, 133, 0.42);
 }
 
-.time-target-pulse {
-  animation: time-target-pulse 1.5s ease-in-out infinite;
+.time-target-pulse::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 0 0 3px rgba(253, 224, 71, 1),
+    0 0 20px rgba(251, 191, 36, 0.75);
+  animation: pulse-opacity-soft 1.5s ease-in-out infinite;
+  will-change: opacity;
 }
 
 /* ==================== 侧边竖装卡兜与抽牌落手特效 ==================== */
@@ -277,22 +274,15 @@
 }
 
 /* ==================== 悬浮弹窗侧边收纳呼吸光效 ==================== */
-@keyframes modal-dock-pulse {
-  0%,
-  100% {
-    box-shadow:
-      -10px 8px 30px rgba(0, 0, 0, 0.72),
-      0 0 0 1px rgba(251, 191, 36, 0.28);
-  }
-  50% {
-    box-shadow:
-      -12px 8px 34px rgba(0, 0, 0, 0.78),
-      0 0 18px 2px rgba(251, 191, 36, 0.38);
-  }
-}
-
-.modal-dock-pulse {
-  animation: modal-dock-pulse 2.4s ease-in-out infinite;
+.modal-dock-pulse::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: 0 0 18px 2px rgba(251, 191, 36, 0.42);
+  animation: pulse-opacity-soft 2.4s ease-in-out infinite;
+  will-change: opacity;
 }
 
 /* ==================== 奖励行动激活反馈与常驻光效 ==================== */
@@ -317,22 +307,24 @@
   animation: bonus-activated-flash 0.85s cubic-bezier(0.22, 1, 0.36, 1) 2;
 }
 
-@keyframes bonus-transmute-glow {
-  0%,
-  100% {
-    box-shadow:
-      0 0 0 1px rgba(232, 121, 249, 0.6),
-      0 0 14px rgba(232, 121, 249, 0.32);
-  }
-  50% {
-    box-shadow:
-      0 0 0 2px rgba(240, 171, 252, 0.95),
-      0 0 24px rgba(232, 121, 249, 0.62);
-  }
+.bonus-transmute-glow {
+  position: relative;
+  box-shadow:
+    0 0 0 1px rgba(232, 121, 249, 0.6),
+    0 0 14px rgba(232, 121, 249, 0.32);
 }
 
-.bonus-transmute-glow {
-  animation: bonus-transmute-glow 2s ease-in-out infinite;
+.bonus-transmute-glow::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 0 0 2px rgba(240, 171, 252, 0.95),
+    0 0 24px rgba(232, 121, 249, 0.62);
+  animation: pulse-opacity-soft 2s ease-in-out infinite;
+  will-change: opacity;
 }
 
 @keyframes bonus-banner-enter {
@@ -399,6 +391,80 @@
 
 .crystal-delta-float {
   animation: crystal-delta-float 1.15s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes crystal-loss-pulse {
+  0% {
+    transform: translateX(0) scale(1);
+    box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.9);
+  }
+  18% {
+    transform: translateX(-4px) scale(0.92);
+    box-shadow:
+      0 0 0 5px rgba(244, 63, 94, 0.55),
+      0 0 22px rgba(251, 113, 133, 0.85);
+  }
+  38% {
+    transform: translateX(4px) scale(1.06);
+    box-shadow:
+      0 0 0 6px rgba(244, 63, 94, 0.35),
+      0 0 18px rgba(244, 63, 94, 0.65);
+  }
+  58% {
+    transform: translateX(-2px) scale(0.97);
+    box-shadow:
+      0 0 0 8px rgba(244, 63, 94, 0.14),
+      0 0 12px rgba(244, 63, 94, 0.32);
+  }
+  100% {
+    transform: translateX(0) scale(1);
+    box-shadow: 0 0 0 0 rgba(244, 63, 94, 0);
+  }
+}
+
+.crystal-loss-pulse {
+  animation: crystal-loss-pulse 0.76s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes crystal-loss-float {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 0px) scale(0.75);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, -10px) scale(1.14);
+  }
+  74% {
+    opacity: 1;
+    transform: translate(-50%, -26px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -38px) scale(0.9);
+  }
+}
+
+.crystal-loss-float {
+  animation: crystal-loss-float 1.25s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes reserve-loss-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(251, 113, 133, 0.85);
+  }
+  30% {
+    box-shadow:
+      0 0 0 3px rgba(251, 113, 133, 0.55),
+      0 0 18px rgba(244, 63, 94, 0.45);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(251, 113, 133, 0);
+  }
+}
+
+.reserve-loss-pulse {
+  animation: reserve-loss-pulse 0.72s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes card-summon-land-item {

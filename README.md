@@ -96,6 +96,13 @@
   - [x] 全局四季轮转与跨年氛围转场浮层（`SeasonTransitionVfxLayer.tsx` + `index.css`）：换季/跨年时在非阻塞顶层展示无虚化、清晰锐利的悬浮四季年轮徽章（内置 4 象限年轮罗盘按正向顺时针 / `#07 时光之靴` 回溯逆时针旋转停靠 12 点指针），同步铺展全屏季节光幕、边缘微光与 26 枚冬雪/春瓣/夏萤/秋枫专属粒子，并直出当季新晶化汇率（高亮 3 水晶元素）与第 2/3 年藏书解锁提示（普通换季 3.8s / 跨年 4.6s，支持 `prefers-reduced-motion` 降级）
   - [x] 桌面背景平滑渐变交叉淡入淡出与顶栏联动反馈（`GameBoard.tsx`）：改用 4 层季节氛围渐变叠层做 1000ms `opacity` 交叉淡入淡出，消除原本 CSS 渐变切换的生硬跳变；换季/跳格时顶栏年份徽章、季节轮次徽章、12 格时间轴新季波浪与当前格跳动、当季晶化汇率条同步脉冲提醒
   - [x] 增量事件解析、热座防漏播与四季程序化音效（`gameVfxEvents.ts` + `useGameVfxAnimations.ts` + `vfxSound.ts` + `gameVfxEvents.spec.ts`）：解析 `SEASON_TRACK_MOVED` / `SEASON_CHANGED` / `YEAR_CHANGED`（自动合并跨季跨年并兼容中断拆分、终局跳过、撤销清理与热座隐私遮罩暂存续播），新增 `playSeasonTransitionSound` 依四季调式合成风息与风铃和弦及跨年礼钟共鸣，补充 4 条专项单元测试
+- [x] **SF-14 — 游戏首页布局重构与本地对战配置弹窗**
+  - [x] 左右分栏首页架构（`HomeSetupScreen.tsx` + `HomeShowcasePanel.tsx`）：重构游戏首页为左侧标题与主入口选单（新手教学、本地对战、联机大厅、规则指南）、右侧可切换的规则简介与玩法模式展示面板，层次更清晰、首屏零拥挤
+  - [x] 独立本地对战配置弹窗（`LocalMatchSetupModal.tsx`）：将人数、难度卡池、Bot 席位、BGA 平衡勘误、能量池与掷骰仪式等参数收敛至独立配置弹窗，缩短开局路径并保持首页简洁
+- [x] **SF-15 — 能量转化/移除与卡牌水晶消耗/汲取特效，及客户端 VFX 零重排性能优化**
+  - [x] 全场景资源流向动效浮层与程序化音效（`ResourceEffectVfxLayer.tsx` + `gameVfxEvents.ts` + `useGameVfxAnimations.ts` + `vfxSound.ts` + `TransmuteVfxLayer.tsx` + `GameBoard.tsx` + `GameLogDrawer.tsx`）：补齐能量转化/容器转移（奖励元素转换 2 换 2、`#47 四季之镜`、`#40 风元素`、`#35 贪婪坩埚` 装填/引爆）、能量移除/清库（溢出弃置、`#16 毁灭者凯恩`、`#24 梦境药水`、`#32 光明之树`、`#34 水晶球`、`#42 诅咒圣典`、`#50 诅咒之魂`、容器离场清空）与水晶消耗/攻击/诅咒/汲取/卡牌直得（`#33 奥术水蛭` 税费、`#11 菲格里姆`、`#16 凯恩`、`#39 提图斯`、`#41 窃贼仙灵`、`#49 夜影西德`、`#50 诅咒之魂`、召唤水晶费及卡牌直得水晶），新增绯红受击 `-N` 水晶脉冲、储备流失红闪与 5 组 Web Audio 音效；补充 `ENERGY_LOST` 对局日志与 4 条专项解析单测
+  - [x] 客户端 VFX 零视觉损性能优化（`vfxRuntime.ts` + `vfxRuntime.spec.ts` + 全 8 个特效浮层 + `index.css` + 棋盘核心组件）：建立共享单 RAF 帧调度器（`subscribeVfxFrame`）与 `scroll`/`resize` 脏标记驱动的锚点矩形缓存器（`createAnchorTracker`），将全部 7 层 RAF 动效稳态期间的 `querySelector`/`getBoundingClientRect` 降至 0 次/帧；将 6 组常驻呼吸光效改为静态阴影 + GPU 合成 `opacity` 动画，移除移动胶囊 `backdrop-blur`、冗余 `blur` 与 26 路并发粒子 `drop-shadow`，共享多面体水晶 SVG 渐变 `<defs>`，并对全部特效浮层与 `PowerCard` / `HandCardTray` / `DiceArenaStage` 等高频组件补充 `React.memo` 与稳定回调引用
+- [x] **扩展包调研与接口规划归档**（`docs/00`、`docs/11`–`docs/14`）：完成《魔法王国（Enchanted Kingdom）》《命运之路（Path of Destiny）》及官方 5 张 Promo 扩展的规则、全卡图鉴、边界裁定与 `expansions.ts` 扩展引擎接口设计调研文档
 
 ### 二期（Phase 2）：大法师完整基础版（M4）
 > **目标**：补全序章 9 选 9 轮抽与 3+3+3 藏书分堆、31–50 大法师进阶卡池、精确 30 面季节骰精校及 500 局全卡池 Fuzz 压测。
@@ -129,7 +136,7 @@
 
 ```text
 seasons/
-├── docs/                        # 00–10 全套设计、规则、卡表与路线图文档
+├── docs/                        # 00–14 全套设计、规则、卡表、路线图及扩展包调研文档
 ├── packages/
 │   ├── game-data/               # 静态游戏数据（常量、01–50 卡表、预设组、20 颗季节骰）
 │   ├── protocol/                # 指令、领域事件与网络协议契约（Zod）
@@ -143,7 +150,7 @@ seasons/
 npm run dev        # 一键同时启动权威联机服务端（3001）与前端（5173），零外部中间件依赖
 npm run dev:web    # 仅启动前端本地试玩（支持新手引导局、单人 vs Bot 与本地热座）
 npm run dev:server # 仅启动权威联机服务端（自动初始化 ./data/seasons.db WAL 数据库）
-npm test           # 运行全仓单元测试、9 域视野隔离安全测试、权威服务端/实时大厅/延迟同步/WAL 热恢复/前端交互与动效事件解析测试及回归 Fuzz 压测（18 文件 / 128 用例全绿）
+npm test           # 运行全仓单元测试、9 域视野隔离安全测试、权威服务端/实时大厅/延迟同步/WAL 热恢复/前端交互与动效事件解析测试及回归 Fuzz 压测（19 文件 / 135 用例全绿）
 npm run test:fuzz  # 运行 500 局 2/3/4 人大法师全卡池 Fuzz 压测（覆盖全部 50 张基础版卡牌）
 npm run typecheck  # 全 Workspace 严格 TypeScript 类型检查
 npm run build      # 构建服务端与前端生产产物

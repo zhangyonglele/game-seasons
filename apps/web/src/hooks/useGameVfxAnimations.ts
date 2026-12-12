@@ -11,11 +11,19 @@ import type {
   ReservePulseInfo,
 } from '../components/DiceResourceVfxLayer';
 import type { DiePickFlightItem } from '../components/DiePickFlightLayer';
+import type {
+  CrystalFlowVfxItem,
+  EnergyConversionVfxItem,
+  EnergyRemovalVfxItem,
+} from '../components/ResourceEffectVfxLayer';
 import type { SeasonTransitionVfxItem } from '../components/SeasonTransitionVfxLayer';
 import type { Point2D, TransmuteVfxItem } from '../components/TransmuteVfxLayer';
 import {
   extractNewVfxEvents,
+  type ParsedCrystalFlowVfxEvent,
   type ParsedDiceResourceVfxEvent,
+  type ParsedEnergyConversionVfxEvent,
+  type ParsedEnergyRemovalVfxEvent,
   type ParsedSeasonTransitionVfxEvent,
 } from '../utils/gameVfxEvents';
 
@@ -31,6 +39,9 @@ export interface UseGameVfxAnimationsResult {
   summonFlights: readonly CardSummonFlightItem[];
   diceResourceEffects: readonly DiceResourceVfxItem[];
   diePickFlights: readonly DiePickFlightItem[];
+  energyConversionEffects: readonly EnergyConversionVfxItem[];
+  energyRemovalEffects: readonly EnergyRemovalVfxItem[];
+  crystalFlowEffects: readonly CrystalFlowVfxItem[];
   /** 当前正在播放的四季迭代 / 跨年转场动效 */
   activeSeasonTransition: SeasonTransitionVfxItem | null;
   /** 时间轨刚刚发生跳格推进的脉冲计数（用于顶部时间轴当前格跳动反馈） */
@@ -53,6 +64,8 @@ export interface UseGameVfxAnimationsResult {
   arrivedReserveSlotsByPlayer: ReadonlyMap<string, ReadonlyMap<number, number>>;
   /** 正在接收骰子能量的玩家储备区脉冲信息（用于 +N 元素浮字） */
   pulsingReservePlayers: ReadonlyMap<string, ReservePulseInfo>;
+  /** 刚刚发生能量移除的玩家 ID -> 脉冲 key（用于储备区轻微红闪反馈） */
+  pulsingReserveLossPlayers: ReadonlyMap<string, number>;
   /** 正在接收骰面星辰的玩家召唤等级脉冲信息（用于进度条发光与 ★ +1 浮字） */
   pulsingGaugePlayers: ReadonlyMap<string, GaugePulseInfo>;
   /** 点击手牌/确认护符费用前捕获卡牌与储备槽屏幕坐标 */
@@ -61,10 +74,12 @@ export interface UseGameVfxAnimationsResult {
   captureTrayDieRect: (dieId: string) => void;
   /** 点击确认晶化前捕获每枚被晶化元素所在的储备槽/容器坐标 */
   captureTransmuteSourceRects: (items?: readonly EnergySourceSlot[]) => void;
+  /** 点击元素转换确认前捕获待替换元素所在的储备槽/容器坐标 */
+  captureExchangeSourceRects: (items?: readonly EnergySourceSlot[]) => void;
   /** 亮牌中断提交前捕获亮牌槽坐标，用于免费召唤（圣杯/水晶球）无缝起飞 */
   captureRevealCardRectsForVfx: () => void;
-  /** 水晶首颗飞抵水晶徽章时触发徽章脉冲与 +N 浮字（晶化与骰面水晶共用） */
-  handleCrystalImpact: (effectId: string, playerId: string, crystalsGained: number) => void;
+  /** 水晶增减命中水晶徽章时触发徽章脉冲与 +N / -N 浮字 */
+  handleCrystalImpact: (effectId: string, playerId: string, delta: number, label?: string) => void;
   handleTransmuteComplete: (effectId: string) => void;
   handleSummonFlightComplete: (flight: CardSummonFlightItem) => void;
   handleDiePickLand: (flight: DiePickFlightItem) => void;
@@ -79,6 +94,16 @@ export interface UseGameVfxAnimationsResult {
   ) => void;
   handleDiceGaugeImpact: (effectId: string, playerId: string, delta: number) => void;
   handleDiceResourceComplete: (effect: DiceResourceVfxItem) => void;
+  handleConversionSlotLand: (
+    effectId: string,
+    playerId: string,
+    slotIndex: number | null,
+    element: ElementType,
+  ) => void;
+  handleConversionComplete: (effect: EnergyConversionVfxItem) => void;
+  handleReserveLossPulse: (playerId: string) => void;
+  handleRemovalComplete: (effectId: string) => void;
+  handleCrystalFlowComplete: (effectId: string) => void;
   handleSeasonTransitionComplete: (transitionId: string) => void;
 }
 
@@ -160,6 +185,11 @@ export function useGameVfxAnimations(
   const [summonFlights, setSummonFlights] = useState<CardSummonFlightItem[]>([]);
   const [diceResourceEffects, setDiceResourceEffects] = useState<DiceResourceVfxItem[]>([]);
   const [diePickFlights, setDiePickFlights] = useState<DiePickFlightItem[]>([]);
+  const [energyConversionEffects, setEnergyConversionEffects] = useState<
+    EnergyConversionVfxItem[]
+  >([]);
+  const [energyRemovalEffects, setEnergyRemovalEffects] = useState<EnergyRemovalVfxItem[]>([]);
+  const [crystalFlowEffects, setCrystalFlowEffects] = useState<CrystalFlowVfxItem[]>([]);
   const [activeSeasonTransition, setActiveSeasonTransition] =
     useState<SeasonTransitionVfxItem | null>(null);
   const [trackMovePulseKey, setTrackMovePulseKey] = useState(0);
@@ -186,6 +216,9 @@ export function useGameVfxAnimations(
   const [pulsingReservePlayers, setPulsingReservePlayers] = useState<Map<string, ReservePulseInfo>>(
     () => new Map(),
   );
+  const [pulsingReserveLossPlayers, setPulsingReserveLossPlayers] = useState<Map<string, number>>(
+    () => new Map(),
+  );
   const [pulsingGaugePlayers, setPulsingGaugePlayers] = useState<Map<string, GaugePulseInfo>>(
     () => new Map(),
   );
@@ -199,6 +232,12 @@ export function useGameVfxAnimations(
   const pendingDiceResourcesRef = useRef<ParsedDiceResourceVfxEvent[]>([]);
   // 热座隐私遮罩开启期间暂存换季/跨年特效，待玩家揭开遮罩后再播放
   const pendingSeasonTransitionRef = useRef<ParsedSeasonTransitionVfxEvent | null>(null);
+  // 热座隐私遮罩开启期间暂存能量转化/移除/水晶消耗特效
+  const pendingResourceEffectsRef = useRef<{
+    conversions: ParsedEnergyConversionVfxEvent[];
+    removals: ParsedEnergyRemovalVfxEvent[];
+    crystalFlows: ParsedCrystalFlowVfxEvent[];
+  }>({ conversions: [], removals: [], crystalFlows: [] });
 
   // 预捕获缓存：用户点击后至状态更新之间的精准 DOM 坐标
   const capturedSummonRectsRef = useRef<Map<string, SimpleRect>>(new Map());
@@ -206,6 +245,7 @@ export function useGameVfxAnimations(
   const capturedRevealRectsRef = useRef<Map<string, SimpleRect>>(new Map());
   const capturedPaymentReserveRef = useRef<Map<ElementType, Point2D[]>>(new Map());
   const capturedTransmutePointsRef = useRef<Point2D[] | null>(null);
+  const capturedExchangePointsRef = useRef<Point2D[] | null>(null);
 
   useEffect(() => {
     return () => {
@@ -221,6 +261,9 @@ export function useGameVfxAnimations(
     setSummonFlights([]);
     setDiceResourceEffects([]);
     setDiePickFlights([]);
+    setEnergyConversionEffects([]);
+    setEnergyRemovalEffects([]);
+    setCrystalFlowEffects([]);
     setActiveSeasonTransition(null);
     setTrackMovePulseKey(0);
     setHiddenInPlayCardIds(new Set());
@@ -232,15 +275,18 @@ export function useGameVfxAnimations(
     setHiddenReserveSlotsByPlayer(new Map());
     setArrivedReserveSlotsByPlayer(new Map());
     setPulsingReservePlayers(new Map());
+    setPulsingReserveLossPlayers(new Map());
     setPulsingGaugePlayers(new Map());
     capturedSummonRectsRef.current.clear();
     capturedTrayDieRectsRef.current.clear();
     capturedRevealRectsRef.current.clear();
     capturedPaymentReserveRef.current.clear();
     capturedTransmutePointsRef.current = null;
+    capturedExchangePointsRef.current = null;
     if (clearPendingDice) {
       pendingDiceResourcesRef.current = [];
       pendingSeasonTransitionRef.current = null;
+      pendingResourceEffectsRef.current = { conversions: [], removals: [], crystalFlows: [] };
     }
   }, []);
 
@@ -408,9 +454,47 @@ export function useGameVfxAnimations(
     [viewerPlayer.id],
   );
 
+  const captureExchangeSourceRects = useCallback(
+    (items?: readonly EnergySourceSlot[]) => {
+      const reservePool = snapshotReserveSlotPointsByElement(viewerPlayer.id);
+      if (!items || items.length === 0) {
+        capturedExchangePointsRef.current = null;
+        return;
+      }
+
+      const usedReserveIdx = new Map<ElementType, number>();
+      const points: Point2D[] = [];
+      let allMatched = true;
+
+      for (const item of items) {
+        if (item.source === 'CARD' && item.cardInstanceId) {
+          const cardRect = queryRect(`[data-inplay-card-id="${item.cardInstanceId}"]`);
+          if (cardRect) {
+            points.push({
+              x: cardRect.left + cardRect.width / 2,
+              y: cardRect.top + cardRect.height / 2,
+            });
+            continue;
+          }
+        }
+        const list = reservePool.get(item.element);
+        const idx = usedReserveIdx.get(item.element) ?? 0;
+        if (list && idx < list.length) {
+          points.push(list[idx]!);
+          usedReserveIdx.set(item.element, idx + 1);
+        } else {
+          allMatched = false;
+        }
+      }
+
+      capturedExchangePointsRef.current = allMatched && points.length === items.length ? points : null;
+    },
+    [viewerPlayer.id],
+  );
+
   const handleCrystalImpact = useCallback(
-    (_effectId: string, playerId: string, crystalsGained: number) => {
-      if (crystalsGained <= 0) return;
+    (_effectId: string, playerId: string, delta: number, _label?: string) => {
+      if (delta === 0) return;
       seqRef.current += 1;
       const pulseKey = seqRef.current;
 
@@ -421,7 +505,7 @@ export function useGameVfxAnimations(
 
       setPulsingCrystalPlayers((prev) => {
         const next = new Map(prev);
-        next.set(playerId, { playerId, delta: crystalsGained, key: pulseKey, anchorPoint });
+        next.set(playerId, { playerId, delta, key: pulseKey, anchorPoint });
         return next;
       });
 
@@ -433,7 +517,7 @@ export function useGameVfxAnimations(
           next.delete(playerId);
           return next;
         });
-      }, 1200);
+      }, 1250);
       timersRef.current.push(timer);
     },
     [],
@@ -682,6 +766,240 @@ export function useGameVfxAnimations(
     setActiveSeasonTransition((curr) => (curr && curr.id === transitionId ? null : curr));
   }, []);
 
+  const handleConversionSlotLand = useCallback(
+    (_effectId: string, playerId: string, slotIndex: number | null, _element: ElementType) => {
+      if (slotIndex === null) return;
+      setHiddenReserveSlotsByPlayer((prev) => {
+        const existing = prev.get(playerId);
+        if (!existing || !existing.has(slotIndex)) return prev;
+        const next = new Map(prev);
+        const nextSet = new Set(existing);
+        nextSet.delete(slotIndex);
+        if (nextSet.size === 0) {
+          next.delete(playerId);
+        } else {
+          next.set(playerId, nextSet);
+        }
+        return next;
+      });
+
+      seqRef.current += 1;
+      const arriveKey = seqRef.current;
+      setArrivedReserveSlotsByPlayer((prev) => {
+        const next = new Map(prev);
+        const slotMap = new Map(next.get(playerId));
+        slotMap.set(slotIndex, arriveKey);
+        next.set(playerId, slotMap);
+        return next;
+      });
+
+      const clearSlotTimer = window.setTimeout(() => {
+        setArrivedReserveSlotsByPlayer((prev) => {
+          const slotMap = prev.get(playerId);
+          if (!slotMap || slotMap.get(slotIndex) !== arriveKey) return prev;
+          const next = new Map(prev);
+          const nextSlotMap = new Map(slotMap);
+          nextSlotMap.delete(slotIndex);
+          if (nextSlotMap.size === 0) {
+            next.delete(playerId);
+          } else {
+            next.set(playerId, nextSlotMap);
+          }
+          return next;
+        });
+      }, 700);
+      timersRef.current.push(clearSlotTimer);
+    },
+    [],
+  );
+
+  const handleConversionComplete = useCallback((effect: EnergyConversionVfxItem) => {
+    setEnergyConversionEffects((prev) => prev.filter((e) => e.id !== effect.id));
+    const concreteIndices = effect.targetReserveSlotIndices.filter((n): n is number => n !== null);
+    if (concreteIndices.length > 0) {
+      setHiddenReserveSlotsByPlayer((prev) => {
+        const existing = prev.get(effect.playerId);
+        if (!existing) return prev;
+        let changed = false;
+        const nextSet = new Set(existing);
+        for (const idx of concreteIndices) {
+          if (nextSet.delete(idx)) changed = true;
+        }
+        if (!changed) return prev;
+        const next = new Map(prev);
+        if (nextSet.size === 0) {
+          next.delete(effect.playerId);
+        } else {
+          next.set(effect.playerId, nextSet);
+        }
+        return next;
+      });
+    }
+  }, []);
+
+  const handleReserveLossPulse = useCallback((playerId: string) => {
+    seqRef.current += 1;
+    const pulseKey = seqRef.current;
+    setPulsingReserveLossPlayers((prev) => {
+      const next = new Map(prev);
+      next.set(playerId, pulseKey);
+      return next;
+    });
+    const timer = window.setTimeout(() => {
+      setPulsingReserveLossPlayers((prev) => {
+        if (prev.get(playerId) !== pulseKey) return prev;
+        const next = new Map(prev);
+        next.delete(playerId);
+        return next;
+      });
+    }, 760);
+    timersRef.current.push(timer);
+  }, []);
+
+  const handleRemovalComplete = useCallback((effectId: string) => {
+    setEnergyRemovalEffects((prev) => prev.filter((e) => e.id !== effectId));
+  }, []);
+
+  const handleCrystalFlowComplete = useCallback((effectId: string) => {
+    setCrystalFlowEffects((prev) => prev.filter((e) => e.id !== effectId));
+  }, []);
+
+  const launchResourceEffects = useCallback(
+    (
+      payload: {
+        conversions: readonly ParsedEnergyConversionVfxEvent[];
+        removals: readonly ParsedEnergyRemovalVfxEvent[];
+        crystalFlows: readonly ParsedCrystalFlowVfxEvent[];
+      },
+      currentState: GameState,
+      viewerId: string,
+    ) => {
+      if (payload.conversions.length > 0) {
+        const newConvs: EnergyConversionVfxItem[] = [];
+        const newHiddenSlots = new Map<string, number[]>();
+
+        payload.conversions.forEach((ev, idx) => {
+          const isOpponent = ev.playerId !== viewerId;
+          const actor = currentState.players.find((p) => p.id === ev.playerId);
+          const targetReserveSlotIndices =
+            ev.kind !== 'CONTAINER_LOAD' && ev.toEnergies.length > 0 && actor
+              ? resolveTailReserveSlotIndices(actor.reserve, ev.toEnergies)
+              : [];
+
+          const sourcePoints =
+            !isOpponent && ev.kind === 'EXCHANGE'
+              ? (capturedExchangePointsRef.current ?? undefined)
+              : undefined;
+          if (!isOpponent && ev.kind === 'EXCHANGE') {
+            capturedExchangePointsRef.current = null;
+          }
+
+          seqRef.current += 1;
+          newConvs.push({
+            id: `ec-${seqRef.current}`,
+            playerId: ev.playerId,
+            isOpponent,
+            kind: ev.kind,
+            fromEnergies: [...ev.fromEnergies],
+            toEnergies: [...ev.toEnergies],
+            fromCardInstanceIds: [...ev.fromCardInstanceIds],
+            targetCardInstanceId: ev.targetCardInstanceId,
+            sourceCardInstanceId: ev.sourceCardInstanceId,
+            sourceLabel: ev.sourceLabel,
+            targetReserveSlotIndices,
+            sourcePoints,
+            delayMs: idx * 140,
+          });
+
+          const concreteIndices = targetReserveSlotIndices.filter((n): n is number => n !== null);
+          if (concreteIndices.length > 0) {
+            const existing = newHiddenSlots.get(ev.playerId) ?? [];
+            existing.push(...concreteIndices);
+            newHiddenSlots.set(ev.playerId, existing);
+          }
+        });
+
+        if (newHiddenSlots.size > 0) {
+          setHiddenReserveSlotsByPlayer((prev) => {
+            const next = new Map(prev);
+            newHiddenSlots.forEach((indices, pid) => {
+              const set = new Set(next.get(pid));
+              for (const idx of indices) set.add(idx);
+              next.set(pid, set);
+            });
+            return next;
+          });
+        }
+
+        if (newConvs.length > 0) {
+          setEnergyConversionEffects((curr) => [...curr, ...newConvs]);
+        }
+      }
+
+      if (payload.removals.length > 0) {
+        const newRemovals: EnergyRemovalVfxItem[] = payload.removals.map((ev, idx) => {
+          seqRef.current += 1;
+          return {
+            id: `er-${seqRef.current}`,
+            playerId: ev.playerId,
+            isOpponent: ev.playerId !== viewerId,
+            kind: ev.kind,
+            energies: [...ev.energies],
+            fromCardInstanceIds: [...ev.fromCardInstanceIds],
+            sourceCardInstanceId: ev.sourceCardInstanceId,
+            sourceLabel: ev.sourceLabel,
+            delayMs: idx * 120,
+          };
+        });
+        setEnergyRemovalEffects((curr) => [...curr, ...newRemovals]);
+      }
+
+      if (payload.crystalFlows.length > 0) {
+        const newFlows: CrystalFlowVfxItem[] = payload.crystalFlows.map((ev, idx) => {
+          seqRef.current += 1;
+          if (ev.kind === 'STEAL') {
+            return {
+              id: `cf-${seqRef.current}`,
+              kind: 'STEAL',
+              victims: ev.victims.map((v) => ({ ...v })),
+              targetPlayerId: ev.targetPlayerId,
+              viewerId,
+              gainAmount: ev.gainAmount,
+              sourceCardInstanceId: ev.sourceCardInstanceId,
+              sourceLabel: ev.sourceLabel,
+              delayMs: idx * 140,
+            };
+          }
+          if (ev.kind === 'LOSS') {
+            return {
+              id: `cf-${seqRef.current}`,
+              kind: 'LOSS',
+              playerId: ev.playerId,
+              isOpponent: ev.playerId !== viewerId,
+              amount: ev.amount,
+              lossKind: ev.lossKind,
+              sourceCardInstanceId: ev.sourceCardInstanceId,
+              sourceLabel: ev.sourceLabel,
+              delayMs: idx * 120,
+            };
+          }
+          return {
+            id: `cf-${seqRef.current}`,
+            kind: 'GAIN',
+            playerId: ev.playerId,
+            isOpponent: ev.playerId !== viewerId,
+            amount: ev.amount,
+            sourceCardInstanceId: ev.sourceCardInstanceId,
+            sourceLabel: ev.sourceLabel,
+            delayMs: idx * 120,
+          };
+        });
+        setCrystalFlowEffects((curr) => [...curr, ...newFlows]);
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     // 序章阶段直接清空特效并同步日志游标
     if (isPreludePhase) {
@@ -708,6 +1026,7 @@ export function useGameVfxAnimations(
     // 0. 四季迭代与时间轨推进：即使热座切换视角也保留，若隐私遮罩开启则暂存至揭开后播放；终局时跳过不遮挡结算大屏
     if (state.phase === 'GAME_OVER') {
       pendingSeasonTransitionRef.current = null;
+      pendingResourceEffectsRef.current = { conversions: [], removals: [], crystalFlows: [] };
       setActiveSeasonTransition(null);
     } else {
       if (batch.seasonTrackMoves.length > 0 && !isPrivacyShieldOpen) {
@@ -735,7 +1054,40 @@ export function useGameVfxAnimations(
       }
     }
 
-    // 热座切换视角时不回放旧视角的晶化/上场/选骰特效，仅保留上述新视角的骰子资源动效
+    // 1.2 能量转化 / 能量移除 / 水晶消耗与汲取：
+    // 若处于终局则跳过；若隐私遮罩开启（含热座轮末/换季扣水晶交接）则暂存至揭开后播放；
+    // 否则非视角切换时直接播放。
+    const hasResourceVfx =
+      batch.energyConversions.length > 0 ||
+      batch.energyRemovals.length > 0 ||
+      batch.crystalFlows.length > 0;
+    if (hasResourceVfx && state.phase !== 'GAME_OVER') {
+      if (isPrivacyShieldOpen) {
+        pendingResourceEffectsRef.current = {
+          conversions: [
+            ...pendingResourceEffectsRef.current.conversions,
+            ...batch.energyConversions,
+          ],
+          removals: [...pendingResourceEffectsRef.current.removals, ...batch.energyRemovals],
+          crystalFlows: [
+            ...pendingResourceEffectsRef.current.crystalFlows,
+            ...batch.crystalFlows,
+          ],
+        };
+      } else if (!viewerChanged) {
+        launchResourceEffects(
+          {
+            conversions: batch.energyConversions,
+            removals: batch.energyRemovals,
+            crystalFlows: batch.crystalFlows,
+          },
+          state,
+          viewerPlayer.id,
+        );
+      }
+    }
+
+    // 热座切换视角时不回放旧视角的晶化/上场/选骰特效，仅保留上述新视角的骰子资源与暂存动效
     if (viewerChanged) {
       return;
     }
@@ -882,6 +1234,7 @@ export function useGameVfxAnimations(
     isPrivacyShieldOpen,
     clearAllVfx,
     launchDiceResources,
+    launchResourceEffects,
     launchSeasonTransition,
     triggerTrackMovePulse,
   ]);
@@ -913,11 +1266,36 @@ export function useGameVfxAnimations(
     triggerTrackMovePulse,
   ]);
 
+  // 热座隐私遮罩揭开后，立即释放暂存的能量转化/移除/水晶消耗特效
+  useEffect(() => {
+    if (isPreludePhase || isPrivacyShieldOpen || state.phase === 'GAME_OVER') return;
+    const queued = pendingResourceEffectsRef.current;
+    if (
+      queued.conversions.length === 0 &&
+      queued.removals.length === 0 &&
+      queued.crystalFlows.length === 0
+    ) {
+      return;
+    }
+
+    pendingResourceEffectsRef.current = { conversions: [], removals: [], crystalFlows: [] };
+    launchResourceEffects(queued, state, viewerPlayer.id);
+  }, [
+    isPreludePhase,
+    isPrivacyShieldOpen,
+    state,
+    viewerPlayer.id,
+    launchResourceEffects,
+  ]);
+
   return {
     transmuteEffects,
     summonFlights,
     diceResourceEffects,
     diePickFlights,
+    energyConversionEffects,
+    energyRemovalEffects,
+    crystalFlowEffects,
     activeSeasonTransition,
     trackMovePulseKey,
     hiddenInPlayCardIds,
@@ -929,10 +1307,12 @@ export function useGameVfxAnimations(
     hiddenReserveSlotsByPlayer,
     arrivedReserveSlotsByPlayer,
     pulsingReservePlayers,
+    pulsingReserveLossPlayers,
     pulsingGaugePlayers,
     captureSummonCardRect,
     captureTrayDieRect,
     captureTransmuteSourceRects,
+    captureExchangeSourceRects,
     captureRevealCardRectsForVfx,
     handleCrystalImpact,
     handleTransmuteComplete,
@@ -942,6 +1322,11 @@ export function useGameVfxAnimations(
     handleDiceEnergySlotLand,
     handleDiceGaugeImpact,
     handleDiceResourceComplete,
+    handleConversionSlotLand,
+    handleConversionComplete,
+    handleReserveLossPulse,
+    handleRemovalComplete,
+    handleCrystalFlowComplete,
     handleSeasonTransitionComplete,
   };
 }

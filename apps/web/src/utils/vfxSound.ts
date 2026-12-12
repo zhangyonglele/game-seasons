@@ -480,3 +480,201 @@ export function playSeasonTransitionSound(
     });
   }
 }
+
+/** 能量转化/元素转换音效：棱镜折射扫频 + 明亮调性跃迁（风元素叠加清脆旋风） */
+export function playEnergyConvertSound(
+  enabled: boolean,
+  kind: 'EXCHANGE' | 'MIRROR' | 'AIR_ELEMENTAL' | 'CONTAINER_LOAD' | 'CONTAINER_BURST',
+  isOpponent = false,
+): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const vol = isOpponent ? 0.48 : 1.0;
+
+  // 流动风噪扫频
+  const noise = ctx.createBufferSource();
+  noise.buffer = getNoiseBuffer(ctx);
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'bandpass';
+  const isWind = kind === 'AIR_ELEMENTAL';
+  filter.frequency.setValueAtTime(isWind ? 900 : 520, now);
+  filter.frequency.exponentialRampToValueAtTime(isWind ? 2800 : 1900, now + 0.34);
+  filter.Q.setValueAtTime(isWind ? 3.2 : 2.1, now);
+
+  const nGain = ctx.createGain();
+  nGain.gain.setValueAtTime(0.0001, now);
+  nGain.gain.linearRampToValueAtTime((isWind ? 0.062 : 0.046) * vol, now + 0.07);
+  nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+  noise.connect(filter);
+  filter.connect(nGain);
+  nGain.connect(ctx.destination);
+  noise.start(now);
+  noise.stop(now + 0.4);
+
+  if (kind === 'CONTAINER_LOAD') {
+    playTone(ctx, now, 392.0, 523.25, 0.24, 0.042 * vol, 'sine');
+    playTone(ctx, now + 0.08, 523.25, 659.25, 0.22, 0.032 * vol, 'triangle');
+    return;
+  }
+
+  if (kind === 'CONTAINER_BURST') {
+    const burstChord = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+    burstChord.forEach((f, idx) => {
+      playTone(ctx, now + idx * 0.028, f, f * 1.03, 0.4, (0.046 - idx * 0.005) * vol, 'sine');
+    });
+    return;
+  }
+
+  // 转化和弦：先收束后绽放
+  const motif =
+    kind === 'AIR_ELEMENTAL'
+      ? [659.25, 783.99, 987.77, 1318.51]
+      : kind === 'MIRROR'
+        ? [587.33, 739.99, 880.0, 1174.66]
+        : [440.0, 554.37, 659.25, 880.0];
+  motif.forEach((freq, idx) => {
+    playTone(ctx, now + idx * 0.045, freq, freq * 1.04, 0.3, (0.04 - idx * 0.004) * vol, 'sine');
+    playTone(ctx, now + idx * 0.045, freq * 2, freq * 2.02, 0.16, 0.012 * vol, 'triangle');
+  });
+}
+
+/** 能量移除/弃置音效：元素消散的下行风铃与散逸气感（清库/献祭更厚重） */
+export function playEnergyRemoveSound(
+  enabled: boolean,
+  isCurseWipe = false,
+  isOpponent = false,
+): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const vol = isOpponent ? 0.45 : 1.0;
+
+  // 下行消散气噪
+  const noise = ctx.createBufferSource();
+  noise.buffer = getNoiseBuffer(ctx);
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.setValueAtTime(isCurseWipe ? 1750 : 1350, now);
+  filter.frequency.exponentialRampToValueAtTime(isCurseWipe ? 260 : 380, now + 0.34);
+  filter.Q.setValueAtTime(1.8, now);
+
+  const nGain = ctx.createGain();
+  nGain.gain.setValueAtTime(0.0001, now);
+  nGain.gain.linearRampToValueAtTime((isCurseWipe ? 0.068 : 0.045) * vol, now + 0.04);
+  nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+  noise.connect(filter);
+  filter.connect(nGain);
+  nGain.connect(ctx.destination);
+  noise.start(now);
+  noise.stop(now + 0.38);
+
+  // 下行散逸音簇
+  const notes = isCurseWipe ? [523.25, 415.3, 311.13, 233.08] : [587.33, 493.88, 392.0];
+  notes.forEach((freq, idx) => {
+    playTone(
+      ctx,
+      now + idx * 0.05,
+      freq,
+      freq * 0.9,
+      0.26,
+      (0.04 - idx * 0.006) * vol,
+      isCurseWipe ? 'triangle' : 'sine',
+    );
+  });
+}
+
+/** 水晶消耗/扣除/受击碎裂音效：清脆晶裂瞬态 + 沉降和音 */
+export function playCrystalLossSound(
+  enabled: boolean,
+  lossKind: 'PAYMENT' | 'ATTACK' | 'CURSE',
+  isOpponent = false,
+): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const vol = isOpponent ? 0.46 : 1.0;
+
+  // 高频晶裂瞬态（攻击/诅咒更尖锐）
+  const noise = ctx.createBufferSource();
+  noise.buffer = getNoiseBuffer(ctx);
+  const hp = ctx.createBiquadFilter();
+  hp.type = 'highpass';
+  hp.frequency.setValueAtTime(lossKind === 'PAYMENT' ? 2400 : 3200, now);
+  const nGain = ctx.createGain();
+  nGain.gain.setValueAtTime(0.0001, now);
+  nGain.gain.linearRampToValueAtTime((lossKind === 'PAYMENT' ? 0.036 : 0.06) * vol, now + 0.008);
+  nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+  noise.connect(hp);
+  hp.connect(nGain);
+  nGain.connect(ctx.destination);
+  noise.start(now);
+  noise.stop(now + 0.16);
+
+  if (lossKind === 'PAYMENT') {
+    // 支付消耗：短促收敛双音
+    playTone(ctx, now, 783.99, 622.25, 0.18, 0.038 * vol, 'sine');
+    playTone(ctx, now + 0.055, 622.25, 493.88, 0.2, 0.03 * vol, 'triangle');
+    return;
+  }
+
+  // 攻击/诅咒扣除：明显沉降小调晶裂感
+  playTone(ctx, now, 185, 92, 0.18, 0.065 * vol, 'triangle');
+  const notes = lossKind === 'CURSE' ? [554.37, 466.16, 369.99] : [698.46, 554.37, 415.3];
+  notes.forEach((freq, idx) => {
+    playTone(ctx, now + idx * 0.042, freq, freq * 0.92, 0.24, (0.042 - idx * 0.006) * vol, 'sine');
+  });
+}
+
+/** 水晶汲取/偷取启动音效：尖锐奥术虹吸拖尾 */
+export function playCrystalSiphonSound(enabled: boolean, isOpponent = false): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const vol = isOpponent ? 0.5 : 1.0;
+
+  // 汲取拉扯扫频
+  const noise = ctx.createBufferSource();
+  noise.buffer = getNoiseBuffer(ctx);
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.frequency.setValueAtTime(1900, now);
+  bp.frequency.exponentialRampToValueAtTime(620, now + 0.16);
+  bp.frequency.exponentialRampToValueAtTime(2200, now + 0.42);
+  bp.Q.setValueAtTime(2.6, now);
+
+  const nGain = ctx.createGain();
+  nGain.gain.setValueAtTime(0.0001, now);
+  nGain.gain.linearRampToValueAtTime(0.055 * vol, now + 0.05);
+  nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.44);
+  noise.connect(bp);
+  bp.connect(nGain);
+  nGain.connect(ctx.destination);
+  noise.start(now);
+  noise.stop(now + 0.46);
+
+  playTone(ctx, now, 659.25, 493.88, 0.16, 0.04 * vol, 'triangle');
+  playTone(ctx, now + 0.12, 587.33, 987.77, 0.28, 0.036 * vol, 'sine');
+}
+
+/** 卡牌效果直接给予水晶的起飞晶鸣 */
+export function playCardCrystalBurstSound(enabled: boolean, isOpponent = false): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const vol = isOpponent ? 0.45 : 1.0;
+  const notes = [659.25, 880.0, 1108.73];
+  notes.forEach((freq, idx) => {
+    playTone(ctx, now + idx * 0.032, freq, freq * 1.03, 0.26, (0.038 - idx * 0.005) * vol, 'sine');
+  });
+}

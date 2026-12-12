@@ -4,7 +4,7 @@ import {
   type Season,
 } from '@seasons/game-data';
 import { BookOpen, History, Sparkles } from 'lucide-react';
-import { useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import { SEASON_LABELS } from '../data/cardTexts';
 import { playSeasonTransitionSound } from '../utils/vfxSound';
 import { ElementIcon } from './ElementIcon';
@@ -513,7 +513,7 @@ function SeasonDialWheel({
   );
 }
 
-export function SeasonTransitionVfxLayer({
+export const SeasonTransitionVfxLayer = memo(function SeasonTransitionVfxLayer({
   transition,
   soundEnabled,
   onComplete,
@@ -564,6 +564,7 @@ export function SeasonTransitionVfxLayer({
       className="fixed inset-0 pointer-events-none z-[64] overflow-hidden select-none"
       style={
         {
+          contain: 'layout style',
           '--season-duration': `${totalDurationMs}ms`,
           '--season-glow': spec.glowRgba,
           '--season-edge': spec.edgeRgba,
@@ -586,16 +587,18 @@ export function SeasonTransitionVfxLayer({
         aria-hidden="true"
       />
 
-      {/* 3. 四季飘落/流转氛围粒子群 */}
+      {/* 3. 四季飘落/流转氛围粒子群（用径向柔光底座替代 26 个并发 GPU drop-shadow 滤镜） */}
       <div className="season-particles-stage absolute inset-0" aria-hidden="true">
         {particles.map((p) => (
           <div
             key={p.id}
-            className="season-particle absolute"
+            className="season-particle absolute flex items-center justify-center rounded-full"
             style={
               {
                 left: `${p.startX}vw`,
                 top: `${p.startY}vh`,
+                padding: 4,
+                background: `radial-gradient(circle, ${spec.glowRgba} 0%, transparent 72%)`,
                 animationDelay: `${p.delayMs}ms`,
                 animationDuration: `${p.durationMs}ms`,
                 '--p-dx': `${p.dx}px`,
@@ -603,7 +606,6 @@ export function SeasonTransitionVfxLayer({
                 '--p-rot-from': `${p.spinFrom}deg`,
                 '--p-rot-to': `${p.spinTo}deg`,
                 '--p-opacity': p.opacity,
-                filter: `drop-shadow(0 0 6px ${spec.glowRgba})`,
               } as React.CSSProperties
             }
           >
@@ -715,4 +717,4 @@ export function SeasonTransitionVfxLayer({
       </div>
     </div>
   );
-}
+});

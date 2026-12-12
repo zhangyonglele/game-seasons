@@ -35,6 +35,8 @@ function formatEventText(state: GameState, ev: DomainEvent): string | null {
       return `${nameOf(ev.playerId)} 重掷了季节骰 ${ev.dieId}`;
     case 'ENERGY_GAINED':
       return `${nameOf(ev.playerId)} 获得 ${ev.energies.map((e) => ELEMENT_LABELS[e].zh).join('、')} 能量`;
+    case 'ENERGY_LOST':
+      return `${nameOf(ev.playerId)} 失去 ${ev.energies.map((e) => ELEMENT_LABELS[e].zh).join('、')} 能量`;
     case 'ENERGY_TRANSMUTED':
       return `${nameOf(ev.playerId)} 晶化 ${ev.energies.length} 枚能量，获得 ${ev.crystalsGained} 水晶`;
     case 'CRYSTALS_CHANGED':

@@ -70,6 +70,7 @@ import { PeekableModal } from './PeekableModal';
 import { PlayerLatencyBadge } from './PlayerLatencyBadge';
 import { PowerCard } from './PowerCard';
 import { PreludeStage } from './PreludeStage';
+import { ResourceEffectVfxLayer } from './ResourceEffectVfxLayer';
 import { SeasonDieView } from './SeasonDieView';
 import { SeasonTransitionVfxLayer } from './SeasonTransitionVfxLayer';
 import { SmartCoachBanner } from './SmartCoachBanner';
@@ -474,6 +475,9 @@ export function GameBoard({ state }: Props) {
     summonFlights,
     diceResourceEffects,
     diePickFlights,
+    energyConversionEffects,
+    energyRemovalEffects,
+    crystalFlowEffects,
     activeSeasonTransition,
     trackMovePulseKey,
     hiddenInPlayCardIds,
@@ -485,10 +489,12 @@ export function GameBoard({ state }: Props) {
     hiddenReserveSlotsByPlayer,
     arrivedReserveSlotsByPlayer,
     pulsingReservePlayers,
+    pulsingReserveLossPlayers,
     pulsingGaugePlayers,
     captureSummonCardRect,
     captureTrayDieRect,
     captureTransmuteSourceRects,
+    captureExchangeSourceRects,
     captureRevealCardRectsForVfx,
     handleCrystalImpact,
     handleTransmuteComplete,
@@ -498,6 +504,11 @@ export function GameBoard({ state }: Props) {
     handleDiceEnergySlotLand,
     handleDiceGaugeImpact,
     handleDiceResourceComplete,
+    handleConversionSlotLand,
+    handleConversionComplete,
+    handleReserveLossPulse,
+    handleRemovalComplete,
+    handleCrystalFlowComplete,
     handleSeasonTransitionComplete,
   } = useGameVfxAnimations(
     state,
@@ -543,6 +554,48 @@ export function GameBoard({ state }: Props) {
       setIsBonusConfirmMinimized(false);
     },
     [pendingBonusConfirm, isBonusConfirmMinimized, guardMinimizedAction],
+  );
+
+  const handleDieDrawFromPouch = useCallback(() => {
+    if (guardMinimizedAction()) return;
+    sendCommand({ playerId: viewerPlayer.id, type: 'USE_DIE_DRAW' });
+  }, [guardMinimizedAction, sendCommand, viewerPlayer.id]);
+
+  const handleEnhancedDrawFromPouch = useCallback(() => {
+    openBonusConfirm('ENHANCED_DRAW');
+  }, [openBonusConfirm]);
+
+  const handleSummonHandCard = useCallback(
+    (card: CardInstance) => {
+      if (
+        card.cardId === 31 &&
+        elementalAmuletCard?.instanceId === card.instanceId &&
+        isElementalAmuletMinimized
+      ) {
+        setIsElementalAmuletMinimized(false);
+        return;
+      }
+      if (guardMinimizedAction()) return;
+      captureSummonCardRect(card.instanceId);
+      if (card.cardId === 31) {
+        setElementalAmuletCard(card);
+        setIsElementalAmuletMinimized(false);
+      } else {
+        sendCommand({
+          playerId: viewerPlayer.id,
+          type: 'SUMMON_CARD',
+          cardInstanceId: card.instanceId,
+        });
+      }
+    },
+    [
+      captureSummonCardRect,
+      elementalAmuletCard?.instanceId,
+      guardMinimizedAction,
+      isElementalAmuletMinimized,
+      sendCommand,
+      viewerPlayer.id,
+    ],
   );
 
   const handleRequestEndTurn = () => {
@@ -989,7 +1042,11 @@ export function GameBoard({ state }: Props) {
                     <span
                       data-crystal-anchor={opp.id}
                       className={`relative inline-flex rounded-full ${
-                        pulsingCrystalPlayers.has(opp.id) ? 'crystal-gain-pulse' : ''
+                        pulsingCrystalPlayers.has(opp.id)
+                          ? (pulsingCrystalPlayers.get(opp.id)?.delta ?? 0) < 0
+                            ? 'crystal-loss-pulse'
+                            : 'crystal-gain-pulse'
+                          : ''
                       }`}
                     >
                       <CrystalBadge value={opp.crystals} size="sm" />
@@ -1025,7 +1082,9 @@ export function GameBoard({ state }: Props) {
                 <div className="flex items-center justify-between gap-2">
                   <div
                     data-reserve-anchor={opp.id}
-                    className="flex flex-wrap items-center gap-1 min-h-[22px]"
+                    className={`flex flex-wrap items-center gap-1 min-h-[22px] rounded-lg px-0.5 ${
+                      pulsingReserveLossPlayers.has(opp.id) ? 'reserve-loss-pulse' : ''
+                    }`}
                   >
                     <span className="text-[10px] text-slate-400 mr-0.5">
                       储备({opp.reserve.length}/{oppCap}):
@@ -1040,6 +1099,7 @@ export function GameBoard({ state }: Props) {
                           <span
                             key={i}
                             data-reserve-slot-index={i}
+                            data-reserve-element={el}
                             className={`inline-flex rounded-full transition-opacity duration-150 ${
                               isHiddenSlot ? 'opacity-0' : 'opacity-100'
                             } ${isArrivedSlot ? 'reserve-slot-land' : ''}`}
@@ -1325,13 +1385,8 @@ export function GameBoard({ state }: Props) {
             pouchCardAnchorRef={pouchCardAnchorRef}
             pouchLipAnchorRef={pouchLipAnchorRef}
             discardAnchorRef={discardAnchorRef}
-            onDieDraw={() => {
-              if (guardMinimizedAction()) return;
-              sendCommand({ playerId: viewerPlayer.id, type: 'USE_DIE_DRAW' });
-            }}
-            onEnhancedDraw={() => {
-              openBonusConfirm('ENHANCED_DRAW');
-            }}
+            onDieDraw={handleDieDrawFromPouch}
+            onEnhancedDraw={handleEnhancedDrawFromPouch}
           />
           </div>
 
@@ -1373,7 +1428,11 @@ export function GameBoard({ state }: Props) {
                 <span
                   data-crystal-anchor={viewerPlayer.id}
                   className={`relative inline-flex rounded-full shrink-0 ${
-                    pulsingCrystalPlayers.has(viewerPlayer.id) ? 'crystal-gain-pulse' : ''
+                    pulsingCrystalPlayers.has(viewerPlayer.id)
+                      ? (pulsingCrystalPlayers.get(viewerPlayer.id)?.delta ?? 0) < 0
+                        ? 'crystal-loss-pulse'
+                        : 'crystal-gain-pulse'
+                      : ''
                   }`}
                 >
                   <CrystalBadge value={viewerPlayer.crystals} size="md" />
@@ -1385,7 +1444,9 @@ export function GameBoard({ state }: Props) {
                 className={`space-y-1 rounded-xl transition-all ${
                   recentBonusFlash?.bonusType === 'EXCHANGE_ENERGY'
                     ? 'ring-2 ring-emerald-400/80 bg-emerald-500/10 px-1.5 py-1 -mx-1.5 bonus-activated-flash'
-                    : ''
+                    : pulsingReserveLossPlayers.has(viewerPlayer.id)
+                      ? 'ring-1 ring-rose-400/75 bg-rose-500/10 px-1.5 py-1 -mx-1.5 reserve-loss-pulse'
+                      : ''
                 }`}
               >
                 <div className="flex items-center justify-between text-[11px]">
@@ -1678,28 +1739,7 @@ export function GameBoard({ state }: Props) {
                 hiddenHandCardIds={hiddenHandCardIds}
                 arrivedHandCardIds={arrivedHandCardIds}
                 hasBlockingModal={hasExpandedBlockingModal}
-                onSummonCard={(card) => {
-                  if (
-                    card.cardId === 31 &&
-                    elementalAmuletCard?.instanceId === card.instanceId &&
-                    isElementalAmuletMinimized
-                  ) {
-                    setIsElementalAmuletMinimized(false);
-                    return;
-                  }
-                  if (guardMinimizedAction()) return;
-                  captureSummonCardRect(card.instanceId);
-                  if (card.cardId === 31) {
-                    setElementalAmuletCard(card);
-                    setIsElementalAmuletMinimized(false);
-                  } else {
-                    sendCommand({
-                      playerId: viewerPlayer.id,
-                      type: 'SUMMON_CARD',
-                      cardInstanceId: card.instanceId,
-                    });
-                  }
-                }}
+                onSummonCard={handleSummonHandCard}
               />
             </div>
 
@@ -2068,6 +2108,7 @@ export function GameBoard({ state }: Props) {
             setIsExchangeMinimized(false);
           }}
           onConfirm={(exchangeOut, exchangeIn) => {
+            captureExchangeSourceRects(exchangeOut);
             sendCommand({
               playerId: viewerPlayer.id,
               type: 'USE_BONUS_ACTION',
@@ -2206,6 +2247,18 @@ export function GameBoard({ state }: Props) {
             soundEnabled={diceSoundEnabled}
             onCrystalImpact={handleCrystalImpact}
             onComplete={handleTransmuteComplete}
+          />
+          <ResourceEffectVfxLayer
+            conversions={energyConversionEffects}
+            removals={energyRemovalEffects}
+            crystalFlows={crystalFlowEffects}
+            soundEnabled={diceSoundEnabled}
+            onConversionSlotLand={handleConversionSlotLand}
+            onConversionComplete={handleConversionComplete}
+            onReserveLossPulse={handleReserveLossPulse}
+            onRemovalComplete={handleRemovalComplete}
+            onCrystalImpact={handleCrystalImpact}
+            onCrystalFlowComplete={handleCrystalFlowComplete}
           />
           <DiePickFlightLayer
             flights={diePickFlights}

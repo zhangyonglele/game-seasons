@@ -1,4 +1,5 @@
 import type { Season } from '@seasons/game-data';
+import { memo } from 'react';
 
 interface CardBackViewProps {
   season?: Season;
@@ -43,7 +44,7 @@ const SEASON_CREST_ACCENT: Record<
  * 《四季物语》奥术力量卡统一卡背组件：
  * 深暮蓝紫魔典羊皮质感 + 鎏金双边框 + 中央四季元素星盘纹章。
  */
-export function CardBackView({
+export const CardBackView = memo(function CardBackView({
   season = 'winter',
   variant = 'full',
   glowing = false,
@@ -132,4 +133,4 @@ export function CardBackView({
       </div>
     </div>
   );
-}
+});

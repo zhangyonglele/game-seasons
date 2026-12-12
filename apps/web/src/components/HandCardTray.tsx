@@ -1,5 +1,5 @@
 import { getCardSummonability, type CardInstance, type GameState } from '@seasons/engine';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useGameStore } from '../store/gameStore';
 import { PowerCard } from './PowerCard';
@@ -30,7 +30,7 @@ interface HoveredHandAnchor {
 /** 浮出卡牌本体宽度 (172px) * 最终缩放 (1.16) 的半宽 + 视口安全边距 */
 const FLOATING_CARD_SAFE_HALF_WIDTH = Math.ceil((172 * 1.16) / 2) + 12;
 
-export function HandCardTray({
+export const HandCardTray = memo(function HandCardTray({
   cards,
   state,
   viewerPlayerId,
@@ -245,4 +245,4 @@ export function HandCardTray({
       {renderFloatingPortal()}
     </>
   );
-}
+});

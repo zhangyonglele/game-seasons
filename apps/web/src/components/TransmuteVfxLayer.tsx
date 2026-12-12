@@ -1,6 +1,7 @@
 import type { ElementType } from '@seasons/game-data';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { computeCrystalShardCount } from '../utils/gameVfxEvents';
+import { createAnchorTracker, hideNodeOnce, subscribeVfxFrame } from '../utils/vfxRuntime';
 import {
   playCrystalTick,
   playTransmuteCrystallize,
@@ -66,29 +67,18 @@ function quadBezier(p0: number, p1: number, p2: number, t: number): number {
   return u * u * p0 + 2 * u * t * p1 + t * t * p2;
 }
 
-function queryElementCenter(selector: string): Point2D | null {
-  if (typeof document === 'undefined') return null;
-  const el = document.querySelector<HTMLElement>(selector);
-  if (!el) return null;
-  const r = el.getBoundingClientRect();
-  if (r.width === 0 && r.height === 0) return null;
-  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-}
-
-function queryElementRect(selector: string): DOMRect | null {
-  if (typeof document === 'undefined') return null;
-  const el = document.querySelector<HTMLElement>(selector);
-  if (!el) return null;
-  const r = el.getBoundingClientRect();
-  if (r.width === 0 && r.height === 0) return null;
-  return r;
-}
-
-/** 晶莹多面体紫晶 SVG */
-function FacetedCrystalSvg({ enhanced, size }: { enhanced: boolean; size: number }) {
-  const uid = useId();
-  const gradId = `${uid}-grad`;
-  const facetId = `${uid}-facet`;
+/** 晶莹多面体紫晶 SVG（复用父层共享渐变 ID，避免 12 枚碎片重复建 <defs>） */
+function FacetedCrystalSvg({
+  enhanced,
+  size,
+  gradId,
+  facetId,
+}: {
+  enhanced: boolean;
+  size: number;
+  gradId: string;
+  facetId: string;
+}) {
   return (
     <svg
       width={size}
@@ -98,17 +88,6 @@ function FacetedCrystalSvg({ enhanced, size }: { enhanced: boolean; size: number
       aria-hidden="true"
       className="overflow-visible"
     >
-      <defs>
-        <linearGradient id={gradId} x1="4" y1="2" x2="24" y2="34" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor={enhanced ? '#fef08a' : '#fae8ff'} />
-          <stop offset="38%" stopColor="#e879f9" />
-          <stop offset="100%" stopColor="#9333ea" />
-        </linearGradient>
-        <linearGradient id={facetId} x1="14" y1="2" x2="24" y2="20" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.88" />
-          <stop offset="100%" stopColor="#d946ef" stopOpacity="0.25" />
-        </linearGradient>
-      </defs>
       {/* 外轮廓 */}
       <polygon
         points="14,1 25,13 14,35 3,13"
@@ -194,8 +173,11 @@ function SingleTransmuteEffect({
   onCompleteRef.current = onComplete;
 
   useEffect(() => {
-    let rafId = 0;
+    let startRafId = 0;
+    let unsubscribeFrame: (() => void) | null = null;
     let cancelled = false;
+    const tracker = createAnchorTracker();
+    const hiddenMap = new WeakMap<HTMLElement, boolean>();
 
     const startAnimation = () => {
       if (cancelled) return;
@@ -204,7 +186,7 @@ function SingleTransmuteEffect({
       const winH = window.innerHeight;
 
       // 1. 解析起点坐标列表（每枚被晶化元素）
-      const reserveRect = queryElementRect(`[data-reserve-anchor="${item.playerId}"]`);
+      const reserveRect = tracker.getRect(`[data-reserve-anchor="${item.playerId}"]`);
       const fallbackCenter: Point2D = reserveRect
         ? { x: reserveRect.left + reserveRect.width / 2, y: reserveRect.top + reserveRect.height / 2 }
         : item.isOpponent
@@ -224,10 +206,10 @@ function SingleTransmuteEffect({
       // 2. 计算炼金晶化阵（Nexus）中心点
       let nexus: Point2D;
       if (item.isOpponent) {
-        const oppRect = queryElementRect(`[data-opponent-id="${item.playerId}"]`);
+        const oppRect = tracker.getRect(`[data-opponent-id="${item.playerId}"]`);
         nexus = oppRect
           ? {
-              x: Math.min(winW - 80, oppRect.right + 44),
+              x: Math.min(winW - 80, oppRect.left + oppRect.width + 44),
               y: Math.max(96, Math.min(winH - 120, oppRect.top + oppRect.height * 0.42)),
             }
           : { x: 310, y: 200 };
@@ -238,8 +220,9 @@ function SingleTransmuteEffect({
         };
       }
 
+      const crystalSelector = `[data-crystal-anchor="${item.playerId}"]`;
       const measureCrystalTarget = (): Point2D => {
-        const live = queryElementCenter(`[data-crystal-anchor="${item.playerId}"]`);
+        const live = tracker.getCenter(crystalSelector);
         if (live) return live;
         return item.isOpponent ? { x: 220, y: 110 } : { x: 260, y: winH - 220 };
       };
@@ -269,7 +252,7 @@ function SingleTransmuteEffect({
           const localT = clamp01((rawT - stagger) / (0.35 - stagger * 0.5));
 
           if (rawT >= 0.39) {
-            node.style.opacity = '0';
+            hideNodeOnce(node, hiddenMap);
             return;
           }
 
@@ -298,28 +281,34 @@ function SingleTransmuteEffect({
 
           node.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${scale.toFixed(3)}) rotate(${rot.toFixed(1)}deg)`;
           node.style.opacity = opacity.toFixed(3);
+          hiddenMap.set(node, false);
         });
 
         // ---------- 炼金法阵光环 (0.06 -> 0.72) ----------
         if (nexusCircleRef.current) {
-          let circleOpacity = 0;
-          let circleScale = 0.4;
-          if (rawT < 0.34) {
-            const p = easeOutCubic(clamp01((rawT - 0.04) / 0.3));
-            circleOpacity = p * 0.88;
-            circleScale = lerp(0.35, 1.0, p);
-          } else if (rawT < 0.52) {
-            const p = (rawT - 0.34) / 0.18;
-            circleOpacity = lerp(0.95, 0.78, p);
-            circleScale = lerp(1.0, 1.24, easeOutCubic(p));
+          if (rawT > 0.76) {
+            hideNodeOnce(nexusCircleRef.current, hiddenMap);
           } else {
-            const p = clamp01((rawT - 0.52) / 0.22);
-            circleOpacity = lerp(0.78, 0, p);
-            circleScale = lerp(1.24, 1.48, p);
+            let circleOpacity = 0;
+            let circleScale = 0.4;
+            if (rawT < 0.34) {
+              const p = easeOutCubic(clamp01((rawT - 0.04) / 0.3));
+              circleOpacity = p * 0.88;
+              circleScale = lerp(0.35, 1.0, p);
+            } else if (rawT < 0.52) {
+              const p = (rawT - 0.34) / 0.18;
+              circleOpacity = lerp(0.95, 0.78, p);
+              circleScale = lerp(1.0, 1.24, easeOutCubic(p));
+            } else {
+              const p = clamp01((rawT - 0.52) / 0.22);
+              circleOpacity = lerp(0.78, 0, p);
+              circleScale = lerp(1.24, 1.48, p);
+            }
+            const rotDeg = rawT * 290;
+            nexusCircleRef.current.style.transform = `translate3d(${nexus.x.toFixed(1)}px, ${nexus.y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${circleScale.toFixed(3)}) rotate(${rotDeg.toFixed(1)}deg)`;
+            nexusCircleRef.current.style.opacity = circleOpacity.toFixed(3);
+            hiddenMap.set(nexusCircleRef.current, false);
           }
-          const rotDeg = rawT * 290;
-          nexusCircleRef.current.style.transform = `translate3d(${nexus.x.toFixed(1)}px, ${nexus.y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${circleScale.toFixed(3)}) rotate(${rotDeg.toFixed(1)}deg)`;
-          nexusCircleRef.current.style.opacity = circleOpacity.toFixed(3);
         }
 
         // ---------- 阶段 2 (0.34 -> 0.58)：晶化坍缩爆闪 + 冲击波 + 紫晶显形 + 收益浮标 ----------
@@ -329,38 +318,48 @@ function SingleTransmuteEffect({
         }
 
         if (nexusFlashRef.current) {
-          const flashT = clamp01((rawT - 0.32) / 0.22);
-          const flashAlpha =
-            rawT < 0.32 || rawT > 0.56
-              ? 0
-              : flashT < 0.25
-                ? flashT / 0.25
-                : 1 - (flashT - 0.25) / 0.75;
-          const flashScale = lerp(0.45, 1.85, easeOutCubic(flashT));
-          nexusFlashRef.current.style.transform = `translate3d(${nexus.x.toFixed(1)}px, ${nexus.y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${flashScale.toFixed(3)})`;
-          nexusFlashRef.current.style.opacity = (flashAlpha * 0.95).toFixed(3);
+          if (rawT < 0.32 || rawT > 0.56) {
+            hideNodeOnce(nexusFlashRef.current, hiddenMap);
+          } else {
+            const flashT = clamp01((rawT - 0.32) / 0.22);
+            const flashAlpha = flashT < 0.25 ? flashT / 0.25 : 1 - (flashT - 0.25) / 0.75;
+            const flashScale = lerp(0.45, 1.85, easeOutCubic(flashT));
+            nexusFlashRef.current.style.transform = `translate3d(${nexus.x.toFixed(1)}px, ${nexus.y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${flashScale.toFixed(3)})`;
+            nexusFlashRef.current.style.opacity = (flashAlpha * 0.95).toFixed(3);
+            hiddenMap.set(nexusFlashRef.current, false);
+          }
         }
 
         if (ring1Ref.current) {
-          const rT = clamp01((rawT - 0.34) / 0.3);
-          const rAlpha = rawT < 0.34 || rawT > 0.65 ? 0 : (1 - rT) * 0.92;
-          const rScale = lerp(0.28, 2.05, easeOutCubic(rT));
-          ring1Ref.current.style.transform = `translate3d(${nexus.x.toFixed(1)}px, ${nexus.y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${rScale.toFixed(3)})`;
-          ring1Ref.current.style.opacity = rAlpha.toFixed(3);
+          if (rawT < 0.34 || rawT > 0.65) {
+            hideNodeOnce(ring1Ref.current, hiddenMap);
+          } else {
+            const rT = clamp01((rawT - 0.34) / 0.3);
+            const rAlpha = (1 - rT) * 0.92;
+            const rScale = lerp(0.28, 2.05, easeOutCubic(rT));
+            ring1Ref.current.style.transform = `translate3d(${nexus.x.toFixed(1)}px, ${nexus.y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${rScale.toFixed(3)})`;
+            ring1Ref.current.style.opacity = rAlpha.toFixed(3);
+            hiddenMap.set(ring1Ref.current, false);
+          }
         }
 
         if (ring2Ref.current) {
-          const rT = clamp01((rawT - 0.39) / 0.32);
-          const rAlpha = rawT < 0.39 || rawT > 0.72 ? 0 : (1 - rT) * 0.68;
-          const rScale = lerp(0.25, 2.45, easeOutCubic(rT));
-          ring2Ref.current.style.transform = `translate3d(${nexus.x.toFixed(1)}px, ${nexus.y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${rScale.toFixed(3)})`;
-          ring2Ref.current.style.opacity = rAlpha.toFixed(3);
+          if (rawT < 0.39 || rawT > 0.72) {
+            hideNodeOnce(ring2Ref.current, hiddenMap);
+          } else {
+            const rT = clamp01((rawT - 0.39) / 0.32);
+            const rAlpha = (1 - rT) * 0.68;
+            const rScale = lerp(0.25, 2.45, easeOutCubic(rT));
+            ring2Ref.current.style.transform = `translate3d(${nexus.x.toFixed(1)}px, ${nexus.y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${rScale.toFixed(3)})`;
+            ring2Ref.current.style.opacity = rAlpha.toFixed(3);
+            hiddenMap.set(ring2Ref.current, false);
+          }
         }
 
         // 中央母晶短暂凝聚裂变 (0.33 -> 0.55)
         if (masterCrystalRef.current) {
           if (rawT < 0.33 || rawT > 0.56) {
-            masterCrystalRef.current.style.opacity = '0';
+            hideNodeOnce(masterCrystalRef.current, hiddenMap);
           } else {
             const mT = (rawT - 0.33) / 0.23;
             const mScale =
@@ -370,6 +369,7 @@ function SingleTransmuteEffect({
             const mOpacity = mT < 0.35 ? mT / 0.35 : lerp(1, 0, (mT - 0.35) / 0.65);
             masterCrystalRef.current.style.transform = `translate3d(${nexus.x.toFixed(1)}px, ${nexus.y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${mScale.toFixed(3)})`;
             masterCrystalRef.current.style.opacity = mOpacity.toFixed(3);
+            hiddenMap.set(masterCrystalRef.current, false);
           }
         }
 
@@ -377,11 +377,11 @@ function SingleTransmuteEffect({
         sparkleAngles.forEach((sp, i) => {
           const node = sparkleRefs.current[i];
           if (!node) return;
-          const sT = clamp01((rawT - 0.34) / 0.34);
           if (rawT < 0.34 || rawT > 0.68) {
-            node.style.opacity = '0';
+            hideNodeOnce(node, hiddenMap);
             return;
           }
+          const sT = clamp01((rawT - 0.34) / 0.34);
           const d = sp.dist * easeOutCubic(sT);
           const sx = nexus.x + Math.cos(sp.angle) * d;
           const sy = nexus.y + Math.sin(sp.angle) * d;
@@ -389,12 +389,13 @@ function SingleTransmuteEffect({
           const sOpacity = sT < 0.2 ? sT / 0.2 : lerp(1, 0, (sT - 0.2) / 0.8);
           node.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%) scale(${sScale.toFixed(2)}) rotate(${(sT * 180).toFixed(0)}deg)`;
           node.style.opacity = sOpacity.toFixed(3);
+          hiddenMap.set(node, false);
         });
 
         // 炼金晶化收益浮标 (+N 💎)
         if (yieldBadgeRef.current) {
           if (rawT < 0.35 || rawT > 0.88) {
-            yieldBadgeRef.current.style.opacity = '0';
+            hideNodeOnce(yieldBadgeRef.current, hiddenMap);
           } else {
             const bT = clamp01((rawT - 0.35) / 0.53);
             const riseY = nexus.y - (item.isOpponent ? 18 : 34) - easeOutCubic(bT) * (item.isOpponent ? 24 : 38);
@@ -403,6 +404,7 @@ function SingleTransmuteEffect({
               bT < 0.16 ? bT / 0.16 : bT > 0.72 ? lerp(1, 0, (bT - 0.72) / 0.28) : 1;
             yieldBadgeRef.current.style.transform = `translate3d(${nexus.x.toFixed(1)}px, ${riseY.toFixed(1)}px, 0) translate(-50%, -50%) scale(${bScale.toFixed(3)})`;
             yieldBadgeRef.current.style.opacity = bOpacity.toFixed(3);
+            hiddenMap.set(yieldBadgeRef.current, false);
           }
         }
 
@@ -414,13 +416,13 @@ function SingleTransmuteEffect({
           const startT = 0.46 + spec.staggerNorm;
           const endT = Math.min(0.99, startT + 0.4);
           if (rawT < startT) {
-            node.style.opacity = '0';
+            hideNodeOnce(node, hiddenMap);
             return;
           }
 
           const localT = clamp01((rawT - startT) / (endT - startT));
           if (localT >= 1) {
-            node.style.opacity = '0';
+            hideNodeOnce(node, hiddenMap);
             if (!shardLandedFlags[idx]) {
               shardLandedFlags[idx] = true;
               if (!impactNotified) {
@@ -463,11 +465,12 @@ function SingleTransmuteEffect({
           const opacity = localT < 0.12 ? localT / 0.12 : localT > 0.88 ? lerp(1, 0, (localT - 0.88) / 0.12) : 1;
           node.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${scale.toFixed(3)}) rotate(${rot.toFixed(1)}deg)`;
           node.style.opacity = opacity.toFixed(3);
+          hiddenMap.set(node, false);
         });
 
-        if (rawT < 1) {
-          rafId = window.requestAnimationFrame(tick);
-        } else {
+        if (rawT >= 1) {
+          unsubscribeFrame?.();
+          unsubscribeFrame = null;
           if (!impactNotified) {
             impactNotified = true;
             onImpactRef.current(item.id, item.playerId, item.crystalsGained);
@@ -476,19 +479,23 @@ function SingleTransmuteEffect({
         }
       };
 
-      rafId = window.requestAnimationFrame(tick);
+      unsubscribeFrame = subscribeVfxFrame(tick);
     };
 
-    rafId = window.requestAnimationFrame(startAnimation);
+    startRafId = window.requestAnimationFrame(startAnimation);
 
     return () => {
       cancelled = true;
-      window.cancelAnimationFrame(rafId);
+      window.cancelAnimationFrame(startRafId);
+      unsubscribeFrame?.();
+      tracker.clear();
     };
   }, [item, shardCount, shardSpecs, sparkleAngles]);
 
   const nexusUid = useId();
   const nexusBgId = `${nexusUid}-nexus-bg`;
+  const crystalGradId = `${nexusUid}-c-grad`;
+  const crystalFacetId = `${nexusUid}-c-facet`;
   const circleSize = item.isOpponent ? 76 : 132;
   const shardSvgSize = item.isOpponent ? 14 : 20;
   const sourceTag =
@@ -503,8 +510,22 @@ function SingleTransmuteEffect({
   return (
     <div
       className="fixed inset-0 pointer-events-none z-[68]"
-      style={{ visibility: visible ? 'visible' : 'hidden' }}
+      style={{ visibility: visible ? 'visible' : 'hidden', contain: 'layout style' }}
     >
+      {/* 共享水晶渐变定义（避免每枚碎片各自创建重复 <defs>） */}
+      <svg width="0" height="0" className="absolute" aria-hidden="true">
+        <defs>
+          <linearGradient id={crystalGradId} x1="4" y1="2" x2="24" y2="34" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor={item.isEnhanced ? '#fef08a' : '#fae8ff'} />
+            <stop offset="38%" stopColor="#e879f9" />
+            <stop offset="100%" stopColor="#9333ea" />
+          </linearGradient>
+          <linearGradient id={crystalFacetId} x1="14" y1="2" x2="24" y2="20" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#ffffff" stopOpacity="0.88" />
+            <stop offset="100%" stopColor="#d946ef" stopOpacity="0.25" />
+          </linearGradient>
+        </defs>
+      </svg>
       {/* 炼金晶化星盘法阵 */}
       <div
         ref={nexusCircleRef}
@@ -565,9 +586,8 @@ function SingleTransmuteEffect({
           width: item.isOpponent ? 62 : 108,
           height: item.isOpponent ? 62 : 108,
           background: item.isEnhanced
-            ? 'radial-gradient(circle, rgba(255,255,255,0.98) 0%, rgba(253,224,71,0.8) 32%, rgba(232,121,249,0.45) 62%, transparent 76%)'
-            : 'radial-gradient(circle, rgba(255,255,255,0.96) 0%, rgba(240,171,252,0.82) 34%, rgba(192,132,252,0.42) 64%, transparent 76%)',
-          filter: 'blur(3px)',
+            ? 'radial-gradient(circle, rgba(255,255,255,0.98) 0%, rgba(253,224,71,0.8) 32%, rgba(232,121,249,0.45) 62%, transparent 78%)'
+            : 'radial-gradient(circle, rgba(255,255,255,0.96) 0%, rgba(240,171,252,0.82) 34%, rgba(192,132,252,0.42) 64%, transparent 78%)',
         }}
       />
 
@@ -602,7 +622,12 @@ function SingleTransmuteEffect({
             : 'drop-shadow(0 0 16px rgba(240,171,252,0.95))',
         }}
       >
-        <FacetedCrystalSvg enhanced={item.isEnhanced} size={item.isOpponent ? 24 : 36} />
+        <FacetedCrystalSvg
+          enhanced={item.isEnhanced}
+          size={item.isOpponent ? 24 : 36}
+          gradId={crystalGradId}
+          facetId={crystalFacetId}
+        />
       </div>
 
       {/* 迸射星屑 */}
@@ -667,7 +692,12 @@ function SingleTransmuteEffect({
               : 'drop-shadow(0 0 10px rgba(232,121,249,0.92))',
           }}
         >
-          <FacetedCrystalSvg enhanced={item.isEnhanced} size={shardSvgSize} />
+          <FacetedCrystalSvg
+            enhanced={item.isEnhanced}
+            size={shardSvgSize}
+            gradId={crystalGradId}
+            facetId={crystalFacetId}
+          />
         </div>
       ))}
 
@@ -677,7 +707,7 @@ function SingleTransmuteEffect({
         className="fixed top-0 left-0 opacity-0 will-change-transform"
       >
         <div
-          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 shadow-2xl backdrop-blur-md whitespace-nowrap ${
+          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 shadow-2xl whitespace-nowrap ${
             item.isEnhanced
               ? 'bg-gradient-to-r from-fuchsia-950/95 via-purple-950/95 to-amber-950/95 border-amber-300/80 text-amber-100 shadow-fuchsia-500/40'
               : 'bg-fuchsia-950/95 border-fuchsia-300/75 text-fuchsia-100 shadow-fuchsia-500/35'
@@ -700,7 +730,7 @@ function SingleTransmuteEffect({
  * 全局能量晶化动效浮层（60fps GPU 合成）：
  * 阶段 1 元素从储备区飞离汇聚 → 阶段 2 炼金阵心坍缩爆闪凝结为紫晶 → 阶段 3 水晶碎片沿弧线飞入水晶槽。
  */
-export function TransmuteVfxLayer({
+export const TransmuteVfxLayer = memo(function TransmuteVfxLayer({
   effects,
   crystalPulses,
   soundEnabled,
@@ -721,20 +751,29 @@ export function TransmuteVfxLayer({
           onComplete={onComplete}
         />
       ))}
-      {pulseList.map((pulse) => (
-        <div
-          key={`cp-${pulse.key}`}
-          className="fixed pointer-events-none z-[69]"
-          style={{
-            left: pulse.anchorPoint!.x,
-            top: pulse.anchorPoint!.y - 6,
-          }}
-        >
-          <span className="crystal-delta-float inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-gradient-to-r from-fuchsia-500 to-purple-500 border border-fuchsia-200/80 text-white text-xs font-black shadow-lg shadow-fuchsia-500/50 whitespace-nowrap">
-            +{pulse.delta}
-          </span>
-        </div>
-      ))}
+      {pulseList.map((pulse) => {
+        const isLoss = pulse.delta < 0;
+        return (
+          <div
+            key={`cp-${pulse.key}`}
+            className="fixed pointer-events-none z-[69]"
+            style={{
+              left: pulse.anchorPoint!.x,
+              top: pulse.anchorPoint!.y - 6,
+            }}
+          >
+            <span
+              className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full border text-white text-xs font-black shadow-lg whitespace-nowrap ${
+                isLoss
+                  ? 'crystal-loss-float bg-gradient-to-r from-rose-600 to-red-600 border-rose-200/85 shadow-rose-500/55'
+                  : 'crystal-delta-float bg-gradient-to-r from-fuchsia-500 to-purple-500 border-fuchsia-200/80 shadow-fuchsia-500/50'
+              }`}
+            >
+              {isLoss ? pulse.delta : `+${pulse.delta}`}
+            </span>
+          </div>
+        );
+      })}
     </>
   );
-}
+});

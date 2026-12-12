@@ -1,5 +1,6 @@
 import type { PlayerColor, Season, SeasonDie } from '@seasons/game-data';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { createAnchorTracker, subscribeVfxFrame } from '../utils/vfxRuntime';
 import { playDiePickLand } from '../utils/vfxSound';
 import type { SimpleRect } from './CardDrawFlightLayer';
 import { formatDieFaceCompact } from './dice3d/faceSummary';
@@ -63,15 +64,6 @@ function quadBezier(p0: number, p1: number, p2: number, t: number): number {
   return u * u * p0 + 2 * u * t * p1 + t * t * p2;
 }
 
-function queryRect(selector: string): SimpleRect | null {
-  if (typeof document === 'undefined') return null;
-  const el = document.querySelector<HTMLElement>(selector);
-  if (!el) return null;
-  const r = el.getBoundingClientRect();
-  if (r.width === 0 && r.height === 0) return null;
-  return { left: r.left, top: r.top, width: r.width, height: r.height };
-}
-
 function rectCenter(r: SimpleRect): Point2D {
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 }
@@ -123,9 +115,11 @@ function SingleDiePickFlight({
   onCompleteRef.current = onComplete;
 
   useEffect(() => {
-    let rafId = 0;
+    let startRafId = 0;
+    let unsubscribeFrame: (() => void) | null = null;
     let delayTimer = 0;
     let cancelled = false;
+    const tracker = createAnchorTracker();
 
     const startAnimation = () => {
       if (cancelled) return;
@@ -135,7 +129,7 @@ function SingleDiePickFlight({
 
       const originRect: SimpleRect =
         flight.startRect ??
-        queryRect(`[data-tray-die-id="${flight.die.id}"]`) ?? {
+        tracker.getRect(`[data-tray-die-id="${flight.die.id}"]`) ?? {
           left: winW * 0.5 - 76,
           top: winH * 0.42 - 76,
           width: 152,
@@ -143,9 +137,11 @@ function SingleDiePickFlight({
         };
       const origin = rectCenter(originRect);
       const startScale = Math.max(0.75, Math.min(1.42, originRect.width / FLYING_DIE_BASE_PX));
+      const targetAnchorSelector = `[data-player-die-anchor="${flight.playerId}"]`;
+      const oppSelector = `[data-opponent-id="${flight.playerId}"]`;
 
       const measureTarget = (): { center: Point2D; scale: number } => {
-        const live = queryRect(`[data-player-die-anchor="${flight.playerId}"]`);
+        const live = tracker.getRect(targetAnchorSelector);
         if (live) {
           return {
             center: rectCenter(live),
@@ -153,7 +149,7 @@ function SingleDiePickFlight({
           };
         }
         if (flight.isOpponent) {
-          const opp = queryRect(`[data-opponent-id="${flight.playerId}"]`);
+          const opp = tracker.getRect(oppSelector);
           return {
             center: opp
               ? { x: opp.left + opp.width - 44, y: opp.top + opp.height * 0.56 }
@@ -310,9 +306,9 @@ function SingleDiePickFlight({
           }
         }
 
-        if (rawT < 1) {
-          rafId = window.requestAnimationFrame(tick);
-        } else {
+        if (rawT >= 1) {
+          unsubscribeFrame?.();
+          unsubscribeFrame = null;
           if (!landed) {
             landed = true;
             onLandRef.current(flight);
@@ -321,28 +317,30 @@ function SingleDiePickFlight({
         }
       };
 
-      rafId = window.requestAnimationFrame(tick);
+      unsubscribeFrame = subscribeVfxFrame(tick);
     };
 
     if (flight.delayMs > 0) {
       delayTimer = window.setTimeout(() => {
-        rafId = window.requestAnimationFrame(startAnimation);
+        startRafId = window.requestAnimationFrame(startAnimation);
       }, flight.delayMs);
     } else {
-      rafId = window.requestAnimationFrame(startAnimation);
+      startRafId = window.requestAnimationFrame(startAnimation);
     }
 
     return () => {
       cancelled = true;
       if (delayTimer) window.clearTimeout(delayTimer);
-      window.cancelAnimationFrame(rafId);
+      window.cancelAnimationFrame(startRafId);
+      unsubscribeFrame?.();
+      tracker.clear();
     };
   }, [flight, claimSparks]);
 
   return (
     <div
       className="fixed inset-0 pointer-events-none z-[67]"
-      style={{ visibility: visible ? 'visible' : 'hidden' }}
+      style={{ visibility: visible ? 'visible' : 'hidden', contain: 'layout style' }}
     >
       {/* 丝绒盘拾取光爆与扩散环 */}
       <div
@@ -351,8 +349,7 @@ function SingleDiePickFlight({
         style={{
           width: 116,
           height: 116,
-          background: `radial-gradient(circle, rgba(255,255,255,0.92) 0%, ${palette.light}bb 34%, ${palette.main}44 64%, transparent 78%)`,
-          filter: 'blur(4px)',
+          background: `radial-gradient(circle, rgba(255,255,255,0.92) 0%, ${palette.light}bb 34%, ${palette.main}44 64%, transparent 80%)`,
         }}
       />
       <div
@@ -423,7 +420,7 @@ function SingleDiePickFlight({
         ref={captionRef}
         className="fixed top-0 left-0 opacity-0 will-change-transform"
       >
-        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-950/92 border border-amber-300/70 text-[11px] font-bold text-slate-100 shadow-2xl backdrop-blur-md whitespace-nowrap">
+        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-950/92 border border-amber-300/70 text-[11px] font-bold text-slate-100 shadow-2xl whitespace-nowrap">
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${PLAYER_DOT_CLASS[flight.playerColor] ?? 'bg-amber-300'}`}
           />
@@ -442,8 +439,7 @@ function SingleDiePickFlight({
         style={{
           width: 82,
           height: 82,
-          background: `radial-gradient(circle, rgba(255,255,255,0.94) 0%, #fef08acc 34%, ${palette.main}55 64%, transparent 78%)`,
-          filter: 'blur(3px)',
+          background: `radial-gradient(circle, rgba(255,255,255,0.94) 0%, #fef08acc 34%, ${palette.main}55 64%, transparent 80%)`,
         }}
       />
       <div
@@ -464,7 +460,7 @@ function SingleDiePickFlight({
  * 选骰飞入动效浮层（60fps GPU 合成）：
  * 丝绒掷骰盘拾取爆发 → 真实 3D 季节骰沿高抛弧线缩小飞入个人/对手骰槽 → 落槽定格光环与弹性入座。
  */
-export function DiePickFlightLayer({
+export const DiePickFlightLayer = memo(function DiePickFlightLayer({
   flights,
   soundEnabled,
   onFlightLand,
@@ -485,4 +481,4 @@ export function DiePickFlightLayer({
       ))}
     </>
   );
-}
+});

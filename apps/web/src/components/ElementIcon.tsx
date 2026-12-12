@@ -1,4 +1,5 @@
 import type { CardEffectTiming, ElementType } from '@seasons/game-data';
+import { memo } from 'react';
 import { ELEMENT_LABELS } from '../data/cardTexts';
 
 interface ElementIconProps {
@@ -14,7 +15,11 @@ const SIZE_MAP = {
   lg: 'w-8 h-8 text-sm',
 };
 
-export function ElementIcon({ element, size = 'md', showLabel = false }: ElementIconProps) {
+export const ElementIcon = memo(function ElementIcon({
+  element,
+  size = 'md',
+  showLabel = false,
+}: ElementIconProps) {
   const meta = ELEMENT_LABELS[element];
   return (
     <span
@@ -38,9 +43,15 @@ export function ElementIcon({ element, size = 'md', showLabel = false }: Element
       {showLabel && <span>{meta.zh}</span>}
     </span>
   );
-}
+});
 
-export function CrystalBadge({ value, size = 'sm' }: { value: number; size?: 'xs' | 'sm' | 'md' }) {
+export const CrystalBadge = memo(function CrystalBadge({
+  value,
+  size = 'sm',
+}: {
+  value: number;
+  size?: 'xs' | 'sm' | 'md';
+}) {
   const cls =
     size === 'xs'
       ? 'text-[10px] px-1.5 py-0.5'
@@ -58,9 +69,9 @@ export function CrystalBadge({ value, size = 'sm' }: { value: number; size?: 'xs
       <span>{value}</span>
     </span>
   );
-}
+});
 
-export function TimingBadge({ timing }: { timing: CardEffectTiming }) {
+export const TimingBadge = memo(function TimingBadge({ timing }: { timing: CardEffectTiming }) {
   const map: Record<CardEffectTiming, { symbol: string; label: string; cls: string }> = {
     SUMMON: { symbol: '⚡', label: '入场', cls: 'bg-yellow-500/20 text-yellow-200 border-yellow-400/40' },
     ACTIVATE: { symbol: '⚙', label: '激活', cls: 'bg-cyan-500/20 text-cyan-200 border-cyan-400/40' },
@@ -78,9 +89,9 @@ export function TimingBadge({ timing }: { timing: CardEffectTiming }) {
       <span>{info.label}</span>
     </span>
   );
-}
+});
 
-export function PipsView({ pips }: { pips: 1 | 2 | 3 }) {
+export const PipsView = memo(function PipsView({ pips }: { pips: 1 | 2 | 3 }) {
   return (
     <span className="inline-flex items-center gap-0.5" title={`时间推进 ${pips} 格`}>
       {Array.from({ length: pips }, (_, i) => (
@@ -88,4 +99,4 @@ export function PipsView({ pips }: { pips: 1 | 2 | 3 }) {
       ))}
     </span>
   );
-}
+});

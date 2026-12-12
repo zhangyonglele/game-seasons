@@ -7,7 +7,7 @@ import {
   type ElementType,
   type PlayerCount,
 } from '@seasons/game-data';
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { getCardText } from '../data/cardTexts';
 import { useGameStore } from '../store/gameStore';
 import { CrystalBadge, ElementIcon, TimingBadge } from './ElementIcon';
@@ -36,7 +36,7 @@ interface PowerCardProps {
   onClick?: () => void;
 }
 
-export function PowerCard({
+export const PowerCard = memo(function PowerCard({
   cardId,
   instance,
   playerCount = 2,
@@ -332,4 +332,4 @@ export function PowerCard({
       )}
     </button>
   );
-}
+});

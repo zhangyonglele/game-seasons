@@ -1,6 +1,6 @@
 import type { Season, SeasonDie } from '@seasons/game-data';
 import { Maximize2 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { CrystalBadge, ElementIcon, PipsView } from './ElementIcon';
 import { DieInspectModal } from './DieInspectModal';
 import { Dice3DCanvas } from './dice3d/Dice3DCanvas';
@@ -43,7 +43,7 @@ const FALLBACK_STYLE: Record<Season, string> = {
   autumn: 'from-rose-500/35 to-red-900/70 border-rose-400/70',
 };
 
-export function SeasonDieView({
+export const SeasonDieView = memo(function SeasonDieView({
   die,
   selectable = false,
   takenByName,
@@ -253,4 +253,4 @@ export function SeasonDieView({
       )}
     </>
   );
-}
+});

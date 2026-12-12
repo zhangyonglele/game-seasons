@@ -34,6 +34,9 @@ describe('gameVfxEvents', () => {
     expect(res.diePicks).toHaveLength(0);
     expect(res.seasonTrackMoves).toHaveLength(0);
     expect(res.seasonTransitions).toHaveLength(0);
+    expect(res.energyConversions).toHaveLength(0);
+    expect(res.energyRemovals).toHaveLength(0);
+    expect(res.crystalFlows).toHaveLength(0);
   });
 
   it('extracts transmutation events for both regular and card sources', () => {
@@ -380,5 +383,342 @@ describe('gameVfxEvents', () => {
       fromDeg: 360,
       toDeg: 270,
     });
+  });
+
+  it('extracts bonus action energy exchange (including mixed reserve + water amulet slots)', () => {
+    const logs: StructuredLogEntry[] = [
+      makeLog(80, {
+        type: 'ENERGY_LOST',
+        playerId: 'p1',
+        energies: ['fire'],
+        from: 'RESERVE',
+        reason: 'BONUS_EXCHANGE_ENERGY',
+      }),
+      makeLog(81, {
+        type: 'ENERGY_LOST',
+        playerId: 'p1',
+        energies: ['earth'],
+        from: 'CARD_CONTAINER',
+        sourceCardInstanceId: 'card_04_1',
+        reason: 'BONUS_EXCHANGE_ENERGY',
+      }),
+      makeLog(82, {
+        type: 'ENERGY_GAINED',
+        playerId: 'p1',
+        energies: ['water', 'air'],
+        target: 'RESERVE',
+        source: 'BONUS_EXCHANGE_ENERGY',
+      }),
+    ];
+
+    const res = extractNewVfxEvents(logs, 79);
+    expect(res.energyRemovals).toHaveLength(0);
+    expect(res.energyConversions).toEqual([
+      {
+        logId: 82,
+        playerId: 'p1',
+        kind: 'EXCHANGE',
+        fromEnergies: ['fire', 'earth'],
+        toEnergies: ['water', 'air'],
+        fromCardInstanceIds: [undefined, 'card_04_1'],
+        targetCardInstanceId: undefined,
+        sourceCardId: undefined,
+        sourceCardInstanceId: undefined,
+        sourceLabel: '元素转换',
+        source: 'BONUS_EXCHANGE_ENERGY',
+      },
+    ]);
+  });
+
+  it('extracts Mirror of the Seasons (#47), Air Elemental (#40), and Glutton Cauldron (#35) conversions', () => {
+    const logs: StructuredLogEntry[] = [
+      // #47 四季之镜：付 2 水晶将 2 火转为 2 水
+      makeLog(90, {
+        type: 'CRYSTALS_CHANGED',
+        playerId: 'p1',
+        delta: -2,
+        newTotal: 8,
+        source: 'CARD_47_card_47_1',
+      }),
+      makeLog(91, {
+        type: 'ENERGY_LOST',
+        playerId: 'p1',
+        energies: ['fire', 'fire'],
+        from: 'RESERVE',
+        reason: 'CARD_47_card_47_1',
+      }),
+      makeLog(92, {
+        type: 'ENERGY_GAINED',
+        playerId: 'p1',
+        energies: ['water', 'water'],
+        target: 'RESERVE',
+        source: 'CARD_47_card_47_1',
+      }),
+      // #40 风元素：将对手 p2、p3 的非风能量转为风
+      makeLog(93, {
+        type: 'ENERGY_LOST',
+        playerId: 'p2',
+        energies: ['water', 'earth'],
+        from: 'RESERVE',
+        reason: 'CARD_40_card_40_1',
+      }),
+      makeLog(94, {
+        type: 'ENERGY_GAINED',
+        playerId: 'p2',
+        energies: ['air', 'air'],
+        target: 'RESERVE',
+        source: 'CARD_40_card_40_1',
+      }),
+      // #35 贪婪坩埚装填
+      makeLog(95, {
+        type: 'ENERGY_LOST',
+        playerId: 'p1',
+        energies: ['earth'],
+        from: 'RESERVE',
+        reason: 'CARD_35_LOAD_card_35_1',
+      }),
+      makeLog(96, {
+        type: 'ENERGY_GAINED',
+        playerId: 'p1',
+        energies: ['earth'],
+        target: 'CARD_CONTAINER',
+        targetCardInstanceId: 'card_35_1',
+        source: 'CARD_35_LOAD_card_35_1',
+      }),
+    ];
+
+    const res = extractNewVfxEvents(logs, 89);
+    expect(res.energyConversions).toHaveLength(3);
+    expect(res.energyConversions[0]?.kind).toBe('MIRROR');
+    expect(res.energyConversions[0]?.sourceCardId).toBe(47);
+    expect(res.energyConversions[1]?.kind).toBe('AIR_ELEMENTAL');
+    expect(res.energyConversions[1]?.playerId).toBe('p2');
+    expect(res.energyConversions[1]?.toEnergies).toEqual(['air', 'air']);
+    expect(res.energyConversions[2]?.kind).toBe('CONTAINER_LOAD');
+    expect(res.energyConversions[2]?.targetCardInstanceId).toBe('card_35_1');
+    expect(res.crystalFlows).toEqual([
+      {
+        kind: 'LOSS',
+        logId: 90,
+        playerId: 'p1',
+        amount: 2,
+        lossKind: 'PAYMENT',
+        source: 'CARD_47_card_47_1',
+        sourceCardId: 47,
+        sourceCardInstanceId: 'card_47_1',
+        sourceLabel: '四季之镜',
+      },
+    ]);
+  });
+
+  it('extracts energy removals for overflow, card costs, curse wipes, and ignores transmute/summon', () => {
+    const logs: StructuredLogEntry[] = [
+      // 晶化与常规召唤能量消耗不应进入 energyRemovals
+      makeLog(100, {
+        type: 'ENERGY_LOST',
+        playerId: 'p1',
+        energies: ['fire'],
+        from: 'RESERVE',
+        reason: 'TRANSMUTE',
+      }),
+      makeLog(101, {
+        type: 'ENERGY_LOST',
+        playerId: 'p1',
+        energies: ['water'],
+        from: 'RESERVE',
+        reason: 'SUMMON_COST_CARD_01',
+      }),
+      // 溢出弃置
+      makeLog(102, {
+        type: 'ENERGY_LOST',
+        playerId: 'p1',
+        energies: ['air', 'earth'],
+        from: 'RESERVE',
+        reason: 'OVERFLOW_DISCARD',
+      }),
+      // #34 水晶球消耗 4 能量（2 储备 + 2 水之护符合并）
+      makeLog(103, {
+        type: 'ENERGY_LOST',
+        playerId: 'p1',
+        energies: ['fire', 'water'],
+        from: 'RESERVE',
+        reason: 'CARD_34_SUMMON_card_34_1',
+      }),
+      makeLog(104, {
+        type: 'ENERGY_LOST',
+        playerId: 'p1',
+        energies: ['earth', 'air'],
+        from: 'CARD_CONTAINER',
+        sourceCardInstanceId: 'card_04_1',
+        reason: 'CARD_34_SUMMON_card_34_1',
+      }),
+      // #24 梦境药水清库
+      makeLog(105, {
+        type: 'ENERGY_LOST',
+        playerId: 'p2',
+        energies: ['water', 'water', 'fire'],
+        from: 'RESERVE',
+        reason: 'CARD_24_card_24_1',
+      }),
+    ];
+
+    const res = extractNewVfxEvents(logs, 99);
+    expect(res.energyRemovals).toHaveLength(3);
+    expect(res.energyRemovals[0]).toMatchObject({
+      playerId: 'p1',
+      kind: 'OVERFLOW',
+      energies: ['air', 'earth'],
+      sourceLabel: '储备溢出弃置',
+    });
+    expect(res.energyRemovals[1]).toMatchObject({
+      playerId: 'p1',
+      kind: 'CARD_COST',
+      energies: ['fire', 'water', 'earth', 'air'],
+      fromCardInstanceIds: [undefined, undefined, 'card_04_1', 'card_04_1'],
+      sourceCardId: 34,
+    });
+    expect(res.energyRemovals[2]).toMatchObject({
+      playerId: 'p2',
+      kind: 'CURSE_WIPE',
+      energies: ['water', 'water', 'fire'],
+      sourceCardId: 24,
+    });
+  });
+
+  it('extracts crystal steals (#33 Leech, #11 Figrim, #41 Fairy), attacks (#16 Kairn), and curses (#50)', () => {
+    const logs: StructuredLogEntry[] = [
+      // #33 奥术水蛭税费
+      makeLog(110, {
+        type: 'CRYSTALS_CHANGED',
+        playerId: 'p1',
+        delta: -1,
+        newTotal: 9,
+        source: 'SUMMON_TAX_CARD_03',
+      }),
+      makeLog(111, {
+        type: 'CRYSTALS_CHANGED',
+        playerId: 'p2',
+        delta: 1,
+        newTotal: 11,
+        source: 'ARCANO_LEECH_TAX_card_33_1',
+      }),
+      // #11 贪婪的菲格里姆从 2 名对手各偷 1 水晶
+      makeLog(112, {
+        type: 'CRYSTALS_CHANGED',
+        playerId: 'p2',
+        delta: -1,
+        newTotal: 10,
+        source: 'CARD_11_card_11_1',
+      }),
+      makeLog(113, {
+        type: 'CRYSTALS_CHANGED',
+        playerId: 'p3',
+        delta: -1,
+        newTotal: 5,
+        source: 'CARD_11_card_11_1',
+      }),
+      makeLog(114, {
+        type: 'CRYSTALS_CHANGED',
+        playerId: 'p1',
+        delta: 2,
+        newTotal: 11,
+        source: 'CARD_11_card_11_1',
+      }),
+      // #16 毁灭者凯恩弃 1 能量并扣对手 4 水晶
+      makeLog(115, {
+        type: 'ENERGY_LOST',
+        playerId: 'p1',
+        energies: ['fire'],
+        from: 'RESERVE',
+        reason: 'CARD_16_card_16_1',
+      }),
+      makeLog(116, {
+        type: 'CRYSTALS_CHANGED',
+        playerId: 'p2',
+        delta: -4,
+        newTotal: 6,
+        source: 'CARD_16_card_16_1',
+      }),
+      // #50 诅咒之魂轮末扣 3 水晶
+      makeLog(117, {
+        type: 'CRYSTALS_CHANGED',
+        playerId: 'p3',
+        delta: -3,
+        newTotal: 2,
+        source: 'CARD_50_ROUND_END_card_50_1',
+      }),
+      // #41 窃贼仙灵（对手 0 水晶时持有者仍 +1 -> 转为 GAIN）
+      makeLog(118, {
+        type: 'CRYSTALS_CHANGED',
+        playerId: 'p1',
+        delta: 1,
+        newTotal: 12,
+        source: 'CARD_41_card_41_1',
+      }),
+    ];
+
+    const res = extractNewVfxEvents(logs, 109);
+    expect(res.energyRemovals).toHaveLength(1);
+    expect(res.energyRemovals[0]?.sourceCardId).toBe(16);
+
+    expect(res.crystalFlows).toEqual([
+      {
+        kind: 'STEAL',
+        logId: 111,
+        victims: [{ playerId: 'p1', amount: 1 }],
+        targetPlayerId: 'p2',
+        gainAmount: 1,
+        source: 'ARCANO_LEECH_TAX_card_33_1',
+        sourceCardId: 33,
+        sourceCardInstanceId: 'card_33_1',
+        sourceLabel: '奥术水蛭税费',
+      },
+      {
+        kind: 'STEAL',
+        logId: 114,
+        victims: [
+          { playerId: 'p2', amount: 1 },
+          { playerId: 'p3', amount: 1 },
+        ],
+        targetPlayerId: 'p1',
+        gainAmount: 2,
+        source: 'CARD_11_card_11_1',
+        sourceCardId: 11,
+        sourceCardInstanceId: 'card_11_1',
+        sourceLabel: '贪婪的菲格里姆',
+      },
+      {
+        kind: 'LOSS',
+        logId: 116,
+        playerId: 'p2',
+        amount: 4,
+        lossKind: 'ATTACK',
+        source: 'CARD_16_card_16_1',
+        sourceCardId: 16,
+        sourceCardInstanceId: 'card_16_1',
+        sourceLabel: '毁灭者凯恩',
+      },
+      {
+        kind: 'LOSS',
+        logId: 117,
+        playerId: 'p3',
+        amount: 3,
+        lossKind: 'CURSE',
+        source: 'CARD_50_ROUND_END_card_50_1',
+        sourceCardId: 50,
+        sourceCardInstanceId: 'card_50_1',
+        sourceLabel: '奥尼斯的诅咒之魂·轮末',
+      },
+      {
+        kind: 'GAIN',
+        logId: 118,
+        playerId: 'p1',
+        amount: 1,
+        source: 'CARD_41_card_41_1',
+        sourceCardId: 41,
+        sourceCardInstanceId: 'card_41_1',
+        sourceLabel: '窃贼仙灵',
+      },
+    ]);
   });
 });

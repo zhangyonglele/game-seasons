@@ -17,7 +17,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SEASON_LABELS } from '../data/cardTexts';
 import { useGameStore } from '../store/gameStore';
 import {
@@ -131,7 +131,7 @@ function getDiceLandingMotion(round: number, idx: number, total: number) {
   };
 }
 
-export function DiceArenaStage({
+export const DiceArenaStage = memo(function DiceArenaStage({
   state,
   viewerPlayerId,
   isBotTurn,
@@ -1029,4 +1029,4 @@ export function DiceArenaStage({
       )}
     </div>
   );
-}
+});

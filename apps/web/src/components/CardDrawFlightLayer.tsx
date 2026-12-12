@@ -1,12 +1,13 @@
 import type { CardInstance } from '@seasons/engine';
 import type { PlayerCount, Season } from '@seasons/game-data';
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { memo, useEffect, useRef, useState, type RefObject } from 'react';
 import {
   playCardDiscardSwoosh,
   playCardFlipReveal,
   playCardHandLand,
   playCardPouchPull,
 } from '../utils/cardSound';
+import { createAnchorTracker, subscribeVfxFrame } from '../utils/vfxRuntime';
 import { CardBackView } from './CardBackView';
 import { PowerCard } from './PowerCard';
 
@@ -85,15 +86,6 @@ function rectCenter(r: SimpleRect): { x: number; y: number } {
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 }
 
-function querySelectorRect(selector?: string): SimpleRect | null {
-  if (!selector || typeof document === 'undefined') return null;
-  const el = document.querySelector<HTMLElement>(selector);
-  if (!el) return null;
-  const r = el.getBoundingClientRect();
-  if (r.width === 0 && r.height === 0) return null;
-  return { left: r.left, top: r.top, width: r.width, height: r.height };
-}
-
 function getFlightDuration(kind: CardFlightKind): number {
   switch (kind) {
     case 'POUCH_TO_HAND':
@@ -146,11 +138,13 @@ function FlyingCardNode({
   soundEnabledRef.current = soundEnabled;
 
   useEffect(() => {
-    let rafId = 0;
+    let startRafId = 0;
+    let unsubscribeFrame: (() => void) | null = null;
     let delayTimer = 0;
     let cancelled = false;
     let flipSoundPlayed = false;
     let lastEndCenter: { x: number; y: number } | null = null;
+    const tracker = createAnchorTracker();
 
     const startAnimation = () => {
       if (cancelled) return;
@@ -173,18 +167,10 @@ function FlyingCardNode({
         width: 84,
         height: 126,
       };
-      const pouchRectRaw = pouchCardAnchorRef.current?.getBoundingClientRect();
       const pouchRect: SimpleRect =
-        pouchRectRaw && pouchRectRaw.width > 0
-          ? {
-              left: pouchRectRaw.left,
-              top: pouchRectRaw.top,
-              width: pouchRectRaw.width,
-              height: pouchRectRaw.height,
-            }
-          : fallbackPouchRect;
+        tracker.getElementRect(pouchCardAnchorRef.current, 'pouch') ?? fallbackPouchRect;
 
-      const lipRectRaw = pouchLipAnchorRef.current?.getBoundingClientRect();
+      const lipRectRaw = tracker.getElementRect(pouchLipAnchorRef.current, 'lip');
       // 袋口半月凹口裁剪线：前袋口上沿往下 ~18px 处，卡牌下缘高于此线即彻底脱离皮兜
       const lipCutY =
         lipRectRaw && lipRectRaw.height > 0 ? lipRectRaw.top + 18 : pouchRect.top + pouchRect.height * 0.56;
@@ -202,15 +188,15 @@ function FlyingCardNode({
 
       const measureEndCenter = (): { x: number; y: number } => {
         if (flight.kind === 'REVEAL_TO_DISCARD') {
-          const disc = discardAnchorRef.current?.getBoundingClientRect();
-          if (disc && disc.width > 0) {
+          const disc = tracker.getElementRect(discardAnchorRef.current, 'discard');
+          if (disc) {
             lastEndCenter = { x: disc.left + disc.width / 2, y: disc.top + disc.height / 2 };
             return lastEndCenter;
           }
           lastEndCenter = { x: window.innerWidth - 76, y: window.innerHeight * 0.62 };
           return lastEndCenter;
         }
-        const liveTarget = querySelectorRect(flight.targetSelector);
+        const liveTarget = flight.targetSelector ? tracker.getRect(flight.targetSelector) : null;
         if (liveTarget) {
           lastEndCenter = rectCenter(liveTarget);
           return lastEndCenter;
@@ -411,9 +397,9 @@ function FlyingCardNode({
           glintRef.current.style.opacity = glintOpacity.toFixed(3);
         }
 
-        if (rawT < 1) {
-          rafId = window.requestAnimationFrame(tick);
-        } else {
+        if (rawT >= 1) {
+          unsubscribeFrame?.();
+          unsubscribeFrame = null;
           if (
             flight.kind === 'POUCH_TO_HAND' ||
             flight.kind === 'REVEAL_TO_HAND' ||
@@ -425,20 +411,22 @@ function FlyingCardNode({
         }
       };
 
-      rafId = window.requestAnimationFrame(tick);
+      unsubscribeFrame = subscribeVfxFrame(tick);
     };
 
     if (flight.delayMs > 0) {
       delayTimer = window.setTimeout(startAnimation, flight.delayMs);
     } else {
       // 等一帧确保目标手牌/亮牌弹窗已完成布局挂载
-      rafId = window.requestAnimationFrame(startAnimation);
+      startRafId = window.requestAnimationFrame(startAnimation);
     }
 
     return () => {
       cancelled = true;
       window.clearTimeout(delayTimer);
-      window.cancelAnimationFrame(rafId);
+      window.cancelAnimationFrame(startRafId);
+      unsubscribeFrame?.();
+      tracker.clear();
     };
   }, [flight, pouchCardAnchorRef, pouchLipAnchorRef, discardAnchorRef]);
 
@@ -448,7 +436,7 @@ function FlyingCardNode({
     <div
       ref={clipWrapperRef}
       className="fixed inset-0 pointer-events-none z-[65]"
-      style={{ visibility: visible ? 'visible' : 'hidden' }}
+      style={{ visibility: visible ? 'visible' : 'hidden', contain: 'layout style' }}
     >
       <div
         ref={moveRef}
@@ -515,7 +503,7 @@ function FlyingCardNode({
 /**
  * 全局卡牌抽离与飞行动画浮层（60fps GPU 合成，支持多张错峰连抽、袋口裁剪竖向抽离、3D 翻面与精准落槽）。
  */
-export function CardDrawFlightLayer({
+export const CardDrawFlightLayer = memo(function CardDrawFlightLayer({
   flights,
   season,
   playerCount,
@@ -546,4 +534,4 @@ export function CardDrawFlightLayer({
       ))}
     </>
   );
-}
+});

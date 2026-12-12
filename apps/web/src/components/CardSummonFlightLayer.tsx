@@ -1,6 +1,7 @@
 import type { CardInstance } from '@seasons/engine';
 import type { ElementType, PlayerCount } from '@seasons/game-data';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createAnchorTracker, subscribeVfxFrame } from '../utils/vfxRuntime';
 import { playCardSummonLand, playCardSummonLift } from '../utils/vfxSound';
 import type { SimpleRect } from './CardDrawFlightLayer';
 import { ElementIcon } from './ElementIcon';
@@ -67,15 +68,6 @@ function quadBezier(p0: number, p1: number, p2: number, t: number): number {
   return u * u * p0 + 2 * u * t * p1 + t * t * p2;
 }
 
-function querySelectorRect(selector: string): SimpleRect | null {
-  if (typeof document === 'undefined') return null;
-  const el = document.querySelector<HTMLElement>(selector);
-  if (!el) return null;
-  const r = el.getBoundingClientRect();
-  if (r.width === 0 && r.height === 0) return null;
-  return { left: r.left, top: r.top, width: r.width, height: r.height };
-}
-
 function rectCenter(r: SimpleRect): Point2D {
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 }
@@ -125,10 +117,12 @@ function SingleSummonFlight({
   onCompleteRef.current = onComplete;
 
   useEffect(() => {
-    let rafId = 0;
+    let startRafId = 0;
+    let unsubscribeFrame: (() => void) | null = null;
     let delayTimer = 0;
     let cancelled = false;
     let lastEndRect: SimpleRect | null = null;
+    const tracker = createAnchorTracker();
 
     const startAnimation = () => {
       if (cancelled) return;
@@ -146,7 +140,7 @@ function SingleSummonFlight({
       // 起点矩形
       let startRect: SimpleRect;
       if (flight.isOpponent) {
-        const oppRect = querySelectorRect(`[data-opponent-id="${flight.playerId}"]`);
+        const oppRect = tracker.getRect(`[data-opponent-id="${flight.playerId}"]`);
         startRect = oppRect
           ? {
               left: oppRect.left + oppRect.width * 0.5 - CARD_W * 0.25,
@@ -177,7 +171,7 @@ function SingleSummonFlight({
       const startScale = clamp01(startRect.width / CARD_W) * 0.4 + 0.6;
 
       // 消耗能量的起点坐标
-      const reserveRect = querySelectorRect(`[data-reserve-anchor="${flight.playerId}"]`);
+      const reserveRect = tracker.getRect(`[data-reserve-anchor="${flight.playerId}"]`);
       const reserveCenter: Point2D = reserveRect
         ? rectCenter(reserveRect)
         : { x: Math.min(260, winW * 0.18), y: winH - 135 };
@@ -189,7 +183,7 @@ function SingleSummonFlight({
       });
 
       const oppPanelRect = flight.isOpponent
-        ? querySelectorRect(`[data-opponent-id="${flight.playerId}"]`)
+        ? tracker.getRect(`[data-opponent-id="${flight.playerId}"]`)
         : null;
       const oppShowcase: Point2D = oppPanelRect
         ? {
@@ -199,7 +193,7 @@ function SingleSummonFlight({
         : { x: 380, y: 240 };
 
       const measureEndRect = (): SimpleRect => {
-        const live = querySelectorRect(targetSelector);
+        const live = tracker.getRect(targetSelector);
         if (live) {
           lastEndRect = live;
           return live;
@@ -213,7 +207,7 @@ function SingleSummonFlight({
             height: 74,
           };
         }
-        const bf = querySelectorRect('[data-tutorial-target="battlefield"]');
+        const bf = tracker.getRect('[data-tutorial-target="battlefield"]');
         if (bf) {
           return {
             left: bf.left + bf.width * 0.35 - CARD_W / 2,
@@ -419,26 +413,28 @@ function SingleSummonFlight({
           if (flashRef.current) flashRef.current.style.opacity = '0';
         }
 
-        if (rawT < 1) {
-          rafId = window.requestAnimationFrame(tick);
-        } else {
+        if (rawT >= 1) {
+          unsubscribeFrame?.();
+          unsubscribeFrame = null;
           onCompleteRef.current(flight);
         }
       };
 
-      rafId = window.requestAnimationFrame(tick);
+      unsubscribeFrame = subscribeVfxFrame(tick);
     };
 
     if (flight.delayMs > 0) {
       delayTimer = window.setTimeout(startAnimation, flight.delayMs);
     } else {
-      rafId = window.requestAnimationFrame(startAnimation);
+      startRafId = window.requestAnimationFrame(startAnimation);
     }
 
     return () => {
       cancelled = true;
       window.clearTimeout(delayTimer);
-      window.cancelAnimationFrame(rafId);
+      window.cancelAnimationFrame(startRafId);
+      unsubscribeFrame?.();
+      tracker.clear();
     };
   }, [flight, isItem, sparks]);
 
@@ -449,7 +445,7 @@ function SingleSummonFlight({
   return (
     <div
       className="fixed inset-0 pointer-events-none z-[67]"
-      style={{ visibility: visible ? 'visible' : 'hidden' }}
+      style={{ visibility: visible ? 'visible' : 'hidden', contain: 'layout style' }}
     >
       {/* 召唤落点：奥术召唤法阵（位于飞行卡牌下方） */}
       <div
@@ -625,7 +621,7 @@ function SingleSummonFlight({
           className="fixed top-0 left-0 opacity-0 will-change-transform"
         >
           <div
-            className={`px-3 py-1 rounded-full border text-[11px] font-extrabold shadow-xl backdrop-blur-md whitespace-nowrap ${
+            className={`px-3 py-1 rounded-full border text-[11px] font-extrabold shadow-xl whitespace-nowrap ${
               isItem
                 ? 'bg-violet-950/95 border-violet-400/80 text-violet-100'
                 : 'bg-amber-950/95 border-amber-400/80 text-amber-100'
@@ -643,7 +639,7 @@ function SingleSummonFlight({
  * 全局卡牌上场（召唤入场）动画浮层（60fps GPU 合成）：
  * 支持己方手牌/免费特效召唤（含能量注阵与奥术法阵落点冲击）及对手召唤高亮展示。
  */
-export function CardSummonFlightLayer({
+export const CardSummonFlightLayer = memo(function CardSummonFlightLayer({
   flights,
   playerCount,
   useBgaBalanceErrata,
@@ -666,4 +662,4 @@ export function CardSummonFlightLayer({
       ))}
     </>
   );
-}
+});

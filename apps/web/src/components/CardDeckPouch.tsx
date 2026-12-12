@@ -1,6 +1,6 @@
 import type { Season } from '@seasons/game-data';
 import { Layers, Sparkles } from 'lucide-react';
-import { useEffect, useState, type RefObject } from 'react';
+import { memo, useEffect, useState, type RefObject } from 'react';
 import { CardBackView } from './CardBackView';
 
 export interface CardDeckPouchProps {
@@ -91,7 +91,7 @@ const POUCH_SEASON_STYLE: Record<
  * - 骰面带 🃏 时顶张牌微微探出并亮起光环，可直接点击卡兜抽牌；
  * - 下方配有配套的暗置弃牌袋，承接亮牌弃置动画。
  */
-export function CardDeckPouch({
+export const CardDeckPouch = memo(function CardDeckPouch({
   season,
   drawPileCount,
   discardPileCount,
@@ -412,4 +412,4 @@ export function CardDeckPouch({
       </div>
     </aside>
   );
-}
+});
