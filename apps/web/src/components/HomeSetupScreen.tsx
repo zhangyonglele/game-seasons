@@ -1,27 +1,17 @@
-import type { PlayerCount } from '@seasons/game-data';
+import { ELEMENTS_ORDER } from '@seasons/game-data';
 import type { GameDifficulty } from '@seasons/protocol';
 import {
   BookOpen,
-  Bot,
-  Crown,
-  Dices,
+  ChevronRight,
   Globe,
   GraduationCap,
-  Play,
-  Shield,
-  Sparkles,
-  User,
-  Users,
+  Swords,
 } from 'lucide-react';
 import { useState } from 'react';
-import { useGameStore, type SeatConfig } from '../store/gameStore';
-
-const INITIAL_SEATS: SeatConfig[] = [
-  { id: 'p1', name: '玩家 1（冬之学徒）', isBot: false },
-  { id: 'p2', name: '陪练 Bot（春之学徒）', isBot: true },
-  { id: 'p3', name: '玩家 3（夏之学徒）', isBot: true },
-  { id: 'p4', name: '玩家 4（秋之学徒）', isBot: true },
-];
+import { useGameStore } from '../store/gameStore';
+import { ElementIcon } from './ElementIcon';
+import { HomeShowcasePanel } from './home/HomeShowcasePanel';
+import { LocalMatchSetupModal } from './home/LocalMatchSetupModal';
 
 export function HomeSetupScreen() {
   const startLocalMatch = useGameStore((s) => s.startLocalMatch);
@@ -29,316 +19,225 @@ export function HomeSetupScreen() {
   const setShowRulebook = useGameStore((s) => s.setShowRulebook);
   const openOnlineLobby = useGameStore((s) => s.openOnlineLobby);
 
-  const [playerCount, setPlayerCount] = useState<PlayerCount>(2);
-  const [difficulty, setDifficulty] = useState<GameDifficulty>('ARCHMAGE');
-  const [seats, setSeats] = useState<SeatConfig[]>(INITIAL_SEATS);
-  const [useBgaBalanceErrata, setUseBgaBalanceErrata] = useState(true);
-  const [finiteEnergyPool, setFiniteEnergyPool] = useState(true);
-  const [hotseatPrivacyShield, setHotseatPrivacyShield] = useState(true);
-  const [manualDiceRoll, setManualDiceRoll] = useState(true);
+  const [localModalOpen, setLocalModalOpen] = useState(false);
+  const [selectedDifficulty, setSelectedDifficulty] = useState<GameDifficulty>('ARCHMAGE');
 
-  const activeSeats = seats.slice(0, playerCount);
-
-  const updateSeat = (idx: number, patch: Partial<SeatConfig>) => {
-    setSeats((prev) => prev.map((s, i) => (i === idx ? { ...s, ...patch } : s)));
+  const openLocalSetup = (difficulty: GameDifficulty = 'ARCHMAGE') => {
+    setSelectedDifficulty(difficulty);
+    setLocalModalOpen(true);
   };
 
-  const handleQuickMode = (mode: 'solo-bot' | 'hotseat-2p') => {
-    setPlayerCount(2);
-    if (mode === 'solo-bot') {
-      setSeats((prev) => [
-        { ...prev[0]!, name: '我（大法师）', isBot: false },
-        { ...prev[1]!, name: '陪练 Bot', isBot: true },
-        prev[2]!,
-        prev[3]!,
-      ]);
-      setHotseatPrivacyShield(false);
-    } else {
-      setSeats((prev) => [
-        { ...prev[0]!, name: '玩家 1', isBot: false },
-        { ...prev[1]!, name: '玩家 2', isBot: false },
-        prev[2]!,
-        prev[3]!,
-      ]);
-      setHotseatPrivacyShield(true);
-    }
-  };
+  const menuItems = [
+    {
+      id: 'local',
+      title: '本地对战',
+      subtitle: '单人挑战 Bot · 2–4 人同屏热座',
+      icon: Swords,
+      primary: true,
+      accentText: 'text-amber-300',
+      accentBar: 'bg-amber-400',
+      onClick: () => openLocalSetup(selectedDifficulty),
+    },
+    {
+      id: 'online',
+      title: '多人联机大厅',
+      subtitle: '跨设备权威联机 · 公开房间与观战',
+      icon: Globe,
+      primary: false,
+      accentText: 'text-sky-300',
+      accentBar: 'bg-sky-400',
+      onClick: () => openOnlineLobby(),
+    },
+    {
+      id: 'tutorial',
+      title: '新手引导局',
+      subtitle: '3 分钟手把手交互教学 · 实时新手助手',
+      icon: GraduationCap,
+      primary: false,
+      accentText: 'text-emerald-300',
+      accentBar: 'bg-emerald-400',
+      onClick: () => startTutorialMatch(),
+    },
+    {
+      id: 'rulebook',
+      title: '图文规则书',
+      subtitle: '完整流程、骰面图解、晶化汇率与算分',
+      icon: BookOpen,
+      primary: false,
+      accentText: 'text-violet-300',
+      accentBar: 'bg-violet-400',
+      onClick: () => setShowRulebook(true),
+    },
+  ] as const;
 
   return (
-    <div className="min-h-full bg-gradient-to-br from-slate-950 via-indigo-950/60 to-slate-950 flex items-center justify-center p-6">
-      <div className="w-full max-w-3xl rounded-3xl border border-slate-700/80 bg-slate-900/90 backdrop-blur-xl shadow-2xl p-8 space-y-6">
-        {/* 标题头 */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-5">
-          <div>
-            <div className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-300 border border-amber-400/30 mb-2">
-              <Sparkles className="w-3.5 h-3.5" />
-              完整基础版 · 01–50 全卡实装 · 9 选 9 序章轮抽与藏书分堆
+    <div className="relative min-h-full w-full overflow-x-hidden bg-[#060913] text-slate-100">
+      {/* 氛围背景层：四季微光与星盘纹饰 */}
+      <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
+        {/* 四季柔和光晕 */}
+        <div className="absolute -top-32 -left-24 w-[36rem] h-[36rem] rounded-full bg-sky-500/10 blur-[130px]" />
+        <div className="absolute top-1/4 right-[-8rem] w-[38rem] h-[38rem] rounded-full bg-amber-500/10 blur-[140px]" />
+        <div className="absolute -bottom-40 left-1/3 w-[32rem] h-[32rem] rounded-full bg-emerald-500/8 blur-[130px]" />
+        <div className="absolute bottom-[-8rem] right-1/4 w-[28rem] h-[28rem] rounded-full bg-rose-500/8 blur-[120px]" />
+
+        {/* 低透明度四季星盘几何纹样 */}
+        <svg
+          viewBox="0 0 800 800"
+          className="absolute -right-40 top-1/2 -translate-y-1/2 w-[760px] h-[760px] text-amber-200/[0.045] animate-[spin_140s_linear_infinite]"
+          fill="none"
+        >
+          <circle cx="400" cy="400" r="360" stroke="currentColor" strokeWidth="1" />
+          <circle
+            cx="400"
+            cy="400"
+            r="310"
+            stroke="currentColor"
+            strokeWidth="1"
+            strokeDasharray="6 10"
+          />
+          <circle cx="400" cy="400" r="230" stroke="currentColor" strokeWidth="1" />
+          <circle cx="400" cy="400" r="140" stroke="currentColor" strokeWidth="1" />
+          <line x1="400" y1="20" x2="400" y2="780" stroke="currentColor" strokeWidth="1" />
+          <line x1="20" y1="400" x2="780" y2="400" stroke="currentColor" strokeWidth="1" />
+          <line x1="131" y1="131" x2="669" y2="669" stroke="currentColor" strokeWidth="0.75" />
+          <line x1="669" y1="131" x2="131" y2="669" stroke="currentColor" strokeWidth="0.75" />
+          <polygon
+            points="400,60 440,360 740,400 440,440 400,740 360,440 60,400 360,360"
+            stroke="currentColor"
+            strokeWidth="0.8"
+          />
+        </svg>
+
+        {/* 暗角渐变收束视线 */}
+        <div className="absolute inset-0 bg-gradient-to-b from-slate-950/30 via-transparent to-slate-950/75" />
+      </div>
+
+      {/* 主布局：左（上标题 + 下选单） / 右（规则与模式简介） */}
+      <main className="relative z-10 mx-auto max-w-7xl min-h-screen px-6 py-8 sm:px-10 lg:px-14 lg:py-12 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
+        {/* 左侧列：左上标题 + 左下选单 */}
+        <div className="lg:col-span-5 flex flex-col justify-between gap-12 lg:py-2">
+          {/* 左上区域：游戏标题 */}
+          <header className="space-y-5">
+            <div className="inline-flex items-center gap-2.5">
+              <div className="flex items-center -space-x-1">
+                {ELEMENTS_ORDER.map((el) => (
+                  <span key={el} className="ring-2 ring-[#060913] rounded-full">
+                    <ElementIcon element={el} size="xs" />
+                  </span>
+                ))}
+              </div>
+              <span className="text-[11px] font-semibold tracking-[0.18em] uppercase text-slate-400">
+                完整基础版 · 01–50 卡池
+              </span>
             </div>
-            <h1 className="text-3xl font-extrabold tracking-tight text-white">
-              四季物语 <span className="text-slate-400 font-light">Seasons</span>
-            </h1>
-            <p className="text-sm text-slate-400 mt-1">
-              纯 TypeScript 确定性规则引擎驱动 · 支持单人人机、本地热座与跨设备权威联机对战
+
+            <div>
+              <h1 className="text-5xl sm:text-6xl font-black tracking-[0.06em] leading-none bg-gradient-to-b from-white via-amber-50 to-amber-200/85 bg-clip-text text-transparent drop-shadow-[0_6px_24px_rgba(251,191,36,0.14)]">
+                四季物语
+              </h1>
+              <div className="mt-3 text-xs sm:text-sm font-semibold tracking-[0.44em] uppercase text-amber-300/75">
+                S E A S O N S
+              </div>
+            </div>
+
+            <div className="w-16 h-px bg-gradient-to-r from-amber-400/70 via-amber-300/30 to-transparent" />
+
+            <p className="text-sm text-slate-400 leading-relaxed max-w-sm">
+              三年十二季魔法锦标赛。轮抽季节骰、驾驭四元素，构筑你的大法师传世魔典。
+            </p>
+          </header>
+
+          {/* 左下区域：游戏主选单 */}
+          <div className="space-y-6">
+            <nav aria-label="游戏主选单" className="space-y-2.5">
+              {menuItems.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={item.onClick}
+                    className={`group relative w-full text-left rounded-2xl px-5 py-4 transition-all duration-200 cursor-pointer flex items-center justify-between gap-4 border overflow-hidden ${
+                      item.primary
+                        ? 'bg-gradient-to-r from-amber-500/18 via-amber-500/10 to-slate-900/60 border-amber-400/45 hover:border-amber-300/80 hover:from-amber-500/25 shadow-lg shadow-amber-950/30'
+                        : 'bg-slate-900/40 border-slate-800/80 hover:bg-slate-900/75 hover:border-slate-600/90'
+                    }`}
+                  >
+                    {/* 左侧悬浮/激活指示条 */}
+                    <span
+                      className={`absolute left-0 top-3 bottom-3 w-1 rounded-r-full transition-all duration-200 ${
+                        item.primary
+                          ? `${item.accentBar} opacity-90`
+                          : `${item.accentBar} opacity-0 group-hover:opacity-85`
+                      }`}
+                    />
+
+                    <div className="flex items-center gap-4 min-w-0">
+                      <div
+                        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border transition-colors ${
+                          item.primary
+                            ? 'bg-amber-400/20 border-amber-300/45 text-amber-200'
+                            : 'bg-slate-950/70 border-slate-800 group-hover:border-slate-700 ' +
+                              item.accentText
+                        }`}
+                      >
+                        <Icon className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div
+                          className={`text-base font-extrabold tracking-wide transition-colors ${
+                            item.primary
+                              ? 'text-amber-100 group-hover:text-white'
+                              : 'text-slate-100 group-hover:text-white'
+                          }`}
+                        >
+                          {item.title}
+                        </div>
+                        <div className="text-xs text-slate-400 group-hover:text-slate-300 transition-colors mt-0.5 truncate">
+                          {item.subtitle}
+                        </div>
+                      </div>
+                    </div>
+
+                    <ChevronRight
+                      className={`w-4 h-4 shrink-0 transition-transform duration-200 group-hover:translate-x-1 ${
+                        item.primary
+                          ? 'text-amber-300'
+                          : 'text-slate-600 group-hover:text-slate-300'
+                      }`}
+                    />
+                  </button>
+                );
+              })}
+            </nav>
+
+            <p className="text-[11px] text-slate-500 pl-1">
+              纯 TypeScript 确定性规则引擎 · 支持序章 9 选 9 轮抽与 3+3+3 分年藏书
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => openOnlineLobby()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold bg-gradient-to-r from-sky-500 to-indigo-500 text-white shadow-lg shadow-sky-900/40 hover:from-sky-400 hover:to-indigo-400 cursor-pointer"
-            >
-              <Globe className="w-3.5 h-3.5" />
-              多人联机大厅
-            </button>
-            <button
-              type="button"
-              onClick={() => handleQuickMode('solo-bot')}
-              className="px-3 py-2 rounded-xl text-xs font-semibold bg-sky-500/15 text-sky-200 border border-sky-400/30 hover:bg-sky-500/25 cursor-pointer"
-            >
-              单人 vs Bot
-            </button>
-            <button
-              type="button"
-              onClick={() => handleQuickMode('hotseat-2p')}
-              className="px-3 py-2 rounded-xl text-xs font-semibold bg-violet-500/15 text-violet-200 border border-violet-400/30 hover:bg-violet-500/25 cursor-pointer"
-            >
-              双人热座
-            </button>
-          </div>
         </div>
 
-        {/* 新手引导与规则速查横幅 */}
-        <div className="rounded-2xl border border-emerald-400/35 bg-gradient-to-r from-emerald-950/55 via-slate-900/90 to-amber-950/45 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-emerald-300 shrink-0">
-              <GraduationCap className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="text-sm font-extrabold text-white">
-                第一次玩《四季物语》？手把手 3 分钟上手！
-              </div>
-              <p className="text-xs text-slate-300 mt-0.5">
-                进入交互式教学局，跟着高亮引导亲手完成选骰、升等级、召唤卡牌与晶化，对局全程配备实时「新手助手」。
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowRulebook(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-slate-800/90 border border-slate-600 text-slate-200 hover:border-amber-400/60 hover:text-white cursor-pointer"
-            >
-              <BookOpen className="w-3.5 h-3.5 text-amber-300" />
-              图文规则
-            </button>
-            <button
-              type="button"
-              onClick={startTutorialMatch}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-extrabold bg-emerald-400 text-slate-950 hover:bg-emerald-300 shadow-md shadow-emerald-500/20 cursor-pointer"
-            >
-              <GraduationCap className="w-4 h-4" />
-              开启新手引导局
-            </button>
-          </div>
+        {/* 右侧区域：规则与模式简介 */}
+        <div className="lg:col-span-7 flex items-center">
+          <HomeShowcasePanel
+            onOpenRulebook={() => setShowRulebook(true)}
+            onConfigureDifficulty={(diff) => openLocalSetup(diff)}
+            onOpenOnlineLobby={() => openOnlineLobby()}
+            onStartTutorial={() => startTutorialMatch()}
+          />
         </div>
+      </main>
 
-        {/* 游戏难度与卡池模式选择 */}
-        <div className="space-y-2.5">
-          <label className="flex items-center gap-2 text-sm font-bold text-slate-200">
-            <Crown className="w-4 h-4 text-amber-300" />
-            难度与卡池模式
-          </label>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            {(
-              [
-                {
-                  id: 'ARCHMAGE' as const,
-                  title: '大法师竞技版',
-                  badge: '完整 01–50',
-                  desc: '全 50 张卡池 + 序章 9 选 9 轮抽 & 3+3+3 分年',
-                },
-                {
-                  id: 'MAGICIAN' as const,
-                  title: '魔法师轮抽版',
-                  badge: '基础 01–30',
-                  desc: '01–30 卡池 + 序章 9 选 9 轮抽 & 3+3+3 分年',
-                },
-                {
-                  id: 'APPRENTICE' as const,
-                  title: '学徒预设模式',
-                  badge: '跳过轮抽',
-                  desc: '01–30 固定预设牌组，开局直接掷骰进入锦标赛',
-                },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setDifficulty(opt.id)}
-                className={`text-left p-3 rounded-xl border transition-all cursor-pointer ${
-                  difficulty === opt.id
-                    ? 'bg-amber-500/20 border-amber-400 text-amber-100 shadow-sm shadow-amber-500/10'
-                    : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="text-xs font-extrabold">{opt.title}</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-950/60 border border-slate-600/60 text-amber-300">
-                    {opt.badge}
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-400 mt-1 leading-snug">{opt.desc}</p>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* 玩家人数选择 */}
-        <div className="space-y-2.5">
-          <label className="flex items-center gap-2 text-sm font-bold text-slate-200">
-            <Users className="w-4 h-4 text-amber-300" />
-            参战人数（每季可用骰数 = 人数 + 1）
-          </label>
-          <div className="grid grid-cols-3 gap-3">
-            {([2, 3, 4] as PlayerCount[]).map((cnt) => (
-              <button
-                key={cnt}
-                type="button"
-                onClick={() => setPlayerCount(cnt)}
-                className={`py-2.5 rounded-xl font-bold text-sm border transition-all cursor-pointer ${
-                  playerCount === cnt
-                    ? 'bg-amber-500/20 border-amber-400 text-amber-200'
-                    : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
-                }`}
-              >
-                {cnt} 人局（{cnt + 1} 颗季节骰）
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* 座位昵称与真人/Bot 切换 */}
-        <div className="space-y-2.5">
-          <div className="text-sm font-bold text-slate-200">法师座位与操控方式</div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {activeSeats.map((seat, idx) => (
-              <div
-                key={seat.id}
-                className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-800/80 border border-slate-700"
-              >
-                <input
-                  type="text"
-                  value={seat.name}
-                  onChange={(e) => updateSeat(idx, { name: e.target.value })}
-                  className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-sm text-white focus:outline-none focus:border-amber-400"
-                />
-                <button
-                  type="button"
-                  onClick={() => updateSeat(idx, { isBot: !seat.isBot })}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer shrink-0 ${
-                    seat.isBot
-                      ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
-                      : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
-                  }`}
-                  title="点击切换真人操控 / 随机陪练 Bot"
-                >
-                  {seat.isBot ? <Bot className="w-3.5 h-3.5" /> : <User className="w-3.5 h-3.5" />}
-                  {seat.isBot ? 'Bot' : '真人'}
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* 规则选项 */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-950/25 border border-amber-500/35 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={manualDiceRoll}
-              onChange={(e) => setManualDiceRoll(e.target.checked)}
-              className="mt-1 accent-amber-500"
-            />
-            <div>
-              <div className="text-xs font-bold text-amber-200 flex items-center gap-1">
-                <Dices className="w-3.5 h-3.5 text-amber-300" />
-                抽骰与掷骰池仪式
-              </div>
-              <div className="text-[11px] text-slate-300 mt-0.5">
-                开局抽取四季骰池，每轮在胡桃木丝绒池中亲手摇骰抛掷与封存时间骰
-              </div>
-            </div>
-          </label>
-
-          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-800/60 border border-slate-700/80 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={useBgaBalanceErrata}
-              onChange={(e) => setUseBgaBalanceErrata(e.target.checked)}
-              className="mt-1 accent-amber-500"
-            />
-            <div>
-              <div className="text-xs font-bold text-white">BGA 平衡勘误版</div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
-                #05 天平 2 费 / #31 元素护符风 +1 召唤 / #43 神仆雕像入场 +10 水晶
-              </div>
-            </div>
-          </label>
-
-          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-800/60 border border-slate-700/80 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={finiteEnergyPool}
-              onChange={(e) => setFiniteEnergyPool(e.target.checked)}
-              className="mt-1 accent-amber-500"
-            />
-            <div>
-              <div className="text-xs font-bold text-white">严格有限能量池</div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
-                还原实体桌游每色 16 枚上限（关闭则为无限池）
-              </div>
-            </div>
-          </label>
-
-          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-800/60 border border-slate-700/80 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={hotseatPrivacyShield}
-              onChange={(e) => setHotseatPrivacyShield(e.target.checked)}
-              className="mt-1 accent-amber-500"
-            />
-            <div>
-              <div className="text-xs font-bold text-white flex items-center gap-1">
-                <Shield className="w-3.5 h-3.5 text-amber-300" />
-                热座传机遮罩
-              </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
-                多真人切换视角时先遮屏防偷看手牌与藏书
-              </div>
-            </div>
-          </label>
-        </div>
-
-        {/* 开局按钮 */}
-        <button
-          type="button"
-          onClick={() =>
-            startLocalMatch({
-              playerCount,
-              difficulty,
-              seats: activeSeats,
-              useBgaBalanceErrata,
-              finiteEnergyPool,
-              hotseatPrivacyShield,
-              manualDiceRoll,
-            })
-          }
-          className="w-full py-3.5 rounded-2xl font-extrabold text-base bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 text-slate-950 hover:brightness-110 shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2 cursor-pointer"
-        >
-          <Play className="w-5 h-5 fill-current" />
-          开启三年魔法锦标赛
-        </button>
-      </div>
+      {/* 本地对战配置弹窗 */}
+      <LocalMatchSetupModal
+        open={localModalOpen}
+        initialDifficulty={selectedDifficulty}
+        onClose={() => setLocalModalOpen(false)}
+        onStartMatch={(opts) => {
+          setLocalModalOpen(false);
+          startLocalMatch(opts);
+        }}
+      />
     </div>
   );
 }
