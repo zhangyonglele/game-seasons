@@ -12,6 +12,7 @@ import {
   Dices,
   Eye,
   FastForward,
+  PanelRightClose,
   Sparkles,
   Volume2,
   VolumeX,
@@ -43,6 +44,13 @@ export interface DiceArenaStageProps {
   isTimeDieSealBeat: boolean;
   /** 外部覆盖层（如热座隐私遮罩）处于开启状态时，暂停时间骰观察倒计时 */
   sealTimerPausedExternally?: boolean;
+  /** 是否允许将骰池收起至侧边以观察己方战场 */
+  canMinimize?: boolean;
+  /** 当前是否处于侧边收起状态（保持挂载但隐藏锚点与局部交互） */
+  isMinimized?: boolean;
+  onMinimize?: () => void;
+  /** 内部子弹窗（本局骰池弹窗 / 3D 骰子检视弹窗）开关状态变化，供外层协调快捷键 */
+  onSubModalOpenChange?: (open: boolean) => void;
   onCompletePoolDraw: () => void;
   onRollSeasonDice: () => void;
   onPickDie: (dieId: string) => void;
@@ -138,6 +146,10 @@ export const DiceArenaStage = memo(function DiceArenaStage({
   showPoolDrawRitual,
   isTimeDieSealBeat,
   sealTimerPausedExternally = false,
+  canMinimize = false,
+  isMinimized = false,
+  onMinimize,
+  onSubModalOpenChange,
   onCompletePoolDraw,
   onRollSeasonDice,
   onPickDie,
@@ -364,6 +376,29 @@ export const DiceArenaStage = memo(function DiceArenaStage({
     }
   }, [isTimeDieSealBeat]);
 
+  // 通知外层是否有内部子弹窗（本局骰池 / 3D 检视窗）打开，避免 V 快捷键误触发
+  const hasOpenSubModal = showPoolDrawerModal || openInspectCount > 0;
+  useEffect(() => {
+    onSubModalOpenChange?.(hasOpenSubModal);
+  }, [hasOpenSubModal, onSubModalOpenChange]);
+
+  useEffect(() => {
+    return () => {
+      onSubModalOpenChange?.(false);
+    };
+  }, [onSubModalOpenChange]);
+
+  // 收起至侧边时清理瞬时悬停/蓄力/子弹窗状态，避免滑出后状态残留
+  useEffect(() => {
+    if (!isMinimized) return;
+    stopChargingTimers();
+    setIsChargingRoll(false);
+    setChargeProgress(0);
+    setHoveredPickDieId(null);
+    setIsHoveringTimeDie(false);
+    setShowPoolDrawerModal(false);
+  }, [isMinimized, stopChargingTimers]);
+
   // ==================== 视图 A：开局「四季骰池抽取仪式」 ====================
   if (showPoolDrawRitual) {
     const allRevealed = drawnSeasonsCount >= 4;
@@ -567,7 +602,7 @@ export const DiceArenaStage = memo(function DiceArenaStage({
 
       {/* ==================== 核心舞台：胡桃木边框 + 丝绒内胆掷骰池 ==================== */}
       <div
-        data-tutorial-target="dice-stage"
+        data-tutorial-target={isMinimized ? undefined : 'dice-stage'}
         className="relative w-full max-w-4xl rounded-[34px] p-2.5 bg-gradient-to-b from-[#694024] via-[#3e2313] to-[#26140a] shadow-[0_26px_70px_rgba(0,0,0,0.78),0_0_0_1px_rgba(251,191,36,0.32)]"
       >
         {/* 四角黄铜铆钉 */}
@@ -625,19 +660,31 @@ export const DiceArenaStage = memo(function DiceArenaStage({
             <circle cx="200" cy="110" r="24" fill="none" stroke={felt.ringStroke} strokeWidth="0.9" />
           </svg>
 
-          {/* 池壁右上角小工具：查看本局骰池 + 音效开关 */}
+          {/* 池壁右上角小工具：收起看战场 + 查看本局骰池 + 音效开关 */}
           <div
             className="absolute top-3 right-3 z-20 flex items-center gap-1.5"
             onPointerDown={(e) => e.stopPropagation()}
             onPointerUp={(e) => e.stopPropagation()}
           >
+            {canMinimize && onMinimize && (
+              <button
+                type="button"
+                onClick={onMinimize}
+                className="group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/55 hover:border-amber-300/85 text-[11px] font-bold text-amber-100 cursor-pointer backdrop-blur-sm transition-all shadow-sm"
+                title="将骰池收至右侧边栏，随时查看己方战场与卡牌布局（快捷键 V）"
+              >
+                <Eye className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span>收起看战场</span>
+                <PanelRightClose className="w-3.5 h-3.5 text-amber-300/90 shrink-0 transition-transform duration-200 group-hover:translate-x-0.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowPoolDrawerModal(true)}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-950/65 hover:bg-slate-900/90 border border-white/15 text-[11px] font-semibold text-slate-200 cursor-pointer backdrop-blur-sm"
               title="检视本局已抽出的四季骰池"
             >
-              <Eye className="w-3 h-3 text-amber-300" />
+              <Dices className="w-3 h-3 text-amber-300" />
               本局骰池
             </button>
             <button
@@ -796,7 +843,7 @@ export const DiceArenaStage = memo(function DiceArenaStage({
                         />
                       )}
 
-                      <div data-tray-die-id={die.id} className="inline-flex">
+                      <div data-tray-die-id={isMinimized ? undefined : die.id} className="inline-flex">
                         <SeasonDieView
                           die={die}
                           size="lg"

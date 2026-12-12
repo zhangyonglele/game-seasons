@@ -62,6 +62,7 @@ import { CardDeckPouch } from './CardDeckPouch';
 import { CardDrawFlightLayer } from './CardDrawFlightLayer';
 import { CardHoverInspector } from './CardHoverInspector';
 import { CardSummonFlightLayer } from './CardSummonFlightLayer';
+import { DiceArenaDock } from './DiceArenaDock';
 import { DiceArenaStage } from './DiceArenaStage';
 import { DiceResourceVfxLayer } from './DiceResourceVfxLayer';
 import { DiePickFlightLayer } from './DiePickFlightLayer';
@@ -129,6 +130,7 @@ export function GameBoard({ state }: Props) {
   const setToast = useGameStore((s) => s.setToast);
   const returnToHome = useGameStore((s) => s.returnToHome);
   const coachEnabled = useGameStore((s) => s.coachEnabled);
+  const tutorialActive = useGameStore((s) => s.tutorialActive);
   const toggleCoach = useGameStore((s) => s.toggleCoach);
   const showRulebook = useGameStore((s) => s.showRulebook);
   const setShowRulebook = useGameStore((s) => s.setShowRulebook);
@@ -167,6 +169,8 @@ export function GameBoard({ state }: Props) {
   const [isPeekLibraryMinimized, setIsPeekLibraryMinimized] = useState(false);
   const [isEndTurnWarningsMinimized, setIsEndTurnWarningsMinimized] = useState(false);
   const [isGameOverMinimized, setIsGameOverMinimized] = useState(false);
+  const [isDiceArenaMinimized, setIsDiceArenaMinimized] = useState(false);
+  const [isDiceSubModalOpen, setIsDiceSubModalOpen] = useState(false);
 
   const prevPhaseRef = useRef(state.phase);
   const lastProcessedBonusLogIdRef = useRef<number>(
@@ -334,6 +338,11 @@ export function GameBoard({ state }: Props) {
     state.phase === 'ROUND_ROLL_DICE' ||
     state.phase === 'ROUND_PICK_DICE' ||
     effectiveTimeDieSealBeat;
+  const canMinimizeDiceArena = showDiceArena && !showPoolDrawRitual;
+  const isDiceArenaDocked = canMinimizeDiceArena && isDiceArenaMinimized;
+  const isBattlefieldVisible = !showDiceArena || isDiceArenaDocked;
+  const showSmartCoachSlot =
+    coachEnabled && !tutorialActive && state.phase !== 'GAME_OVER' && !effectiveTimeDieSealBeat;
 
   const turnOrderEntries = useMemo(
     () =>
@@ -448,6 +457,24 @@ export function GameBoard({ state }: Props) {
     }
   }, [state.phase]);
 
+  // 离开掷骰/选骰舞台时自动复位骰池收起态，保证下一轮默认完整展开
+  useEffect(() => {
+    if (!canMinimizeDiceArena) {
+      setIsDiceArenaMinimized(false);
+      setIsDiceSubModalOpen(false);
+    }
+  }, [canMinimizeDiceArena]);
+
+  // 热座模式切换视角玩家时重置骰池收起态，避免下位玩家继承上一位玩家的收起状态
+  useEffect(() => {
+    setIsDiceArenaMinimized(false);
+  }, [viewerPlayer.id]);
+
+  // 骰池收起/展开切换时清除残余卡面悬停浮窗
+  useEffect(() => {
+    setHoveredCard(null);
+  }, [isDiceArenaDocked, setHoveredCard]);
+
   const hasAnyModalOpen = Boolean(
     showTransmute ||
       showExchange ||
@@ -492,6 +519,35 @@ export function GameBoard({ state }: Props) {
   }, [hasMinimizedActionModal, setToast]);
 
   const shortcutAllowedBase = !showRulebook && privacyShieldForPlayerId === null;
+  const canUseDiceMinimizeShortcut =
+    canMinimizeDiceArena &&
+    shortcutAllowedBase &&
+    !hasAnyModalOpen &&
+    !isDiceSubModalOpen;
+
+  // 快捷键 V 切换骰池收起至侧边 / 重新展开（当更高优先级弹窗打开时让位）
+  useEffect(() => {
+    if (!canUseDiceMinimizeShortcut) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+      if (e.key !== 'v' && e.key !== 'V') return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setIsDiceArenaMinimized((prev) => !prev);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canUseDiceMinimizeShortcut]);
+
   const peekLibraryDockIndex =
     (visibleInterrupt && isInterruptMinimized ? 1 : 0) +
     (hasMinimizedActionModal ? 1 : 0) +
@@ -1351,161 +1407,216 @@ export function GameBoard({ state }: Props) {
           />
 
           {/* ==================== 3. 中央主桌面区 (Flex-1) ==================== */}
-          <main className="flex-1 min-h-0 relative p-4 overflow-y-auto flex flex-col">
+          <main className="flex-1 min-h-0 relative overflow-hidden flex flex-col">
             {/* 实时新手助手提示条（可在顶部开关；教学引导激活或时间骰观察期自动隐藏不抢焦点） */}
-            {!effectiveTimeDieSealBeat && <SmartCoachBanner state={state} viewerId={viewerPlayer.id} />}
-
-            {/* 掷骰池 / 开局抽骰池 / 选骰与时间骰封存中央舞台 */}
-            {showDiceArena && (
-              <DiceArenaStage
-                state={state}
-                viewerPlayerId={viewerPlayer.id}
-                isBotTurn={isBotTurn}
-                showPoolDrawRitual={showPoolDrawRitual}
-                isTimeDieSealBeat={effectiveTimeDieSealBeat}
-                sealTimerPausedExternally={privacyShieldForPlayerId !== null}
-                onCompletePoolDraw={completePoolDrawRitual}
-                onRollSeasonDice={() =>
-                  sendCommand({
-                    playerId: viewerPlayer.id,
-                    type: 'ROLL_SEASON_DICE',
-                  })
-                }
-                onPickDie={(dieId) => {
-                  captureTrayDieRect(dieId);
-                  sendCommand({
-                    playerId: viewerPlayer.id,
-                    type: 'PICK_DIE',
-                    dieId,
-                  });
-                }}
-                onSkipSealBeat={skipTimeDieSealBeat}
-              />
+            {showSmartCoachSlot && (
+              <div className="px-4 pt-4 shrink-0">
+                <SmartCoachBanner state={state} viewerId={viewerPlayer.id} />
+              </div>
             )}
 
-            {/* 己方战场区（在 PLAYER_TURN 及其他阶段常驻展示） */}
-            {!showDiceArena && (
-              <div data-tutorial-target="battlefield" className="flex-1 flex flex-col">
-                <div className="flex items-center justify-between gap-3 mb-2.5">
-                  <div className="flex flex-col gap-1 min-w-0">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex flex-wrap items-center gap-2">
-                      <span>
-                        {viewerPlayer.name} 的战场 ({viewerPlayer.inPlay.length}/{viewerPlayer.summoningGauge})
+            {/* 中央舞台双层区域：底层为「己方战场 + 侧边收纳骰池」，上层为「展开态 3D 丝绒掷骰池」 */}
+            <div className="relative flex-1 min-h-0 flex overflow-hidden">
+              {/* 己方战场区（PLAYER_TURN 常驻，或在选骰/掷骰阶段将骰池收到一边时完整显现） */}
+              <div
+                aria-hidden={!isBattlefieldVisible}
+                className={`flex-1 min-w-0 min-h-0 overflow-y-auto px-4 pb-4 ${
+                  showSmartCoachSlot ? 'pt-0' : 'pt-4'
+                } flex flex-col transition-opacity duration-250 ease-out ${
+                  isBattlefieldVisible
+                    ? 'opacity-100 visible pointer-events-auto'
+                    : 'opacity-0 invisible pointer-events-none'
+                }`}
+              >
+                <div
+                  data-tutorial-target={isBattlefieldVisible ? 'battlefield' : undefined}
+                  className="flex-1 flex flex-col"
+                >
+                  <div className="flex items-center justify-between gap-3 mb-2.5">
+                    <div className="flex flex-col gap-1 min-w-0">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex flex-wrap items-center gap-2">
+                        <span>
+                          {viewerPlayer.name} 的战场 ({viewerPlayer.inPlay.length}/{viewerPlayer.summoningGauge})
+                        </span>
+                        {isDiceArenaDocked && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/50 text-[10px] font-bold">
+                            <Eye className="w-3 h-3 text-amber-300" />
+                            观察战场中 · 骰池已收至右侧
+                          </span>
+                        )}
+                        {handOfFortuneCount > 0 && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 text-[10px]">
+                            财富之手减费生效 (-{handOfFortuneCount} 能量，最低 1)
+                          </span>
+                        )}
+                        {isEnhancedTransmuteActive && (
+                          <span className="px-2 py-0.5 rounded-full bg-fuchsia-500/25 text-fuchsia-100 border border-fuchsia-400/70 text-[10px] font-extrabold inline-flex items-center gap-1 bonus-transmute-glow">
+                            <Sparkles className="w-3 h-3 text-fuchsia-300" />
+                            强化晶化已激活（常规晶化每枚 +{enhancedTransmuteStacks} 水晶）
+                          </span>
+                        )}
+                      </h3>
+                      <span className="text-[11px] text-slate-400">
+                        {isDiceArenaDocked
+                          ? '选骰阶段仅供查看己方战场与手牌规划，悬停卡牌可放大检视详情；右侧可实时关注骰池进度'
+                          : '金色呼吸边框卡牌可点击直接激活（横置 90°）'}
                       </span>
-                      {handOfFortuneCount > 0 && (
-                        <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 text-[10px]">
-                          财富之手减费生效 (-{handOfFortuneCount} 能量，最低 1)
-                        </span>
-                      )}
-                      {isEnhancedTransmuteActive && (
-                        <span className="px-2 py-0.5 rounded-full bg-fuchsia-500/25 text-fuchsia-100 border border-fuchsia-400/70 text-[10px] font-extrabold inline-flex items-center gap-1 bonus-transmute-glow">
-                          <Sparkles className="w-3 h-3 text-fuchsia-300" />
-                          强化晶化已激活（常规晶化每枚 +{enhancedTransmuteStacks} 水晶）
-                        </span>
-                      )}
-                    </h3>
-                    <span className="text-[11px] text-slate-400">
-                      金色呼吸边框卡牌可点击直接激活（横置 90°）
-                    </span>
+                    </div>
+
+                    {/* 右上角时间骰浮层（与战场标题同行，节省垂直空间；骰池停靠态已由右侧栏展示，避免重复） */}
+                    {!showDiceArena && unpickedDie && timeDiePreview && (
+                      <div
+                        data-tutorial-target="time-die"
+                        className="shrink-0 flex items-center gap-2.5 px-3 py-1.5 rounded-2xl bg-slate-950/85 border border-rose-400/45 shadow-lg"
+                      >
+                        <div className="text-right space-y-0.5">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <span className="text-[10px] font-bold text-rose-300">本轮时间骰</span>
+                            {!timeDiePreview.skippedByBootGameEnd && unpickedDiePips !== null && (
+                              <PipsView pips={unpickedDiePips} />
+                            )}
+                          </div>
+                          <div className="text-[11px] font-bold text-slate-100 flex items-center gap-1 justify-end">
+                            {timeDiePreview.skippedByBootGameEnd ? (
+                              <span className="text-rose-200">轮末直接终局（跳过推进）</span>
+                            ) : (
+                              <>
+                                <span className="text-amber-300">+{timeDiePreview.steps} 格</span>
+                                <span className="text-slate-500">→</span>
+                                <span
+                                  className={
+                                    timeDiePreview.triggersGameEnd
+                                      ? 'text-rose-300'
+                                      : timeDiePreview.crossedYearBoundary
+                                        ? 'text-amber-200'
+                                        : timeDiePreview.crossedSeasonBoundary
+                                          ? 'text-emerald-300'
+                                          : 'text-slate-200'
+                                  }
+                                >
+                                  {timeDiePreview.triggersGameEnd
+                                    ? '越过 12 格（终局）'
+                                    : timeDiePreview.crossedYearBoundary
+                                      ? `第 ${timeDiePreview.toYear} 年·${SEASON_LABELS[timeDiePreview.toSeason].zh} ${timeDiePreview.toMonth}`
+                                      : `${SEASON_LABELS[timeDiePreview.toSeason].zh}季·第 ${timeDiePreview.toMonth} 格`}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        <SeasonDieView die={unpickedDie} isTimeDie size="sm" />
+                      </div>
+                    )}
                   </div>
 
-                  {/* 右上角时间骰浮层（与战场标题同行，节省垂直空间） */}
-                  {unpickedDie && timeDiePreview && (
-                    <div
-                      data-tutorial-target="time-die"
-                      className="shrink-0 flex items-center gap-2.5 px-3 py-1.5 rounded-2xl bg-slate-950/85 border border-rose-400/45 shadow-lg"
-                    >
-                      <div className="text-right space-y-0.5">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <span className="text-[10px] font-bold text-rose-300">本轮时间骰</span>
-                          {!timeDiePreview.skippedByBootGameEnd && unpickedDiePips !== null && (
-                            <PipsView pips={unpickedDiePips} />
-                          )}
-                        </div>
-                        <div className="text-[11px] font-bold text-slate-100 flex items-center gap-1 justify-end">
-                          {timeDiePreview.skippedByBootGameEnd ? (
-                            <span className="text-rose-200">轮末直接终局（跳过推进）</span>
-                          ) : (
-                            <>
-                              <span className="text-amber-300">+{timeDiePreview.steps} 格</span>
-                              <span className="text-slate-500">→</span>
-                              <span
-                                className={
-                                  timeDiePreview.triggersGameEnd
-                                    ? 'text-rose-300'
-                                    : timeDiePreview.crossedYearBoundary
-                                      ? 'text-amber-200'
-                                      : timeDiePreview.crossedSeasonBoundary
-                                        ? 'text-emerald-300'
-                                        : 'text-slate-200'
-                                }
-                              >
-                                {timeDiePreview.triggersGameEnd
-                                  ? '越过 12 格（终局）'
-                                  : timeDiePreview.crossedYearBoundary
-                                    ? `第 ${timeDiePreview.toYear} 年·${SEASON_LABELS[timeDiePreview.toSeason].zh} ${timeDiePreview.toMonth}`
-                                    : `${SEASON_LABELS[timeDiePreview.toSeason].zh}季·第 ${timeDiePreview.toMonth} 格`}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                      <SeasonDieView die={unpickedDie} isTimeDie size="sm" />
+                  {viewerPlayer.inPlay.length === 0 ? (
+                    <div className="flex-1 rounded-2xl border border-dashed border-slate-700/80 bg-slate-950/30 flex items-center justify-center text-sm text-slate-500">
+                      战场空空如也 —— 提升召唤等级（★）并收集能量，从下方手牌点击召唤你的力量卡牌！
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-3 content-start pb-2">
+                      {viewerPlayer.inPlay.map((card) => {
+                        const actCheck = getCardActivatability(state, viewerPlayer.id, card.instanceId);
+                        const isFlyingIn = hiddenInPlayCardIds.has(card.instanceId);
+                        const arrivedCat = arrivedInPlayCards.get(card.instanceId);
+                        return (
+                          <div
+                            key={card.instanceId}
+                            data-inplay-card-id={card.instanceId}
+                            className={`transition-opacity duration-150 ${
+                              isFlyingIn ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                            } ${
+                              arrivedCat === 'ITEM'
+                                ? 'card-summon-land-item'
+                                : arrivedCat === 'FAMILIAR'
+                                  ? 'card-summon-land-familiar'
+                                  : ''
+                            }`}
+                          >
+                            <PowerCard
+                              cardId={card.cardId}
+                              instance={card}
+                              playerCount={state.config.playerCount}
+                              useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                              actionable={isViewerFreeTurn && actCheck.canActivate}
+                              disabledReason={actCheck.canActivate ? undefined : actCheck.reason}
+                              onClick={
+                                isViewerFreeTurn && actCheck.canActivate
+                                  ? () => {
+                                      if (guardMinimizedAction()) return;
+                                      sendCommand({
+                                        playerId: viewerPlayer.id,
+                                        type: 'ACTIVATE_CARD',
+                                        cardInstanceId: card.instanceId,
+                                      });
+                                    }
+                                  : undefined
+                              }
+                            />
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
-
-                {viewerPlayer.inPlay.length === 0 ? (
-                  <div className="flex-1 rounded-2xl border border-dashed border-slate-700/80 bg-slate-950/30 flex items-center justify-center text-sm text-slate-500">
-                    战场空空如也 —— 提升召唤等级（★）并收集能量，从下方手牌点击召唤你的力量卡牌！
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap gap-3 content-start pb-2">
-                    {viewerPlayer.inPlay.map((card) => {
-                      const actCheck = getCardActivatability(state, viewerPlayer.id, card.instanceId);
-                      const isFlyingIn = hiddenInPlayCardIds.has(card.instanceId);
-                      const arrivedCat = arrivedInPlayCards.get(card.instanceId);
-                      return (
-                        <div
-                          key={card.instanceId}
-                          data-inplay-card-id={card.instanceId}
-                          className={`transition-opacity duration-150 ${
-                            isFlyingIn ? 'opacity-0 pointer-events-none' : 'opacity-100'
-                          } ${
-                            arrivedCat === 'ITEM'
-                              ? 'card-summon-land-item'
-                              : arrivedCat === 'FAMILIAR'
-                                ? 'card-summon-land-familiar'
-                                : ''
-                          }`}
-                        >
-                          <PowerCard
-                            cardId={card.cardId}
-                            instance={card}
-                            playerCount={state.config.playerCount}
-                            useBgaBalanceErrata={state.config.useBgaBalanceErrata}
-                            actionable={isViewerFreeTurn && actCheck.canActivate}
-                            disabledReason={actCheck.canActivate ? undefined : actCheck.reason}
-                            onClick={
-                              isViewerFreeTurn && actCheck.canActivate
-                                ? () => {
-                                    if (guardMinimizedAction()) return;
-                                    sendCommand({
-                                      playerId: viewerPlayer.id,
-                                      type: 'ACTIVATE_CARD',
-                                      cardInstanceId: card.instanceId,
-                                    });
-                                  }
-                                : undefined
-                            }
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
               </div>
-            )}
+
+              {/* 骰池侧边停靠栏（收起时平滑停靠在战场右侧，实时同步选骰进度与剩余骰面） */}
+              {canMinimizeDiceArena && (
+                <DiceArenaDock
+                  state={state}
+                  viewerPlayerId={viewerPlayer.id}
+                  isBotTurn={isBotTurn}
+                  isTimeDieSealBeat={effectiveTimeDieSealBeat}
+                  active={isDiceArenaDocked}
+                  onExpand={() => setIsDiceArenaMinimized(false)}
+                  onSkipSealBeat={skipTimeDieSealBeat}
+                />
+              )}
+
+              {/* 掷骰池 / 开局抽骰池 / 选骰与时间骰封存中央舞台（收起时保持挂载以保留 3D 骰子状态与倒计时，平滑向右滑出） */}
+              {showDiceArena && (
+                <div
+                  aria-hidden={isDiceArenaDocked}
+                  className={`absolute inset-0 z-20 overflow-y-auto px-4 pb-4 ${
+                    showSmartCoachSlot ? 'pt-0' : 'pt-4'
+                  } flex flex-col transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    isDiceArenaDocked
+                      ? 'translate-x-[102%] scale-[0.96] opacity-0 invisible pointer-events-none'
+                      : 'translate-x-0 scale-100 opacity-100 visible pointer-events-auto'
+                  }`}
+                >
+                  <DiceArenaStage
+                    state={state}
+                    viewerPlayerId={viewerPlayer.id}
+                    isBotTurn={isBotTurn}
+                    showPoolDrawRitual={showPoolDrawRitual}
+                    isTimeDieSealBeat={effectiveTimeDieSealBeat}
+                    sealTimerPausedExternally={privacyShieldForPlayerId !== null}
+                    canMinimize={canMinimizeDiceArena}
+                    isMinimized={isDiceArenaDocked}
+                    onMinimize={() => setIsDiceArenaMinimized(true)}
+                    onSubModalOpenChange={setIsDiceSubModalOpen}
+                    onCompletePoolDraw={completePoolDrawRitual}
+                    onRollSeasonDice={() =>
+                      sendCommand({
+                        playerId: viewerPlayer.id,
+                        type: 'ROLL_SEASON_DICE',
+                      })
+                    }
+                    onPickDie={(dieId) => {
+                      captureTrayDieRect(dieId);
+                      sendCommand({
+                        playerId: viewerPlayer.id,
+                        type: 'PICK_DIE',
+                        dieId,
+                      });
+                    }}
+                    onSkipSealBeat={skipTimeDieSealBeat}
+                  />
+                </div>
+              )}
+            </div>
           </main>
 
           {/* ==================== 3.5 侧边竖装奥术卡兜与暗置弃牌槽 ==================== */}

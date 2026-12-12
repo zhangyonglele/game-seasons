@@ -102,6 +102,9 @@
 - [x] **SF-15 — 能量转化/移除与卡牌水晶消耗/汲取特效，及客户端 VFX 零重排性能优化**
   - [x] 全场景资源流向动效浮层与程序化音效（`ResourceEffectVfxLayer.tsx` + `gameVfxEvents.ts` + `useGameVfxAnimations.ts` + `vfxSound.ts` + `TransmuteVfxLayer.tsx` + `GameBoard.tsx` + `GameLogDrawer.tsx`）：补齐能量转化/容器转移（奖励元素转换 2 换 2、`#47 四季之镜`、`#40 风元素`、`#35 贪婪坩埚` 装填/引爆）、能量移除/清库（溢出弃置、`#16 毁灭者凯恩`、`#24 梦境药水`、`#32 光明之树`、`#34 水晶球`、`#42 诅咒圣典`、`#50 诅咒之魂`、容器离场清空）与水晶消耗/攻击/诅咒/汲取/卡牌直得（`#33 奥术水蛭` 税费、`#11 菲格里姆`、`#16 凯恩`、`#39 提图斯`、`#41 窃贼仙灵`、`#49 夜影西德`、`#50 诅咒之魂`、召唤水晶费及卡牌直得水晶），新增绯红受击 `-N` 水晶脉冲、储备流失红闪与 5 组 Web Audio 音效；补充 `ENERGY_LOST` 对局日志与 4 条专项解析单测
   - [x] 客户端 VFX 零视觉损性能优化（`vfxRuntime.ts` + `vfxRuntime.spec.ts` + 全 8 个特效浮层 + `index.css` + 棋盘核心组件）：建立共享单 RAF 帧调度器（`subscribeVfxFrame`）与 `scroll`/`resize` 脏标记驱动的锚点矩形缓存器（`createAnchorTracker`），将全部 7 层 RAF 动效稳态期间的 `querySelector`/`getBoundingClientRect` 降至 0 次/帧；将 6 组常驻呼吸光效改为静态阴影 + GPU 合成 `opacity` 动画，移除移动胶囊 `backdrop-blur`、冗余 `blur` 与 26 路并发粒子 `drop-shadow`，共享多面体水晶 SVG 渐变 `<defs>`，并对全部特效浮层与 `PowerCard` / `HandCardTray` / `DiceArenaStage` 等高频组件补充 `React.memo` 与稳定回调引用
+- [x] **SF-16 — 选骰/掷骰阶段骰池侧边收纳与己方战场实时查看**
+  - [x] 骰池侧边停靠面板（`DiceArenaDock.tsx` + `DiceArenaStage.tsx`）：在丝绒掷骰池右上角新增「收起看战场」按钮（同步支持快捷键 `V` 切换与侧栏向左拖出），无论在自己选骰、观察他人选骰、等待掷骰还是时间骰封存节拍均可将骰池平滑收至战场右侧（奥术卡兜左侧），实时同步当前行动玩家、剩余未选骰数、每颗骰面图标（元素/水晶/★/🃏/◯/时间点数）、已选归属与顺位条，轮到本人选骰/掷骰时高亮提醒，时间骰封存态支持侧边预览落点与一键进入回合
+  - [x] 中央舞台双层平滑切换与动效/状态协同（`GameBoard.tsx`）：收起期间保持 `DiceArenaStage` 挂载以保留 3D 骰子与倒计时零重摇，完整显露己方战场并支持悬停放大检视场上卡牌；停靠栏无缝接管 `data-tray-die-id` 锚点使对手选骰 3D 飞骰自然从侧边骰池起飞，与「藏书 II/III」、规则书、3D 检视弹窗协调快捷键优先级，并在进入个人回合或热座切换视角时自动复位展开态
 - [x] **扩展包调研与接口规划归档**（`docs/00`、`docs/11`–`docs/14`）：完成《魔法王国（Enchanted Kingdom）》《命运之路（Path of Destiny）》及官方 5 张 Promo 扩展的规则、全卡图鉴、边界裁定与 `expansions.ts` 扩展引擎接口设计调研文档
 
 ### 二期（Phase 2）：大法师完整基础版（M4）
