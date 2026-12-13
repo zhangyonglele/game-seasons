@@ -59,9 +59,9 @@ interface DiceResourceVfxLayerProps {
 
 const ELEMENT_COLORS: Record<ElementType, { main: string; glow: string; light: string }> = {
   water: { main: '#38bdf8', glow: 'rgba(56, 189, 248, 0.92)', light: '#bae6fd' },
-  earth: { main: '#34d399', glow: 'rgba(52, 211, 153, 0.92)', light: '#a7f3d0' },
+  earth: { main: '#b87642', glow: 'rgba(184, 118, 66, 0.92)', light: '#e8c39e' },
   fire: { main: '#fb923c', glow: 'rgba(251, 146, 60, 0.95)', light: '#fed7aa' },
-  air: { main: '#fde047', glow: 'rgba(253, 224, 71, 0.92)', light: '#fef9c3' },
+  air: { main: '#b8f3eb', glow: 'rgba(184, 243, 235, 0.92)', light: '#f0fdfa' },
 };
 
 function clamp01(v: number): number {

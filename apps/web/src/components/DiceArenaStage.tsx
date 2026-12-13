@@ -6,7 +6,10 @@ import {
 } from '@seasons/game-data';
 import type { GameState } from '@seasons/engine';
 import {
+  ArrowDown,
+  BellRing,
   Check,
+  CheckCircle2,
   Clock,
   Crown,
   Dices,
@@ -19,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { SEASON_LABELS } from '../data/cardTexts';
 import { useGameStore } from '../store/gameStore';
 import {
@@ -26,8 +30,10 @@ import {
   playDicePoolDraw,
   playDiceShakeRattle,
   playDiceTrayCast,
+  playDiceYourTurnChime,
   playTimeDieSeal,
 } from '../utils/diceSound';
+import { computeDiceTurnPromptState } from '../utils/diceTurnPrompt';
 import { computeTimeDieAdvancePreview } from '../utils/timeTrackPreview';
 import { formatDieFaceCompact } from './dice3d/faceSummary';
 import { PipsView } from './ElementIcon';
@@ -38,6 +44,8 @@ export interface DiceArenaStageProps {
   state: GameState;
   viewerPlayerId: string;
   isBotTurn: boolean;
+  /** 联机观战态（无操作权，不应弹出「轮到你」提示或允许点击选骰） */
+  isSpectator?: boolean;
   /** 开局四季骰池抽取仪式阶段（Round 1 首次进入） */
   showPoolDrawRitual: boolean;
   /** 所有玩家选完骰后，保留掷骰池展示「时间骰锁定 + 推进预览」观察阶段再进入个人回合 */
@@ -143,6 +151,7 @@ export const DiceArenaStage = memo(function DiceArenaStage({
   state,
   viewerPlayerId,
   isBotTurn,
+  isSpectator = false,
   showPoolDrawRitual,
   isTimeDieSealBeat,
   sealTimerPausedExternally = false,
@@ -157,6 +166,7 @@ export const DiceArenaStage = memo(function DiceArenaStage({
 }: DiceArenaStageProps) {
   const diceSoundEnabled = useGameStore((s) => s.diceSoundEnabled);
   const toggleDiceSound = useGameStore((s) => s.toggleDiceSound);
+  const isOnlineMatch = useGameStore((s) => s.isOnlineMatch);
 
   // 开局四季骰池抽取仪式状态（0=未抽, 1..4=已揭晓的季节数）
   const [drawnSeasonsCount, setDrawnSeasonsCount] = useState(0);
@@ -186,6 +196,36 @@ export const DiceArenaStage = memo(function DiceArenaStage({
   const [recentlyPickedDieId, setRecentlyPickedDieId] = useState<string | null>(null);
   const prevPickedCountRef = useRef(0);
 
+  // 轮到本人掷骰/选骰时的居中大号入场提示浮层与浏览器标签页标题提醒
+  const [turnCallout, setTurnCallout] = useState<{
+    key: number;
+    headline: string;
+    subtitle: string;
+    roundTag: string;
+    variant: 'amber' | 'urgent';
+  } | null>(null);
+  const calloutSeqRef = useRef(0);
+  const lastAnnouncedStepKeyRef = useRef<string | null>(null);
+  const prevPhaseForPromptRef = useRef(state.phase);
+  const initialDocTitleRef = useRef<string | null>(null);
+  const promptTimersRef = useRef<number[]>([]);
+
+  const schedulePromptTimer = useCallback((fn: () => void, ms: number) => {
+    const id = window.setTimeout(() => {
+      promptTimersRef.current = promptTimersRef.current.filter((t) => t !== id);
+      fn();
+    }, ms);
+    promptTimersRef.current.push(id);
+    return id;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      promptTimersRef.current.forEach((id) => window.clearTimeout(id));
+      promptTimersRef.current = [];
+    };
+  }, []);
+
   const season = state.board.season;
   const seasonMeta = SEASON_LABELS[season];
   const felt = FELT_THEMES[season];
@@ -193,12 +233,53 @@ export const DiceArenaStage = memo(function DiceArenaStage({
   const firstPlayer = state.players[state.firstPlayerIndex]!;
   const activePlayer = state.players[state.activePlayerIndex]!;
 
-  const isHumanRollTurn =
-    !showPoolDrawRitual &&
-    !isTimeDieSealBeat &&
-    state.phase === 'ROUND_ROLL_DICE' &&
-    !isBotTurn &&
-    activePlayer.id === viewerPlayerId;
+  // 若轮到真人做本轮最后一次选骰（场上仅剩 2 颗未选骰），悬停其中一颗即可实时预览另一颗成为时间骰的推进结果
+  const unpickedDice = useMemo(
+    () =>
+      state.board.currentRoundDice.filter(
+        (d) => !state.players.some((p) => p.selectedDieId === d.id),
+      ),
+    [state.board.currentRoundDice, state.players],
+  );
+
+  const diceTurnPrompt = useMemo(
+    () =>
+      computeDiceTurnPromptState({
+        phase: state.phase,
+        year: state.board.year,
+        round: state.board.round,
+        seasonLabel: seasonMeta.zh,
+        players: state.players,
+        firstPlayerIndex: state.firstPlayerIndex,
+        activePlayerIndex: state.activePlayerIndex,
+        viewerPlayerId,
+        totalDiceCount: seasonPoolDice.length,
+        unpickedDiceCount: unpickedDice.length,
+        isBotTurn,
+        isSpectator,
+        showPoolDrawRitual,
+        isTimeDieSealBeat,
+      }),
+    [
+      state.phase,
+      state.board.year,
+      state.board.round,
+      seasonMeta.zh,
+      state.players,
+      state.firstPlayerIndex,
+      state.activePlayerIndex,
+      viewerPlayerId,
+      seasonPoolDice.length,
+      unpickedDice.length,
+      isBotTurn,
+      isSpectator,
+      showPoolDrawRitual,
+      isTimeDieSealBeat,
+    ],
+  );
+
+  const isHumanRollTurn = diceTurnPrompt.isMyRoll;
+  const isHumanPickTurn = diceTurnPrompt.isMyPick;
 
   const isBotRolling =
     !showPoolDrawRitual && !isTimeDieSealBeat && state.phase === 'ROUND_ROLL_DICE' && isBotTurn;
@@ -272,6 +353,7 @@ export const DiceArenaStage = memo(function DiceArenaStage({
 
   const handleStartCharge = () => {
     if (!isHumanRollTurn || isChargingRoll) return;
+    setTurnCallout(null);
     setIsChargingRoll(true);
     setChargeProgress(12);
     chargeStartRef.current = performance.now();
@@ -327,23 +409,98 @@ export const DiceArenaStage = memo(function DiceArenaStage({
     });
   };
 
+  const handlePickDieClick = useCallback(
+    (dieId: string) => {
+      setTurnCallout(null);
+      onPickDie(dieId);
+    },
+    [onPickDie],
+  );
+
+  // 轮到本人掷骰或从池中选骰时，弹出居中无遮挡大号入场提示 + 边缘金辉 + 奥术唤醒铃声
+  useEffect(() => {
+    const prevPhase = prevPhaseForPromptRef.current;
+    prevPhaseForPromptRef.current = state.phase;
+
+    if (!diceTurnPrompt.isMyAction || !diceTurnPrompt.stepKey) {
+      setTurnCallout(null);
+      if (diceTurnPrompt.mode === 'INACTIVE' || diceTurnPrompt.mode === 'SEAL_BEAT') {
+        lastAnnouncedStepKeyRef.current = null;
+      }
+      return;
+    }
+
+    // 热座隐私遮罩开启期间暂不触发，待玩家点击确认解锁后再醒目提醒
+    if (sealTimerPausedExternally) return;
+
+    if (lastAnnouncedStepKeyRef.current === diceTurnPrompt.stepKey) return;
+    lastAnnouncedStepKeyRef.current = diceTurnPrompt.stepKey;
+
+    const calloutKey = ++calloutSeqRef.current;
+    const justRolledIntoMyPick =
+      prevPhase === 'ROUND_ROLL_DICE' && state.phase === 'ROUND_PICK_DICE' && diceTurnPrompt.isMyPick;
+    const chimeDelayMs = justRolledIntoMyPick ? 420 : diceTurnPrompt.isMyPick ? 160 : 120;
+
+    const subtitle = isMinimized
+      ? `骰池已收起至右侧 · 点击「展开骰池」或按 V 键立即${diceTurnPrompt.isMyRoll ? '掷骰' : '选骰'}`
+      : diceTurnPrompt.subtitle;
+
+    setTurnCallout({
+      key: calloutKey,
+      headline: diceTurnPrompt.actionHeadline,
+      subtitle,
+      roundTag: diceTurnPrompt.roundTag,
+      variant: diceTurnPrompt.isLastPick ? 'urgent' : 'amber',
+    });
+
+    schedulePromptTimer(() => {
+      playDiceYourTurnChime(diceSoundEnabled, diceTurnPrompt.isLastPick);
+    }, chimeDelayMs);
+
+    schedulePromptTimer(() => {
+      setTurnCallout((curr) => (curr && curr.key === calloutKey ? null : curr));
+    }, 2650);
+  }, [
+    state.phase,
+    diceTurnPrompt,
+    sealTimerPausedExternally,
+    isMinimized,
+    diceSoundEnabled,
+    schedulePromptTimer,
+  ]);
+
+  // 联机对局轮到本人掷骰/选骰时，同步更新浏览器标签页标题，切屏也能第一时间感知
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (initialDocTitleRef.current === null) {
+      initialDocTitleRef.current = document.title;
+    }
+    const baseTitle = initialDocTitleRef.current;
+
+    if (isOnlineMatch && diceTurnPrompt.isMyAction) {
+      document.title = diceTurnPrompt.isLastPick
+        ? `🔔【${diceTurnPrompt.shortActionLabel}】${baseTitle}`
+        : `✦【${diceTurnPrompt.shortActionLabel}】${baseTitle}`;
+    } else {
+      document.title = baseTitle;
+    }
+
+    return () => {
+      if (initialDocTitleRef.current !== null) {
+        document.title = initialDocTitleRef.current;
+      }
+    };
+  }, [
+    isOnlineMatch,
+    diceTurnPrompt.isMyAction,
+    diceTurnPrompt.isLastPick,
+    diceTurnPrompt.shortActionLabel,
+  ]);
+
   const timeDie = state.board.currentRoundDice.find((d) => d.id === state.board.unpickedDieId);
   const dicePerSeason = state.board.seasonDicePool.winter.length;
 
-  // 若轮到真人做本轮最后一次选骰（场上仅剩 2 颗未选骰），悬停其中一颗即可实时预览另一颗成为时间骰的推进结果
-  const unpickedDice = useMemo(
-    () =>
-      state.board.currentRoundDice.filter(
-        (d) => !state.players.some((p) => p.selectedDieId === d.id),
-      ),
-    [state.board.currentRoundDice, state.players],
-  );
-  const isViewerLastPick =
-    !isTimeDieSealBeat &&
-    state.phase === 'ROUND_PICK_DICE' &&
-    !isBotTurn &&
-    activePlayer.id === viewerPlayerId &&
-    unpickedDice.length === 2;
+  const isViewerLastPick = diceTurnPrompt.isLastPick;
 
   const hoverProjectedTimeDie = useMemo(() => {
     if (!isViewerLastPick || !hoveredPickDieId) return null;
@@ -364,10 +521,10 @@ export const DiceArenaStage = memo(function DiceArenaStage({
 
   // 离开选骰态时清理悬停状态
   useEffect(() => {
-    if (!isViewerLastPick) {
+    if (!isHumanPickTurn) {
       setHoveredPickDieId(null);
     }
-  }, [isViewerLastPick]);
+  }, [isHumanPickTurn]);
 
   // 离开时间骰观察态时清理悬停状态
   useEffect(() => {
@@ -575,31 +732,191 @@ export const DiceArenaStage = memo(function DiceArenaStage({
   // ==================== 视图 B：胡桃木丝绒掷骰池（掷骰 / 落盘选骰 / 时间骰封存） ====================
   const showSideTimePreview = isTimeDieSealBeat && timeDie !== null;
 
-  return (
-    <div className="@container w-full flex-1 flex flex-col items-center justify-start gap-3.5 pt-2 sm:pt-4 pb-2 px-2">
-      {/* 顶部简洁阶段标题 */}
-      <div className="text-center space-y-1">
-        <div className="inline-flex items-center gap-2">
-          <span className={`px-2.5 py-0.5 rounded-full border text-[11px] font-bold ${felt.plaqueAccent}`}>
-            {seasonMeta.zh}季 · 第 {state.board.year} 年 · 第 {state.board.round} 轮
-          </span>
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-amber-200 text-[11px] font-semibold">
-            <Crown className="w-3 h-3" />
-            起始玩家：{firstPlayer.name}
-          </span>
-        </div>
+  const turnCalloutPortal =
+    turnCallout && typeof document !== 'undefined'
+      ? createPortal(
+          <>
+            <div
+              key={`dice-edge-${turnCallout.key}`}
+              aria-hidden="true"
+              className="draft-turn-edge-flash pointer-events-none fixed inset-0 z-[64]"
+              style={{
+                background:
+                  turnCallout.variant === 'urgent'
+                    ? 'radial-gradient(ellipse 85% 75% at 50% 50%, rgba(2,6,23,0) 54%, rgba(251,146,60,0.28) 100%)'
+                    : 'radial-gradient(ellipse 85% 75% at 50% 50%, rgba(2,6,23,0) 56%, rgba(251,191,36,0.24) 100%)',
+              }}
+            />
+            <div
+              key={`dice-callout-${turnCallout.key}`}
+              aria-live="assertive"
+              className="pointer-events-none fixed inset-x-0 top-20 sm:top-24 z-[65] flex justify-center px-4"
+            >
+              <div
+                className={`draft-turn-callout relative overflow-hidden min-w-[300px] sm:min-w-[420px] max-w-[92vw] rounded-3xl border-2 px-7 py-5 backdrop-blur-xl text-center ${
+                  turnCallout.variant === 'urgent'
+                    ? 'border-orange-300/95 bg-gradient-to-b from-slate-950/96 via-amber-950/94 to-slate-950/96 shadow-[0_0_58px_rgba(251,146,60,0.52),0_22px_48px_rgba(2,6,23,0.88)]'
+                    : 'border-amber-300/95 bg-gradient-to-b from-slate-950/96 via-amber-950/92 to-slate-950/96 shadow-[0_0_54px_rgba(251,191,36,0.46),0_22px_48px_rgba(2,6,23,0.88)]'
+                }`}
+              >
+                <div className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-400/20 border border-amber-300/55 text-amber-200 mb-2">
+                  <BellRing className="w-3.5 h-3.5" />
+                  {turnCallout.roundTag}
+                </div>
+                <div className="text-2xl sm:text-3xl font-black tracking-wide bg-clip-text text-transparent bg-gradient-to-r from-amber-100 via-yellow-200 to-orange-300">
+                  {turnCallout.headline}
+                </div>
+                <div className="mt-1.5 text-xs sm:text-sm font-semibold text-amber-100/90">
+                  {turnCallout.subtitle}
+                </div>
+              </div>
+            </div>
+          </>,
+          document.body,
+        )
+      : null;
 
-        <h2 className="text-lg sm:text-xl font-extrabold text-white tracking-tight">
-          {isTimeDieSealBeat
-            ? '选骰完成 · 本轮时间骰已封存'
-            : state.phase === 'ROUND_ROLL_DICE'
-              ? isHumanRollTurn
-                ? `轮到你掷出 ${seasonPoolDice.length} 颗${seasonMeta.zh}季骰！`
-                : `等待 ${firstPlayer.name} 掷出${seasonMeta.zh}季骰…`
-              : activePlayer.id === viewerPlayerId && !isBotTurn
-                ? '从掷骰池中挑选一颗季节骰'
-                : `等待 ${activePlayer.name} 从池中选骰…`}
-        </h2>
+  return (
+    <div className="@container w-full flex-1 flex flex-col items-center justify-start gap-3 pt-1.5 sm:pt-3 pb-2 px-2">
+      {/* 顶部醒目行动状态横幅：强对比区分「轮到你选骰/掷骰！」与「等待对手 / 已选完」 */}
+      <div className={`w-full ${showSideTimePreview ? 'max-w-[1280px]' : 'max-w-4xl'}`}>
+        {diceTurnPrompt.isMyAction ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`relative overflow-hidden rounded-2xl border-2 px-4 py-2.5 sm:px-5 sm:py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-all duration-300 ${
+              diceTurnPrompt.isLastPick
+                ? 'border-orange-300/95 bg-gradient-to-r from-amber-500/30 via-orange-500/22 to-rose-500/25 draft-turn-beacon'
+                : 'border-amber-300/95 bg-gradient-to-r from-amber-500/26 via-yellow-500/15 to-orange-500/24 draft-turn-beacon'
+            }`}
+          >
+            {/* 斜向星辉扫光 */}
+            <div
+              aria-hidden="true"
+              className="draft-turn-shimmer pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-amber-200/20 to-transparent"
+            />
+
+            <div className="relative flex items-center gap-3 min-w-0">
+              <div
+                className={`relative shrink-0 w-10 h-10 rounded-2xl border flex items-center justify-center shadow-lg ${
+                  diceTurnPrompt.isLastPick
+                    ? 'bg-orange-400/25 border-orange-200/85 text-orange-100'
+                    : 'bg-amber-400/25 border-amber-200/85 text-amber-100'
+                }`}
+              >
+                <BellRing className="w-5 h-5" />
+                <span className="absolute -top-1 -right-1 flex h-3 w-3">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-90" />
+                  <span className="relative inline-flex rounded-full h-3 w-3 bg-amber-300 ring-2 ring-slate-950" />
+                </span>
+              </div>
+
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-lg sm:text-2xl font-black tracking-wide text-amber-50 drop-shadow-[0_1px_10px_rgba(251,191,36,0.5)]">
+                    {diceTurnPrompt.actionHeadline}
+                  </h2>
+                  {diceTurnPrompt.isLastPick ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-gradient-to-r from-orange-400 to-amber-300 text-slate-950 shadow-md animate-pulse">
+                      <Clock className="w-3 h-3" />
+                      末位选骰 · 决定时间骰
+                    </span>
+                  ) : diceTurnPrompt.isMyPick ? (
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-slate-950/60 border border-amber-200/50 text-amber-100">
+                      剩余 {unpickedDice.length} 颗可选
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-slate-950/60 border border-amber-200/50 text-amber-100">
+                      {seasonPoolDice.length} 颗{seasonMeta.zh}季骰待掷
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-amber-100/90 font-medium leading-snug truncate sm:whitespace-normal">
+                  {diceTurnPrompt.subtitle}
+                </p>
+              </div>
+            </div>
+
+            <div className="relative flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
+              <span className={`px-2.5 py-0.5 rounded-full border text-[11px] font-bold ${felt.plaqueAccent}`}>
+                {diceTurnPrompt.roundTag}
+              </span>
+              <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-black bg-gradient-to-r from-amber-300 via-yellow-200 to-amber-300 text-slate-950 shadow-md shadow-amber-500/30">
+                {diceTurnPrompt.isMyPick ? (
+                  <>
+                    <ArrowDown className="w-3.5 h-3.5 animate-bounce" />
+                    点击下方骰子
+                  </>
+                ) : (
+                  <>
+                    <Dices className="w-3.5 h-3.5" />
+                    点击池内掷骰
+                  </>
+                )}
+              </span>
+            </div>
+          </div>
+        ) : (
+          <div
+            className={`rounded-2xl border px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-all duration-300 ${
+              diceTurnPrompt.mode === 'SEAL_BEAT'
+                ? 'border-rose-400/45 bg-rose-950/35'
+                : diceTurnPrompt.isViewerAlreadyPicked
+                  ? 'border-emerald-400/40 bg-emerald-950/30'
+                  : 'border-slate-700/75 bg-slate-900/75'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className={`shrink-0 w-8 h-8 rounded-xl border flex items-center justify-center ${
+                  diceTurnPrompt.mode === 'SEAL_BEAT'
+                    ? 'border-rose-400/50 bg-rose-500/20 text-rose-200'
+                    : diceTurnPrompt.isViewerAlreadyPicked
+                      ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                      : 'border-slate-600/80 bg-slate-800/80 text-slate-300'
+                }`}
+              >
+                {diceTurnPrompt.isViewerAlreadyPicked ? (
+                  <CheckCircle2 className="w-4 h-4" />
+                ) : (
+                  <Clock className="w-4 h-4" />
+                )}
+              </div>
+
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-base sm:text-lg font-extrabold text-slate-100 tracking-tight truncate">
+                    {diceTurnPrompt.actionHeadline}
+                  </h2>
+                  {diceTurnPrompt.isViewerUpNext && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-500/20 border border-sky-400/50 text-sky-200 animate-pulse">
+                      下一位轮到你
+                    </span>
+                  )}
+                  {isSpectator && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-950/70 border border-sky-400/40 text-sky-200">
+                      <Eye className="w-3 h-3" />
+                      观战中
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] sm:text-xs text-slate-300/85 truncate">
+                  {diceTurnPrompt.subtitle}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+              <span className={`px-2.5 py-0.5 rounded-full border text-[11px] font-bold ${felt.plaqueAccent}`}>
+                {diceTurnPrompt.roundTag}
+              </span>
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-amber-200 text-[11px] font-semibold">
+                <Crown className="w-3 h-3" />
+                起始：{firstPlayer.name}
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ==================== 核心舞台区：胡桃木丝绒掷骰池（时间骰封存时宽屏右侧并排展示推进预览） ==================== */}
@@ -613,9 +930,11 @@ export const DiceArenaStage = memo(function DiceArenaStage({
         {/* 胡桃木边框 + 丝绒内胆掷骰池（始终维持稳定 DOM 位次，避免进入封存期时重挂载 3D 骰子） */}
         <div
           data-tutorial-target={isMinimized ? undefined : 'dice-stage'}
-          className={`relative w-full max-w-4xl flex flex-col rounded-[34px] p-2.5 bg-gradient-to-b from-[#694024] via-[#3e2313] to-[#26140a] shadow-[0_26px_70px_rgba(0,0,0,0.78),0_0_0_1px_rgba(251,191,36,0.32)] ${
-            showSideTimePreview ? '@[880px]:flex-1 @[880px]:min-w-0' : ''
-          }`}
+          className={`relative w-full max-w-4xl flex flex-col rounded-[34px] p-2.5 bg-gradient-to-b from-[#694024] via-[#3e2313] to-[#26140a] transition-shadow duration-300 ${
+            diceTurnPrompt.isMyAction
+              ? 'dice-tray-active-glow shadow-[0_26px_70px_rgba(0,0,0,0.78),0_0_0_2px_rgba(253,224,71,0.72)]'
+              : 'shadow-[0_26px_70px_rgba(0,0,0,0.78),0_0_0_1px_rgba(251,191,36,0.32)]'
+          } ${showSideTimePreview ? '@[880px]:flex-1 @[880px]:min-w-0' : ''}`}
         >
           {/* 四角黄铜铆钉 */}
           <span className="pointer-events-none absolute top-3 left-3 w-2.5 h-2.5 rounded-full bg-gradient-to-br from-amber-200 to-amber-700 shadow" />
@@ -625,9 +944,11 @@ export const DiceArenaStage = memo(function DiceArenaStage({
 
           {/* 内嵌丝绒池底（flex-1 随外框与右侧预览等高 + 固定最小高度，确保全程尺寸稳定不跳动） */}
           <div
-            className={`relative flex-1 rounded-[26px] min-h-[304px] py-5 flex flex-col items-center justify-center overflow-hidden border border-amber-300/20 transition-colors ${
-              showSideTimePreview ? 'px-3 @[1080px]:px-6' : 'px-4 sm:px-8'
-            } ${isHumanRollTurn ? 'cursor-pointer' : ''}`}
+            className={`relative flex-1 rounded-[26px] min-h-[304px] py-5 flex flex-col items-center justify-center overflow-hidden border transition-colors ${
+              diceTurnPrompt.isMyAction ? 'border-amber-300/55' : 'border-amber-300/20'
+            } ${showSideTimePreview ? 'px-3 @[1080px]:px-6' : 'px-4 sm:px-8'} ${
+              isHumanRollTurn ? 'cursor-pointer' : ''
+            }`}
           style={{
             background: felt.feltBg,
             boxShadow:
@@ -796,11 +1117,8 @@ export const DiceArenaStage = memo(function DiceArenaStage({
                   const isFinalTimeDie = isTimeDieSealBeat && die.id === state.board.unpickedDieId;
                   const isProjectedTimeDie =
                     hoverProjectedTimeDie !== null && hoverProjectedTimeDie.id === die.id;
-                  const canPick =
-                    !isTimeDieSealBeat &&
-                    !owner &&
-                    !isBotTurn &&
-                    activePlayer.id === viewerPlayerId;
+                  const canPick = !isTimeDieSealBeat && !owner && isHumanPickTurn;
+                  const isHoveredPickable = canPick && hoveredPickDieId === die.id;
                   const motion = getDiceLandingMotion(
                     state.board.round,
                     idx,
@@ -861,6 +1179,13 @@ export const DiceArenaStage = memo(function DiceArenaStage({
                         />
                       )}
 
+                      {/* 轮到自己选骰时，悬停某颗可选骰显现醒目「点击选此骰」浮标（零布局抖动） */}
+                      {isHoveredPickable && (
+                        <div className="pointer-events-none absolute -top-2.5 left-1/2 -translate-x-1/2 z-30 px-2.5 py-0.5 rounded-full bg-gradient-to-r from-amber-300 via-yellow-200 to-amber-400 text-slate-950 text-[10px] font-black shadow-lg shadow-amber-500/40 whitespace-nowrap">
+                          点击选此骰
+                        </div>
+                      )}
+
                       <div data-tray-die-id={isMinimized ? undefined : die.id} className="inline-flex">
                         <SeasonDieView
                           die={die}
@@ -872,7 +1197,7 @@ export const DiceArenaStage = memo(function DiceArenaStage({
                           rollOnMount
                           staggerIndex={idx}
                           hideHoverHint
-                          onClick={canPick ? () => onPickDie(die.id) : undefined}
+                          onClick={canPick ? () => handlePickDieClick(die.id) : undefined}
                           onInspectOpenChange={handleInspectOpenChange}
                         />
                       </div>
@@ -900,6 +1225,20 @@ export const DiceArenaStage = memo(function DiceArenaStage({
                             />
                             {owner.name} 已选取
                           </div>
+                        ) : canPick ? (
+                          <button
+                            type="button"
+                            onClick={() => handlePickDieClick(die.id)}
+                            className={`h-6 px-2.5 rounded-full border text-[11px] font-semibold inline-flex items-center gap-1.5 shadow whitespace-nowrap cursor-pointer transition-all ${
+                              isHoveredPickable
+                                ? 'bg-amber-400/95 border-amber-200 text-slate-950 shadow-amber-400/40 scale-105'
+                                : 'bg-amber-950/85 border-amber-300/75 text-amber-50 ring-1 ring-amber-400/30 shadow-[0_0_14px_rgba(251,191,36,0.28)] hover:border-amber-200'
+                            }`}
+                          >
+                            <span>{formatDieFaceCompact(face)}</span>
+                            <span className={isHoveredPickable ? 'text-slate-700' : 'text-amber-300/70'}>|</span>
+                            <PipsView pips={face.pips} />
+                          </button>
                         ) : (
                           <div className="h-6 px-2.5 rounded-full bg-slate-950/75 border border-white/12 text-[11px] text-slate-200 inline-flex items-center gap-1.5 shadow whitespace-nowrap">
                             <span>{formatDieFaceCompact(face)}</span>
@@ -945,13 +1284,18 @@ export const DiceArenaStage = memo(function DiceArenaStage({
                           : ''}
                     </span>
                   </div>
+                ) : isHumanPickTurn ? (
+                  <div className="h-7 px-3.5 rounded-full bg-amber-500/20 border border-amber-300/60 text-xs font-bold text-amber-100 inline-flex items-center gap-1.5 shadow-sm max-w-full">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span className="truncate">
+                      {isViewerLastPick
+                        ? '末位选骰：悬停任意骰子预览另一颗留作时间骰的推进，按住可 360° 翻看，轻点选取'
+                        : '轮到你选骰：轻点任意高亮 3D 骰子或下方标签即可收入掌心（按住可 360° 翻看 6 面）'}
+                    </span>
+                  </div>
                 ) : (
                   <p className="text-[11px] text-slate-300/85 truncate max-w-full">
-                    {activePlayer.id === viewerPlayerId && !isBotTurn
-                      ? isViewerLastPick
-                        ? '你是本轮最后选骰者：悬停任意骰子可预览另一颗留作时间骰的推进效果，按住可 360° 翻看，轻点确认'
-                        : '按住任意 3D 骰子可 360° 翻看全部 6 面，轻点即可收入掌心'
-                      : `正在等待 ${activePlayer.name} 挑选季节骰…`}
+                    {`正在等待 ${activePlayer.name} 挑选季节骰…`}
                   </p>
                 )}
               </div>
@@ -992,15 +1336,18 @@ export const DiceArenaStage = memo(function DiceArenaStage({
             !isTimeDieSealBeat &&
             (state.phase === 'ROUND_ROLL_DICE' || state.phase === 'ROUND_PICK_DICE') &&
             activePlayer.id === p.id;
+          const isViewerActingHere = isCurrentActor && p.id === viewerPlayerId && diceTurnPrompt.isMyAction;
           return (
             <div
               key={p.id}
               className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs transition-all ${
-                isCurrentActor
-                  ? 'border-amber-400 bg-amber-500/15 text-amber-100 shadow-md shadow-amber-500/15'
-                  : pickedDie
-                    ? 'border-emerald-400/40 bg-slate-900/80 text-slate-100'
-                    : 'border-slate-700/80 bg-slate-950/60 text-slate-400'
+                isViewerActingHere
+                  ? 'border-amber-300 bg-amber-500/25 text-amber-50 shadow-[0_0_16px_rgba(251,191,36,0.35)]'
+                  : isCurrentActor
+                    ? 'border-amber-400 bg-amber-500/15 text-amber-100 shadow-md shadow-amber-500/15'
+                    : pickedDie
+                      ? 'border-emerald-400/40 bg-slate-900/80 text-slate-100'
+                      : 'border-slate-700/80 bg-slate-950/60 text-slate-400'
               }`}
             >
               <span className="text-[10px] font-mono text-slate-400">#{idx + 1}</span>
@@ -1009,6 +1356,14 @@ export const DiceArenaStage = memo(function DiceArenaStage({
               {pickedDie ? (
                 <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-200 text-[10px] font-semibold">
                   {formatDieFaceCompact(pickedDie.faces[pickedDie.currentFaceIndex]!)}
+                </span>
+              ) : isViewerActingHere ? (
+                <span className="inline-flex items-center gap-1 text-[10px] font-black text-amber-200">
+                  <span className="relative flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-85" />
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-300" />
+                  </span>
+                  {state.phase === 'ROUND_ROLL_DICE' ? '轮到你掷' : '轮到你选'}
                 </span>
               ) : isCurrentActor ? (
                 <span className="text-[10px] font-bold text-amber-300 animate-pulse">
@@ -1101,6 +1456,7 @@ export const DiceArenaStage = memo(function DiceArenaStage({
           </div>
         </div>
       )}
+      {turnCalloutPortal}
     </div>
   );
 });

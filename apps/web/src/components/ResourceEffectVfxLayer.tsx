@@ -109,9 +109,9 @@ interface ResourceEffectVfxLayerProps {
 
 const ELEMENT_GLOW: Record<ElementType, { main: string; glow: string }> = {
   water: { main: '#38bdf8', glow: 'rgba(56, 189, 248, 0.9)' },
-  earth: { main: '#34d399', glow: 'rgba(52, 211, 153, 0.9)' },
+  earth: { main: '#b87642', glow: 'rgba(184, 118, 66, 0.9)' },
   fire: { main: '#fb923c', glow: 'rgba(251, 146, 60, 0.94)' },
-  air: { main: '#fde047', glow: 'rgba(253, 224, 71, 0.92)' },
+  air: { main: '#b8f3eb', glow: 'rgba(184, 243, 235, 0.92)' },
 };
 
 function clamp01(v: number): number {
@@ -694,10 +694,10 @@ function SingleEnergyConversionEffect({
   const accent =
     item.kind === 'AIR_ELEMENTAL'
       ? {
-          ring: '#fde047',
-          glow: 'rgba(253, 224, 71, 0.75)',
-          pill: 'bg-amber-950/95 border-yellow-300/80 text-yellow-100 shadow-amber-500/35',
-          flash: 'radial-gradient(circle, rgba(255,255,255,0.96) 0%, rgba(253,224,71,0.82) 38%, rgba(250,204,21,0.35) 68%, transparent 78%)',
+          ring: '#c8f7f2',
+          glow: 'rgba(184, 243, 235, 0.8)',
+          pill: 'bg-teal-950/95 border-[#a7f0e6]/80 text-[#e6fffb] shadow-teal-300/30',
+          flash: 'radial-gradient(circle, rgba(255,255,255,0.98) 0%, rgba(200,247,242,0.82) 38%, rgba(153,246,228,0.35) 68%, transparent 78%)',
         }
       : item.kind === 'MIRROR'
         ? {

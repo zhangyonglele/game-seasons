@@ -1,6 +1,7 @@
 import type { GameState } from '@seasons/engine';
 import type { Season } from '@seasons/game-data';
 import {
+  BellRing,
   Check,
   Clock,
   Dices,
@@ -24,6 +25,8 @@ export interface DiceArenaDockProps {
   state: GameState;
   viewerPlayerId: string;
   isBotTurn: boolean;
+  /** 联机观战态（无操作权） */
+  isSpectator?: boolean;
   isTimeDieSealBeat: boolean;
   /** 是否处于可见停靠状态（仅可见时挂载 data-tray-die-id / data-tutorial-target 锚点） */
   active: boolean;
@@ -101,6 +104,7 @@ export const DiceArenaDock = memo(function DiceArenaDock({
   state,
   viewerPlayerId,
   isBotTurn,
+  isSpectator = false,
   isTimeDieSealBeat,
   active,
   onExpand,
@@ -114,12 +118,14 @@ export const DiceArenaDock = memo(function DiceArenaDock({
   const seasonPoolDice = state.board.seasonDicePool[season];
 
   const isHumanRollTurn =
+    !isSpectator &&
     !isTimeDieSealBeat &&
     state.phase === 'ROUND_ROLL_DICE' &&
     !isBotTurn &&
     activePlayer.id === viewerPlayerId;
 
   const isHumanPickTurn =
+    !isSpectator &&
     !isTimeDieSealBeat &&
     state.phase === 'ROUND_PICK_DICE' &&
     !isBotTurn &&
@@ -298,41 +304,49 @@ export const DiceArenaDock = memo(function DiceArenaDock({
           </div>
 
           {/* 实时状态条 */}
-          <div className="px-2.5 py-1.5 border-b border-white/10 bg-slate-950/45 shrink-0">
+          <div
+            className={`px-2.5 py-2 border-b border-white/10 shrink-0 transition-colors ${
+              isViewerActionNeeded
+                ? 'bg-gradient-to-r from-amber-500/28 via-yellow-500/18 to-orange-500/24'
+                : 'bg-slate-950/45'
+            }`}
+          >
             <div className="flex items-center justify-between gap-1.5 text-[11px]">
               <div className="flex items-center gap-1.5 min-w-0">
-                <span
-                  className={`w-2 h-2 rounded-full shrink-0 ${
-                    isViewerActionNeeded
-                      ? 'bg-amber-400 animate-pulse'
-                      : isTimeDieSealBeat
+                {isViewerActionNeeded ? (
+                  <BellRing className="w-3.5 h-3.5 text-amber-300 shrink-0 animate-bounce" />
+                ) : (
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      isTimeDieSealBeat
                         ? 'bg-rose-400 animate-pulse'
                         : 'bg-cyan-400 animate-pulse'
-                  }`}
-                />
+                    }`}
+                  />
+                )}
                 <span
-                  className={`font-bold truncate ${
+                  className={`truncate ${
                     isViewerActionNeeded
-                      ? 'text-amber-200'
+                      ? 'font-black text-amber-100'
                       : isTimeDieSealBeat
-                        ? 'text-rose-200'
-                        : 'text-slate-200'
+                        ? 'font-bold text-rose-200'
+                        : 'font-bold text-slate-200'
                   }`}
                 >
                   {isTimeDieSealBeat
                     ? '时间骰已封存'
                     : state.phase === 'ROUND_ROLL_DICE'
                       ? isHumanRollTurn
-                        ? '轮到你掷出季节骰'
+                        ? '轮到你掷出季节骰了！'
                         : `等待 ${firstPlayer.name} 掷骰…`
                       : isHumanPickTurn
-                        ? '轮到你从池中选骰！'
+                        ? '轮到你从池中选骰了！'
                         : `${activePlayer.name} 选骰中…`}
                 </span>
               </div>
 
               {(state.phase === 'ROUND_PICK_DICE' || isTimeDieSealBeat) && (
-                <span className="shrink-0 text-[10px] font-mono text-slate-400">
+                <span className="shrink-0 text-[10px] font-mono text-slate-300">
                   剩 {unpickedCount}/{state.board.currentRoundDice.length}
                 </span>
               )}

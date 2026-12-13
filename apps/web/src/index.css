@@ -58,10 +58,28 @@
 
 .dice-actionable-aura {
   box-shadow:
-    0 0 34px 6px rgba(251, 191, 36, 0.58),
-    inset 0 0 20px rgba(253, 224, 71, 0.28);
-  border: 1.5px solid rgba(253, 224, 71, 0.85);
-  animation: pulse-opacity-soft 2.2s ease-in-out infinite;
+    0 0 38px 8px rgba(253, 224, 71, 0.65),
+    0 0 0 2px rgba(254, 249, 195, 0.92),
+    inset 0 0 22px rgba(253, 224, 71, 0.34);
+  border: 1.5px solid rgba(254, 240, 138, 0.95);
+  animation: pulse-opacity-soft 1.9s ease-in-out infinite;
+  will-change: opacity;
+}
+
+/* 轮到玩家掷骰或选骰时，胡桃木丝绒骰池外框的零重绘呼吸金光 */
+.dice-tray-active-glow {
+  position: relative;
+}
+.dice-tray-active-glow::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 0 0 2px rgba(253, 224, 71, 0.9),
+    0 0 36px 4px rgba(251, 191, 36, 0.44);
+  animation: pulse-opacity-soft 2s ease-in-out infinite;
   will-change: opacity;
 }
 
@@ -1083,7 +1101,9 @@
     display: none;
   }
   .season-dial-spin,
-  .draft-turn-beacon {
+  .draft-turn-beacon,
+  .dice-tray-active-glow::after,
+  .dice-actionable-aura {
     animation-duration: 0.01ms;
   }
 }

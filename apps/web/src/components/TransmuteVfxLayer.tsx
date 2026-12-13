@@ -37,9 +37,9 @@ interface TransmuteVfxLayerProps {
 
 const ELEMENT_GLOW: Record<ElementType, { main: string; glow: string }> = {
   water: { main: '#38bdf8', glow: 'rgba(56, 189, 248, 0.85)' },
-  earth: { main: '#34d399', glow: 'rgba(52, 211, 153, 0.85)' },
+  earth: { main: '#b87642', glow: 'rgba(184, 118, 66, 0.85)' },
   fire: { main: '#fb923c', glow: 'rgba(251, 146, 60, 0.9)' },
-  air: { main: '#fde047', glow: 'rgba(253, 224, 71, 0.85)' },
+  air: { main: '#b8f3eb', glow: 'rgba(184, 243, 235, 0.88)' },
 };
 
 function clamp01(v: number): number {

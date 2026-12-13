@@ -1396,7 +1396,7 @@ export function InterruptModalRouter({
             return (
               <div className="space-y-4">
                 <p className="text-sm text-slate-300">
-                  《丰饶号角》轮末强制弃置 1 枚能量；若弃置 <strong className="text-emerald-300">土能量</strong> 则立刻获得 <strong>+5 水晶</strong>：
+                  《丰饶号角》轮末强制弃置 1 枚能量；若弃置 <strong className="text-[#d69f70]">土能量</strong> 则立刻获得 <strong>+5 水晶</strong>：
                 </p>
                 <div className="flex flex-wrap gap-2">
                   {slots.map((item, idx) => (
@@ -1406,14 +1406,14 @@ export function InterruptModalRouter({
                       onClick={() => submit({ slot: item.slot })}
                       className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border cursor-pointer ${
                         item.slot.element === 'earth'
-                          ? 'border-emerald-400/70 bg-emerald-950/50 hover:bg-emerald-900/60'
+                          ? 'border-[#b57644]/75 bg-[#5a3115]/50 hover:bg-[#703d1a]/60'
                           : 'border-slate-700 bg-slate-800 hover:border-amber-400'
                       }`}
                     >
                       <ElementIcon element={item.slot.element} size="sm" showLabel />
                       <span className="text-xs text-slate-300">({item.label})</span>
                       {item.slot.element === 'earth' && (
-                        <span className="text-[10px] font-bold text-emerald-300">+5水晶</span>
+                        <span className="text-[10px] font-bold text-[#e0b289]">+5水晶</span>
                       )}
                     </button>
                   ))}

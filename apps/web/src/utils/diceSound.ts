@@ -184,3 +184,25 @@ export function playTimeTrackTick(enabled: boolean, stepIndex: number, isFinalSt
     scheduleChimeTone(ctx, now + 0.04, freq * 1.25, 0.38, 0.04, 'sine');
   }
 }
+
+/** 轮到玩家掷骰或从池中选骰时的清脆奥术唤醒提示音（与普通认领音区隔，听觉一眼可辨） */
+export function playDiceYourTurnChime(enabled: boolean, isLastPick = false): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  // 末位选骰（决定时间骰）使用三音上扬提示，常规选骰/掷骰使用清脆双音
+  const notes = isLastPick ? [659.25, 880.0, 1174.66] : [587.33, 880.0];
+  notes.forEach((freq, idx) => {
+    const t0 = now + idx * 0.075;
+    scheduleChimeTone(
+      ctx,
+      t0,
+      freq,
+      0.34,
+      isLastPick ? 0.056 : 0.046,
+      idx === notes.length - 1 ? 'triangle' : 'sine',
+    );
+  });
+}

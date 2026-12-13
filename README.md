@@ -117,6 +117,12 @@
 - [x] **SF-20 — 多人轮抽「轮到你选牌了」大号行动提示与等待对比反馈**
   - [x] 轮抽行动状态纯函数与测试（`preludeDraft.ts` + `preludeDraft.spec.ts`）：新增 `computeDraftTurnPromptState` 统一计算是否轮到当前玩家选牌、对手锁定进度、全员已锁仅剩自己（紧急提醒）与多模式步骤键，新增 5 条专项单元测试（`preludeDraft.spec.ts` 计 19 条全绿）
   - [x] 多层醒目选牌提示体验（`PreludeStage.tsx` + `GameBoard.tsx` + `cardSound.ts` + `index.css`）：在顶部进度栏与轮抽包间新增大号常驻行动横幅，以琥珀金呼吸辉光 + 扫光 + 快捷确认按钮（其余玩家均已锁定时升级为「其余 N 位玩家已全部锁定 · 正在等你！」强脉冲提示）强对比区分「轮到你选牌了！」与锁定后的柔和翠绿等待条；新一轮接包或全员等你时弹出无遮挡大号居中浮层、屏幕边缘金辉与清脆奥术铃声（`playDraftYourTurnChime`），联机轮抽同步支持浏览器标签页标题提醒，并向 `PreludeStage` 透传 `isSpectator` 避免观战与联机混编 Bot 误触提示
+- [x] **SF-21 — 掷骰与选骰阶段「轮到你了」多层醒目行动提示与等待对比反馈**
+  - [x] 掷骰/选骰行动状态纯函数与测试（`diceTurnPrompt.ts` + `diceTurnPrompt.spec.ts`）：新增 `computeDiceTurnPromptState` 统一计算当前视角处于掷骰、选骰、末位选骰（仅剩 2 颗决定时间骰）、下一位即将轮到、已选等待他人、封存节拍或观战/Bot 静默状态，并产出稳定 `stepKey` 与文案，配套 8 条专项单元测试全绿
+  - [x] 多层醒目掷骰/选骰提示体验（`DiceArenaStage.tsx` + `DiceArenaDock.tsx` + `GameBoard.tsx` + `diceSound.ts` + `index.css`）：在掷骰池顶部新增常驻大号状态横幅强对比区分「轮到你掷/选骰了！」（琥珀金/末位橙金呼吸辉光 + 扫光 + 铃铛信标）、即将轮到预警与已选翠绿等待态；轮到自己时同步触发无遮挡居中大号浮层、丝绒池呼吸金框（`.dice-tray-active-glow`）、强化骰面金环、可点击骰面标签快捷选骰、奥术唤醒提示音（`playDiceYourTurnChime`，末位选骰三音上扬）及联机浏览器标签页标题提醒；侧边停靠栏 `DiceArenaDock` 同步升级高对比行动状态条，并由 `GameBoard.tsx` 透传 `isSpectator` 屏蔽观战误触
+- [x] **SF-22 — 元素视觉体系重塑（土元素土棕岩石化 + 风元素青白色化）**
+  - [x] 2D 图标与主题色重构（`ElementIcon.tsx` + `cardTexts.ts` + `InterruptModalRouter.tsx`）：将「土」元素由绿色/叶子替换为土棕色系（`#d69f70` / `#7c4620` / `#b57644`）与棱面巨石 + 伴生小石块矢量图标，将「风」元素由琥珀黄替换为青白色系（`#e6fffb` / `#ccf7f0` / `#a7f0e6`），同步更新《丰饶号角》土能量弃置奖励高亮；与水（天蓝）、火（绯红）及四季色系（冬蓝/春绿/夏金/秋红）形成清晰高辨识度区分
+  - [x] 3D 季节骰与全链路特效同步（`dieTextures.ts` + `DiceResourceVfxLayer.tsx` + `TransmuteVfxLayer.tsx` + `CardSummonFlightLayer.tsx` + `ResourceEffectVfxLayer.tsx`）：同步更新 3D 骰面树脂贴图、凹凸法线图与矢量符文，以及资源飞行、能量晶化、召唤扣费和《风元素使》旋风转化特效配色
 - [x] **扩展包调研与接口规划归档**（`docs/00`、`docs/11`–`docs/14`）：完成《魔法王国（Enchanted Kingdom）》《命运之路（Path of Destiny）》及官方 5 张 Promo 扩展的规则、全卡图鉴、边界裁定与 `expansions.ts` 扩展引擎接口设计调研文档
 
 ### 二期（Phase 2）：大法师完整基础版（M4）
@@ -184,7 +190,7 @@ seasons/
 npm run dev        # 一键同时启动权威联机服务端（3001）与前端（5173），零外部中间件依赖
 npm run dev:web    # 仅启动前端本地试玩（支持新手引导局、单人 vs Bot、魔法王国扩展与本地热座）
 npm run dev:server # 仅启动权威联机服务端（自动初始化 ./data/seasons.db WAL 数据库）
-npm test           # 运行全仓单元测试、视野隔离安全测试、权威服务端/实时大厅/延迟同步/WAL 热恢复/一扩全卡与结界标记及回归 Fuzz 压测（23 文件 / 169 用例全绿）
+npm test           # 运行全仓单元测试、视野隔离安全测试、权威服务端/实时大厅/延迟同步/WAL 热恢复/一扩全卡与结界标记及回归 Fuzz 压测（25 文件 / 196 用例全绿）
 npm run test:fuzz  # 运行 500 局 2/3/4 人大法师全卡池 Fuzz 压测（覆盖全部 50 张基础版卡牌）
 npm run typecheck  # 全 Workspace 严格 TypeScript 类型检查
 npm run build      # 构建服务端与前端生产产物

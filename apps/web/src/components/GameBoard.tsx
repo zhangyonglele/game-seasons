@@ -1572,6 +1572,7 @@ export function GameBoard({ state }: Props) {
                   state={state}
                   viewerPlayerId={viewerPlayer.id}
                   isBotTurn={isBotTurn}
+                  isSpectator={isSpectator}
                   isTimeDieSealBeat={effectiveTimeDieSealBeat}
                   active={isDiceArenaDocked}
                   onExpand={() => setIsDiceArenaMinimized(false)}
@@ -1595,6 +1596,7 @@ export function GameBoard({ state }: Props) {
                     state={state}
                     viewerPlayerId={viewerPlayer.id}
                     isBotTurn={isBotTurn}
+                    isSpectator={isSpectator}
                     showPoolDrawRitual={showPoolDrawRitual}
                     isTimeDieSealBeat={effectiveTimeDieSealBeat}
                     sealTimerPausedExternally={privacyShieldForPlayerId !== null}

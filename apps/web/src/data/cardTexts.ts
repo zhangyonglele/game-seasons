@@ -45,10 +45,10 @@ export const ELEMENT_LABELS: Record<
   },
   earth: {
     zh: '土',
-    color: 'text-emerald-300',
-    bg: 'bg-emerald-500/20',
-    border: 'border-emerald-400/50',
-    ring: 'ring-emerald-400',
+    color: 'text-[#d69f70]',
+    bg: 'bg-[#7c4620]/40',
+    border: 'border-[#b57644]/65',
+    ring: 'ring-[#b57644]',
   },
   fire: {
     zh: '火',
@@ -59,10 +59,10 @@ export const ELEMENT_LABELS: Record<
   },
   air: {
     zh: '风',
-    color: 'text-amber-300',
-    bg: 'bg-amber-500/20',
-    border: 'border-amber-400/50',
-    ring: 'ring-amber-400',
+    color: 'text-[#e6fffb]',
+    bg: 'bg-[#ccf7f0]/20',
+    border: 'border-[#a7f0e6]/70',
+    ring: 'ring-[#bff5ee]',
   },
 };
 

@@ -42,9 +42,9 @@ const SPARK_COUNT = 10;
 
 const ELEMENT_GLOW: Record<ElementType, string> = {
   water: 'rgba(56, 189, 248, 0.9)',
-  earth: 'rgba(52, 211, 153, 0.9)',
+  earth: 'rgba(184, 118, 66, 0.9)',
   fire: 'rgba(251, 146, 60, 0.92)',
-  air: 'rgba(253, 224, 71, 0.9)',
+  air: 'rgba(184, 243, 235, 0.92)',
 };
 
 function clamp01(v: number): number {
