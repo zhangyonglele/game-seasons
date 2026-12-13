@@ -48,6 +48,7 @@ import { SEASON_LABELS } from '../data/cardTexts';
 import { useGameStore } from '../store/gameStore';
 import { useCardDrawAnimations } from '../hooks/useCardDrawAnimations';
 import { useGameVfxAnimations } from '../hooks/useGameVfxAnimations';
+import { computeActionTurnPromptState } from '../utils/actionTurnPrompt';
 import {
   buildBonusActivationFeedback,
   countTurnBonusUsage,
@@ -57,6 +58,7 @@ import {
 } from '../utils/bonusActions';
 import { computeTimeDieAdvancePreview } from '../utils/timeTrackPreview';
 import { buildTurnOrderLookup, computeRoundTurnOrder } from '../utils/turnOrder';
+import { ActionTurnPrompt } from './ActionTurnPrompt';
 import { BonusActionConfirmModal } from './BonusActionConfirmModal';
 import { CardDeckPouch } from './CardDeckPouch';
 import { CardDrawFlightLayer } from './CardDrawFlightLayer';
@@ -209,6 +211,10 @@ export function GameBoard({ state }: Props) {
 
   const skipTimeDieSealBeat = useCallback(() => {
     setIsTimeDieSealBeat(false);
+  }, []);
+
+  const handleExpandInterrupt = useCallback(() => {
+    setIsInterruptMinimized(false);
   }, []);
 
   // 自动驱动 Bot 座位（掷骰与选骰稍留停顿以便观察摇骰与落盘动画，回合内保持 420ms 流畅节奏）
@@ -380,6 +386,49 @@ export function GameBoard({ state }: Props) {
     !privacyShieldForPlayerId
       ? topInterrupt
       : null;
+
+  const actionTurnPrompt = useMemo(
+    () =>
+      computeActionTurnPromptState({
+        phase: state.phase,
+        year: state.board.year,
+        round: state.board.round,
+        seasonLabel: seasonMeta.zh,
+        players: state.players,
+        firstPlayerIndex: state.firstPlayerIndex,
+        activePlayerIndex: state.activePlayerIndex,
+        playersActedThisPhase: state.playersActedThisPhase,
+        viewerPlayerId: viewerPlayer.id,
+        topInterrupt: topInterrupt
+          ? {
+              id: topInterrupt.id,
+              targetPlayerId: topInterrupt.targetPlayerId,
+            }
+          : null,
+        isBotTurn,
+        isSpectator,
+        showPoolDrawRitual,
+        isTimeDieSealBeat: effectiveTimeDieSealBeat,
+        isOnlineMatch,
+      }),
+    [
+      state.phase,
+      state.board.year,
+      state.board.round,
+      seasonMeta.zh,
+      state.players,
+      state.firstPlayerIndex,
+      state.activePlayerIndex,
+      state.playersActedThisPhase,
+      viewerPlayer.id,
+      topInterrupt,
+      isBotTurn,
+      isSpectator,
+      showPoolDrawRitual,
+      effectiveTimeDieSealBeat,
+      isOnlineMatch,
+    ],
+  );
 
   // 新中断任务到达或切换时自动展开，避免玩家漏看新决策
   useEffect(() => {
@@ -616,6 +665,12 @@ export function GameBoard({ state }: Props) {
     privacyShieldForPlayerId !== null,
   );
 
+  const canDieStarNow = Boolean(
+    isViewerFreeTurn &&
+      selectedDieFace?.summonGauge &&
+      !viewerPlayer.turnFlags.dieStarUsed &&
+      !viewerPlayer.turnFlags.steadfastDieUsed,
+  );
   const canDieDrawNow = Boolean(
     isViewerFreeTurn &&
       selectedDieFace?.drawCard &&
@@ -1064,6 +1119,7 @@ export function GameBoard({ state }: Props) {
         </div>
       )}
       {isOnlineMatch &&
+        actionTurnPrompt.mode === 'INACTIVE' &&
         topInterrupt &&
         (isSpectator || topInterrupt.targetPlayerId !== viewerPlayer.id) && (
           <div className="relative z-[1] shrink-0 bg-indigo-950/90 border-b border-indigo-400/40 px-4 py-1.5 text-xs text-indigo-200 flex items-center justify-center gap-2">
@@ -1407,15 +1463,37 @@ export function GameBoard({ state }: Props) {
             botPlayerIds={botPlayerIds}
             phase={state.phase}
             isBotTurn={isBotTurn}
+            isSpectator={isSpectator}
             showPoolDrawRitual={showPoolDrawRitual}
             isTimeDieSealBeat={effectiveTimeDieSealBeat}
           />
 
           {/* ==================== 3. 中央主桌面区 (Flex-1) ==================== */}
           <main className="flex-1 min-h-0 relative overflow-hidden flex flex-col">
+            {/* 个人行动阶段多层醒目行动提示（横幅 + 无遮挡居中大浮层 + 边缘金辉 + 提示音 + 联机标签页标题） */}
+            <ActionTurnPrompt
+              prompt={actionTurnPrompt}
+              isOnlineMatch={isOnlineMatch}
+              isSpectator={isSpectator}
+              soundEnabled={diceSoundEnabled}
+              isPrivacyShieldOpen={privacyShieldForPlayerId !== null}
+              suppressCallout={tutorialActive}
+              stateVersion={state.version}
+              isInterruptMinimized={isInterruptMinimized}
+              onExpandInterrupt={handleExpandInterrupt}
+              canDieStar={canDieStarNow}
+              canDieDraw={canDieDrawNow}
+              canTransmute={isViewerFreeTurn && canTransmuteNow && spendableEnergyTotal > 0}
+              seasonBadgeClass={seasonMeta.badgeClass}
+            />
+
             {/* 实时新手助手提示条（可在顶部开关；教学引导激活或时间骰观察期自动隐藏不抢焦点） */}
             {showSmartCoachSlot && (
-              <div className="px-4 pt-4 shrink-0">
+              <div
+                className={`px-4 shrink-0 ${
+                  actionTurnPrompt.mode !== 'INACTIVE' ? 'pt-2.5' : 'pt-4'
+                }`}
+              >
                 <SmartCoachBanner state={state} viewerId={viewerPlayer.id} />
               </div>
             )}
@@ -1426,7 +1504,11 @@ export function GameBoard({ state }: Props) {
               <div
                 aria-hidden={!isBattlefieldVisible}
                 className={`flex-1 min-w-0 min-h-0 overflow-y-auto px-4 pb-4 ${
-                  showSmartCoachSlot ? 'pt-0' : 'pt-4'
+                  showSmartCoachSlot
+                    ? 'pt-0'
+                    : actionTurnPrompt.mode !== 'INACTIVE'
+                      ? 'pt-3'
+                      : 'pt-4'
                 } flex flex-col transition-opacity duration-250 ease-out ${
                   isBattlefieldVisible
                     ? 'opacity-100 visible pointer-events-auto'
@@ -1655,7 +1737,13 @@ export function GameBoard({ state }: Props) {
           </div>
 
           {/* ==================== 4. 底部玩家控制台 (~260px) ==================== */}
-          <section className="h-[260px] shrink-0 border-t border-slate-700/80 bg-slate-950/85 backdrop-blur-md grid grid-cols-12 gap-3 px-4 py-3 z-10">
+          <section
+            className={`h-[260px] shrink-0 border-t backdrop-blur-md grid grid-cols-12 gap-3 px-4 py-3 z-10 transition-[border-color,background-color,box-shadow] duration-300 ${
+              isViewerFreeTurn
+                ? 'border-amber-400/75 bg-slate-950/90 shadow-[0_-8px_28px_rgba(251,191,36,0.14)] action-console-active-glow'
+                : 'border-slate-700/80 bg-slate-950/85'
+            }`}
+          >
             {/* 左：个人面板（水晶、储备槽、召唤轨、4项奖励） */}
             <div
               data-tutorial-target="player-panel"
@@ -1666,6 +1754,15 @@ export function GameBoard({ state }: Props) {
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className={`w-3 h-3 rounded-full shrink-0 ${COLOR_DOT[viewerPlayer.color]}`} />
                     <span className="font-bold text-sm text-white truncate">{viewerPlayer.name}</span>
+                    {isViewerFreeTurn && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/70 text-[10px] font-black text-amber-200 shrink-0">
+                        <span className="relative flex h-1.5 w-1.5">
+                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-85" />
+                          <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-amber-300" />
+                        </span>
+                        你的回合
+                      </span>
+                    )}
                     {viewerTurnOrder && (
                       <PlayerOrderBadge
                         entry={viewerTurnOrder}
@@ -2083,7 +2180,13 @@ export function GameBoard({ state }: Props) {
             </div>
 
             {/* 右：本轮已选骰面、行动清单、晶化弹窗与结束回合 */}
-            <div className="col-span-3 flex flex-col justify-between bg-slate-900/80 border border-slate-800 rounded-2xl p-3">
+            <div
+              className={`col-span-3 flex flex-col justify-between rounded-2xl p-3 border transition-colors duration-300 ${
+                isViewerFreeTurn
+                  ? 'bg-slate-900/90 border-amber-400/50 shadow-[inset_0_0_20px_rgba(251,191,36,0.06)]'
+                  : 'bg-slate-900/80 border-slate-800'
+              }`}
+            >
               <div data-tutorial-target="die-actions" className="flex items-start gap-2.5">
                 {selectedDie ? (
                   <div

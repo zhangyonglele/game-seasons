@@ -85,6 +85,7 @@ export interface TurnOrderBarProps {
   botPlayerIds: ReadonlySet<string>;
   phase: GamePhase;
   isBotTurn?: boolean;
+  isSpectator?: boolean;
   showPoolDrawRitual?: boolean;
   isTimeDieSealBeat?: boolean;
   /** 排布方向：horizontal（顶部横向条）或 vertical（主区域左侧纵置轨） */
@@ -104,6 +105,7 @@ export const TurnOrderBar = memo(function TurnOrderBar({
   botPlayerIds,
   phase,
   isBotTurn = false,
+  isSpectator = false,
   showPoolDrawRitual = false,
   isTimeDieSealBeat = false,
   orientation = 'horizontal',
@@ -139,7 +141,7 @@ export const TurnOrderBar = memo(function TurnOrderBar({
         {/* 纵向顺位执行链 */}
         <div className="flex flex-col items-center gap-1 w-full">
           {entries.map((entry, idx) => {
-            const isViewer = entry.player.id === viewerPlayerId;
+            const isViewer = !isSpectator && entry.player.id === viewerPlayerId;
             const isBot = botPlayerIds.has(entry.player.id);
             const isActingNow =
               !showPoolDrawRitual && !isTimeDieSealBeat && entry.status === 'active';
@@ -150,15 +152,19 @@ export const TurnOrderBar = memo(function TurnOrderBar({
               phase !== 'GAME_OVER';
             const showBotPulse = isActingNow && isBot && isBotTurn;
 
+            const isViewerActiveHuman = isActingNow && isViewer && !isBot;
+
             const cardClass = entry.isInterruptTarget
               ? 'border-indigo-400/85 bg-indigo-500/20 text-indigo-100 shadow-sm shadow-indigo-500/25'
-              : isActingNow
-                ? 'border-amber-400 bg-amber-500/20 text-amber-100 shadow-sm shadow-amber-500/25'
-                : isDone
-                  ? 'border-emerald-500/30 bg-slate-900/65 text-slate-400'
-                  : isViewer
-                    ? 'border-sky-400/50 bg-slate-900/85 text-slate-100'
-                    : 'border-slate-700/80 bg-slate-900/75 text-slate-300';
+              : isViewerActiveHuman
+                ? 'border-amber-300 bg-gradient-to-br from-amber-500/30 to-orange-500/20 text-amber-50 shadow-md shadow-amber-500/30 ring-1 ring-amber-300/65'
+                : isActingNow
+                  ? 'border-amber-400 bg-amber-500/20 text-amber-100 shadow-sm shadow-amber-500/25'
+                  : isDone
+                    ? 'border-emerald-500/30 bg-slate-900/65 text-slate-400'
+                    : isViewer
+                      ? 'border-sky-400/50 bg-slate-900/85 text-slate-100'
+                      : 'border-slate-700/80 bg-slate-900/75 text-slate-300';
 
             return (
               <div key={entry.player.id} className="w-full flex flex-col items-center gap-1">
@@ -187,6 +193,14 @@ export const TurnOrderBar = memo(function TurnOrderBar({
                       <span className="inline-flex items-center gap-0.5 px-1.5 py-[0.5px] rounded bg-indigo-500/35 border border-indigo-300/50 text-[9px] font-bold text-indigo-100 animate-pulse shrink-0">
                         <Sparkles className="w-2.5 h-2.5" />
                         中断
+                      </span>
+                    ) : isViewerActiveHuman ? (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-[0.5px] rounded bg-amber-300 text-slate-950 text-[9px] font-black shrink-0 shadow-sm">
+                        <span className="relative flex h-1.5 w-1.5">
+                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-slate-950 opacity-75" />
+                          <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-slate-950" />
+                        </span>
+                        {phase === 'PLAYER_TURN' ? '你的回合' : '轮到你'}
                       </span>
                     ) : isActingNow ? (
                       <span className="px-1.5 py-[0.5px] rounded bg-amber-400/25 text-[9px] font-extrabold text-amber-200 shrink-0">
@@ -263,7 +277,7 @@ export const TurnOrderBar = memo(function TurnOrderBar({
       </span>
 
       {entries.map((entry, idx) => {
-        const isViewer = entry.player.id === viewerPlayerId;
+        const isViewer = !isSpectator && entry.player.id === viewerPlayerId;
         const isBot = botPlayerIds.has(entry.player.id);
         const isActingNow =
           !showPoolDrawRitual && !isTimeDieSealBeat && entry.status === 'active';

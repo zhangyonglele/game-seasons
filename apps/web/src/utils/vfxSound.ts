@@ -678,3 +678,39 @@ export function playCardCrystalBurstSound(enabled: boolean, isOpponent = false):
     playTone(ctx, now + idx * 0.032, freq, freq * 1.03, 0.26, (0.038 - idx * 0.005) * vol, 'sine');
   });
 }
+
+/** 轮到本人进入个人行动回合或需立即响应跨回合强制中断时的奥术唤醒提示音 */
+export function playActionYourTurnChime(
+  enabled: boolean,
+  variant: 'turn' | 'last_turn' | 'interrupt' = 'turn',
+): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  // 常规个人回合：温暖明快的三音上扬琶音（C5-E5-G5），与选骰双音与轮抽铃声自然区隔
+  // 末位行动：叠加高八度清亮收尾（D5-F#5-A5-D6）
+  // 跨回合强制中断：清脆紧凑双连急醒（A5-E5-A5）
+  const notes =
+    variant === 'interrupt'
+      ? [783.99, 1046.5, 1318.51]
+      : variant === 'last_turn'
+        ? [587.33, 739.99, 880.0, 1174.66]
+        : [523.25, 659.25, 783.99];
+  const stepSec = variant === 'interrupt' ? 0.068 : 0.072;
+  const peak = variant === 'interrupt' ? 0.056 : variant === 'last_turn' ? 0.05 : 0.046;
+
+  notes.forEach((freq, idx) => {
+    const t0 = now + idx * stepSec;
+    playTone(
+      ctx,
+      t0,
+      freq,
+      freq * 1.005,
+      0.34,
+      peak,
+      idx === notes.length - 1 ? 'triangle' : 'sine',
+    );
+  });
+}

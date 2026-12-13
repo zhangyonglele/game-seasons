@@ -2253,7 +2253,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
             <div
               role="status"
               aria-live="polite"
-              className={`relative overflow-hidden rounded-2xl border-2 px-5 py-3.5 sm:py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-all duration-300 ${
+              className={`relative rounded-2xl border-2 px-5 py-3.5 sm:py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors duration-300 ${
                 draftTurnPrompt.isUrgentMyTurn
                   ? 'border-orange-300/95 bg-gradient-to-r from-amber-500/28 via-orange-500/22 to-rose-500/24 draft-turn-beacon'
                   : isDiscardStep
@@ -2263,11 +2263,13 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
                       : 'border-amber-300/90 bg-gradient-to-r from-amber-500/24 via-yellow-500/14 to-orange-500/22 draft-turn-beacon'
               }`}
             >
-              {/* 斜向星辉扫光 */}
+              {/* 斜向星辉扫光（独立裁剪层，避免截断外层零重绘光环） */}
               <div
                 aria-hidden="true"
-                className="draft-turn-shimmer pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-amber-200/18 to-transparent"
-              />
+                className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]"
+              >
+                <div className="draft-turn-shimmer absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-amber-200/18 to-transparent" />
+              </div>
 
               <div className="relative flex items-center gap-3.5 min-w-0">
                 <div
@@ -2943,14 +2945,14 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
               className="pointer-events-none fixed inset-x-0 top-20 sm:top-24 z-[65] flex justify-center px-4"
             >
               <div
-                className={`draft-turn-callout relative overflow-hidden min-w-[300px] sm:min-w-[420px] max-w-[92vw] rounded-3xl border-2 px-7 py-5 backdrop-blur-xl text-center ${
+                className={`draft-turn-callout relative overflow-hidden min-w-[300px] sm:min-w-[420px] max-w-[92vw] rounded-3xl border-2 px-7 py-5 text-center ${
                   turnCallout.variant === 'urgent'
-                    ? 'border-orange-300/95 bg-gradient-to-b from-slate-950/96 via-amber-950/94 to-slate-950/96 shadow-[0_0_58px_rgba(251,146,60,0.52),0_22px_48px_rgba(2,6,23,0.88)]'
+                    ? 'border-orange-300/95 bg-gradient-to-b from-slate-950/98 via-amber-950/96 to-slate-950/98 shadow-[0_0_58px_rgba(251,146,60,0.52),0_22px_48px_rgba(2,6,23,0.88)]'
                     : turnCallout.variant === 'rose'
-                      ? 'border-rose-300/95 bg-gradient-to-b from-slate-950/96 via-rose-950/94 to-slate-950/96 shadow-[0_0_52px_rgba(251,113,133,0.45),0_22px_48px_rgba(2,6,23,0.88)]'
+                      ? 'border-rose-300/95 bg-gradient-to-b from-slate-950/98 via-rose-950/96 to-slate-950/98 shadow-[0_0_52px_rgba(251,113,133,0.45),0_22px_48px_rgba(2,6,23,0.88)]'
                       : turnCallout.variant === 'violet'
-                        ? 'border-violet-300/95 bg-gradient-to-b from-slate-950/96 via-violet-950/94 to-slate-950/96 shadow-[0_0_52px_rgba(167,139,250,0.45),0_22px_48px_rgba(2,6,23,0.88)]'
-                        : 'border-amber-300/95 bg-gradient-to-b from-slate-950/96 via-amber-950/92 to-slate-950/96 shadow-[0_0_54px_rgba(251,191,36,0.46),0_22px_48px_rgba(2,6,23,0.88)]'
+                        ? 'border-violet-300/95 bg-gradient-to-b from-slate-950/98 via-violet-950/96 to-slate-950/98 shadow-[0_0_52px_rgba(167,139,250,0.45),0_22px_48px_rgba(2,6,23,0.88)]'
+                        : 'border-amber-300/95 bg-gradient-to-b from-slate-950/98 via-amber-950/95 to-slate-950/98 shadow-[0_0_54px_rgba(251,191,36,0.46),0_22px_48px_rgba(2,6,23,0.88)]'
                 }`}
               >
                 <div className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-400/20 border border-amber-300/55 text-amber-200 mb-2">

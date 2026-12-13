@@ -83,6 +83,27 @@
   will-change: opacity;
 }
 
+/* 轮到玩家个人行动回合时，底部控制台顶边零重绘琥珀金光脉冲 */
+.action-console-active-glow {
+  position: relative;
+}
+.action-console-active-glow::before {
+  content: '';
+  position: absolute;
+  inset: -1px 0 auto 0;
+  height: 2px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(251, 191, 36, 0.15) 0%,
+    rgba(253, 224, 71, 0.95) 50%,
+    rgba(251, 191, 36, 0.15) 100%
+  );
+  box-shadow: 0 -2px 18px 2px rgba(251, 191, 36, 0.45);
+  animation: pulse-opacity-soft 2.1s ease-in-out infinite;
+  will-change: opacity;
+}
+
 /* ==================== 掷骰池与抽骰仪式动效 ==================== */
 @keyframes dice-throw-in {
   0% {
@@ -703,6 +724,7 @@
 
 .draft-turn-callout {
   animation: draft-turn-callout 2.6s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
 }
 
 @keyframes draft-turn-edge-flash {
@@ -719,6 +741,7 @@
 
 .draft-turn-edge-flash {
   animation: draft-turn-edge-flash 1.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity;
 }
 
 @keyframes draft-turn-shimmer {
@@ -733,24 +756,28 @@
 
 .draft-turn-shimmer {
   animation: draft-turn-shimmer 3.2s ease-in-out infinite;
+  will-change: transform;
 }
 
-@keyframes draft-turn-beacon {
-  0%,
-  100% {
-    box-shadow:
-      0 0 0 1px rgba(251, 191, 36, 0.52),
-      0 0 26px rgba(251, 191, 36, 0.24);
-  }
-  50% {
-    box-shadow:
-      0 0 0 2px rgba(253, 224, 71, 0.82),
-      0 0 38px rgba(251, 191, 36, 0.42);
-  }
-}
-
+/* 零重绘常驻行动提示横幅呼吸金光：静态外阴影 + 伪元素纯 opacity GPU 合成（避免 box-shadow 逐帧主线程重绘） */
 .draft-turn-beacon {
-  animation: draft-turn-beacon 2.1s ease-in-out infinite;
+  position: relative;
+  box-shadow:
+    0 0 0 1px rgba(251, 191, 36, 0.52),
+    0 0 24px rgba(251, 191, 36, 0.22);
+}
+
+.draft-turn-beacon::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 0 0 2px rgba(253, 224, 71, 0.85),
+    0 0 36px rgba(251, 191, 36, 0.42);
+  animation: pulse-opacity-soft 2.1s ease-in-out infinite;
+  will-change: opacity;
 }
 
 @keyframes prelude-split-card-enter {
@@ -1101,9 +1128,10 @@
     display: none;
   }
   .season-dial-spin,
-  .draft-turn-beacon,
+  .draft-turn-beacon::after,
   .dice-tray-active-glow::after,
-  .dice-actionable-aura {
+  .dice-actionable-aura,
+  .action-console-active-glow::before {
     animation-duration: 0.01ms;
   }
 }

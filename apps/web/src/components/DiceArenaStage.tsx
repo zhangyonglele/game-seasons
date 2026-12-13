@@ -753,10 +753,10 @@ export const DiceArenaStage = memo(function DiceArenaStage({
               className="pointer-events-none fixed inset-x-0 top-20 sm:top-24 z-[65] flex justify-center px-4"
             >
               <div
-                className={`draft-turn-callout relative overflow-hidden min-w-[300px] sm:min-w-[420px] max-w-[92vw] rounded-3xl border-2 px-7 py-5 backdrop-blur-xl text-center ${
+                className={`draft-turn-callout relative overflow-hidden min-w-[300px] sm:min-w-[420px] max-w-[92vw] rounded-3xl border-2 px-7 py-5 text-center ${
                   turnCallout.variant === 'urgent'
-                    ? 'border-orange-300/95 bg-gradient-to-b from-slate-950/96 via-amber-950/94 to-slate-950/96 shadow-[0_0_58px_rgba(251,146,60,0.52),0_22px_48px_rgba(2,6,23,0.88)]'
-                    : 'border-amber-300/95 bg-gradient-to-b from-slate-950/96 via-amber-950/92 to-slate-950/96 shadow-[0_0_54px_rgba(251,191,36,0.46),0_22px_48px_rgba(2,6,23,0.88)]'
+                    ? 'border-orange-300/95 bg-gradient-to-b from-slate-950/98 via-amber-950/96 to-slate-950/98 shadow-[0_0_58px_rgba(251,146,60,0.52),0_22px_48px_rgba(2,6,23,0.88)]'
+                    : 'border-amber-300/95 bg-gradient-to-b from-slate-950/98 via-amber-950/95 to-slate-950/98 shadow-[0_0_54px_rgba(251,191,36,0.46),0_22px_48px_rgba(2,6,23,0.88)]'
                 }`}
               >
                 <div className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-400/20 border border-amber-300/55 text-amber-200 mb-2">
@@ -784,17 +784,21 @@ export const DiceArenaStage = memo(function DiceArenaStage({
           <div
             role="status"
             aria-live="polite"
-            className={`relative overflow-hidden rounded-2xl border-2 px-4 py-2.5 sm:px-5 sm:py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-all duration-300 ${
+            className={`relative rounded-2xl border-2 px-4 py-2.5 sm:px-5 sm:py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-colors duration-300 ${
               diceTurnPrompt.isLastPick
-                ? 'border-orange-300/95 bg-gradient-to-r from-amber-500/30 via-orange-500/22 to-rose-500/25 draft-turn-beacon'
-                : 'border-amber-300/95 bg-gradient-to-r from-amber-500/26 via-yellow-500/15 to-orange-500/24 draft-turn-beacon'
+                ? `border-orange-300/95 bg-gradient-to-r from-amber-500/30 via-orange-500/22 to-rose-500/25 ${isMinimized ? '' : 'draft-turn-beacon'}`
+                : `border-amber-300/95 bg-gradient-to-r from-amber-500/26 via-yellow-500/15 to-orange-500/24 ${isMinimized ? '' : 'draft-turn-beacon'}`
             }`}
           >
-            {/* 斜向星辉扫光 */}
-            <div
-              aria-hidden="true"
-              className="draft-turn-shimmer pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-amber-200/20 to-transparent"
-            />
+            {/* 斜向星辉扫光（收起隐藏态停帧，独立裁剪层避免截断外光环） */}
+            {!isMinimized && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]"
+              >
+                <div className="draft-turn-shimmer absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-amber-200/20 to-transparent" />
+              </div>
+            )}
 
             <div className="relative flex items-center gap-3 min-w-0">
               <div
@@ -931,7 +935,7 @@ export const DiceArenaStage = memo(function DiceArenaStage({
         <div
           data-tutorial-target={isMinimized ? undefined : 'dice-stage'}
           className={`relative w-full max-w-4xl flex flex-col rounded-[34px] p-2.5 bg-gradient-to-b from-[#694024] via-[#3e2313] to-[#26140a] transition-shadow duration-300 ${
-            diceTurnPrompt.isMyAction
+            diceTurnPrompt.isMyAction && !isMinimized
               ? 'dice-tray-active-glow shadow-[0_26px_70px_rgba(0,0,0,0.78),0_0_0_2px_rgba(253,224,71,0.72)]'
               : 'shadow-[0_26px_70px_rgba(0,0,0,0.78),0_0_0_1px_rgba(251,191,36,0.32)]'
           } ${showSideTimePreview ? '@[880px]:flex-1 @[880px]:min-w-0' : ''}`}
@@ -1051,7 +1055,7 @@ export const DiceArenaStage = memo(function DiceArenaStage({
                     <SeasonDieView
                       die={die}
                       size="md"
-                      idleSpinMode={isChargingRoll || isBotRolling ? 'shake' : 'float'}
+                      idleSpinMode={isMinimized ? 'none' : isChargingRoll || isBotRolling ? 'shake' : 'float'}
                       disableInspect
                     />
                   </div>
@@ -1117,7 +1121,7 @@ export const DiceArenaStage = memo(function DiceArenaStage({
                   const isFinalTimeDie = isTimeDieSealBeat && die.id === state.board.unpickedDieId;
                   const isProjectedTimeDie =
                     hoverProjectedTimeDie !== null && hoverProjectedTimeDie.id === die.id;
-                  const canPick = !isTimeDieSealBeat && !owner && isHumanPickTurn;
+                  const canPick = !isMinimized && !isTimeDieSealBeat && !owner && isHumanPickTurn;
                   const isHoveredPickable = canPick && hoveredPickDieId === die.id;
                   const motion = getDiceLandingMotion(
                     state.board.round,
