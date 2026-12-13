@@ -114,6 +114,9 @@
 - [x] **SF-19 — 序章通用拖拽选卡界面统一（合并扩展 1《元素构筑》18 选 9）**
   - [x] 通用多选拖拽/点击状态机（`preludeDraft.ts` + `preludeDraft.spec.ts`）：在既有单选轮抽模型上扩展通用 `DraftDropTarget` 与多选卡池纯函数（`resolveMultiSelectDrop` / `resolveMultiSelectClick` / `computeMultiSelectQuickFill`），支持未满拖入/点击收入、拖回/点击放回、满员时拖至已选卡面原地互换及保留已选的一键补齐，新增 7 条专项单元测试（`preludeDraft.spec.ts` 计 14 条全绿）
   - [x] 序章选卡 UI 与动效统一（`PreludeStage.tsx`）：移除原一扩独立的《元素构筑》平铺选卡分支，使标准 9 选 9、`EK_01` 18 选 9、`EK_02` 12 选 12 与 `EK_03` 自然选择共用同一套双区拖拽选卡、60fps 跟手悬浮卡与 `PreludeCardVfxLayer` 翻面/弧线飞行体系；为《元素构筑》补齐顶部全员锁定状态条（含顺位与联机延迟）、底部吸底「已选牌库（X/9）」抽屉与魔器/神仆/总声望实时统计、一键补齐/清空错峰飞牌及取消锁定保留已选 9 张体验，并修正仅 `STANDARD_9` 模式展示「第 9 张自动收入」徽标
+- [x] **SF-20 — 多人轮抽「轮到你选牌了」大号行动提示与等待对比反馈**
+  - [x] 轮抽行动状态纯函数与测试（`preludeDraft.ts` + `preludeDraft.spec.ts`）：新增 `computeDraftTurnPromptState` 统一计算是否轮到当前玩家选牌、对手锁定进度、全员已锁仅剩自己（紧急提醒）与多模式步骤键，新增 5 条专项单元测试（`preludeDraft.spec.ts` 计 19 条全绿）
+  - [x] 多层醒目选牌提示体验（`PreludeStage.tsx` + `GameBoard.tsx` + `cardSound.ts` + `index.css`）：在顶部进度栏与轮抽包间新增大号常驻行动横幅，以琥珀金呼吸辉光 + 扫光 + 快捷确认按钮（其余玩家均已锁定时升级为「其余 N 位玩家已全部锁定 · 正在等你！」强脉冲提示）强对比区分「轮到你选牌了！」与锁定后的柔和翠绿等待条；新一轮接包或全员等你时弹出无遮挡大号居中浮层、屏幕边缘金辉与清脆奥术铃声（`playDraftYourTurnChime`），联机轮抽同步支持浏览器标签页标题提醒，并向 `PreludeStage` 透传 `isSpectator` 避免观战与联机混编 Bot 误触提示
 - [x] **扩展包调研与接口规划归档**（`docs/00`、`docs/11`–`docs/14`）：完成《魔法王国（Enchanted Kingdom）》《命运之路（Path of Destiny）》及官方 5 张 Promo 扩展的规则、全卡图鉴、边界裁定与 `expansions.ts` 扩展引擎接口设计调研文档
 
 ### 二期（Phase 2）：大法师完整基础版（M4）
