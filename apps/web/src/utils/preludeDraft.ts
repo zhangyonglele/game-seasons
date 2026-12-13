@@ -339,3 +339,115 @@ export function computeMultiSelectQuickFill(
 
   return { nextSelectedIds: kept, addedCardIds };
 }
+
+export interface DraftTurnPromptInput {
+  players: readonly { id: string; name: string }[];
+  viewerPlayerId: string;
+  isMultiSelectMode: boolean;
+  isDiscardStep: boolean;
+  naturalSelectionStage?: 'INITIAL_DISCARD_1' | 'DRAFT_10' | 'FINAL_DISCARD_1';
+  draftRound: number;
+  totalDraftChoices: number;
+  pendingDraftPicks: Readonly<Record<string, string | null>>;
+  pendingMultiSelectPicks?: Readonly<Record<string, string[] | null>>;
+  isInputBlocked: boolean;
+}
+
+export interface DraftTurnPromptState {
+  /** 是否正轮到当前视角玩家挑选卡牌（未锁定且非 Bot/观战阻塞态） */
+  isMyTurnToPick: boolean;
+  /** 当前视角玩家是否已锁定本轮选择 */
+  isMyLocked: boolean;
+  /** 除自己之外已锁定的玩家人数 */
+  lockedOtherCount: number;
+  /** 除自己之外的总人数 */
+  otherPlayersCount: number;
+  /** 全场已锁定玩家总人数 */
+  lockedTotalCount: number;
+  /** 除自己之外尚未锁定的玩家昵称列表 */
+  waitingOtherNames: string[];
+  /** 其他所有玩家均已锁定（仅剩当前玩家未锁） */
+  everyoneElseLocked: boolean;
+  /** 轮到当前玩家且其他所有玩家均已锁定，需要强提示 */
+  isUrgentMyTurn: boolean;
+  /** 当前选牌步骤唯一键（用于精准检测新轮次/子阶段切换并触发大号入场提示） */
+  stepKey: string;
+  /** 主标题行动提示文案 */
+  actionHeadline: string;
+  /** 简洁状态徽章文案 */
+  shortActionLabel: string;
+  /** 当前轮次/步骤标签 */
+  roundTag: string;
+}
+
+/**
+ * 计算序章轮抽阶段当前玩家的行动提醒状态，用于驱动醒目选牌提示横幅、入场浮层与等待对比态。
+ */
+export function computeDraftTurnPromptState(input: DraftTurnPromptInput): DraftTurnPromptState {
+  const isPlayerLocked = (playerId: string): boolean =>
+    input.isMultiSelectMode
+      ? Boolean(input.pendingMultiSelectPicks?.[playerId])
+      : (input.pendingDraftPicks[playerId] ?? null) !== null;
+
+  const isMyLocked = isPlayerLocked(input.viewerPlayerId);
+  let lockedOtherCount = 0;
+  let otherPlayersCount = 0;
+  const waitingOtherNames: string[] = [];
+
+  for (const player of input.players) {
+    if (player.id === input.viewerPlayerId) continue;
+    otherPlayersCount += 1;
+    if (isPlayerLocked(player.id)) {
+      lockedOtherCount += 1;
+    } else {
+      waitingOtherNames.push(player.name);
+    }
+  }
+
+  const lockedTotalCount = lockedOtherCount + (isMyLocked ? 1 : 0);
+  const everyoneElseLocked = otherPlayersCount > 0 && waitingOtherNames.length === 0;
+  const isMyTurnToPick = !input.isInputBlocked && !isMyLocked;
+  const isUrgentMyTurn = isMyTurnToPick && everyoneElseLocked;
+
+  const stepKey = [
+    input.viewerPlayerId,
+    input.isMultiSelectMode ? 'MULTI' : 'SINGLE',
+    input.naturalSelectionStage ?? 'STANDARD',
+    String(input.draftRound),
+  ].join(':');
+
+  const actionHeadline = input.isDiscardStep
+    ? '轮到你弃牌了！'
+    : input.isMultiSelectMode
+      ? '轮到你构筑选牌了！'
+      : '轮到你选牌了！';
+
+  const shortActionLabel = input.isDiscardStep
+    ? '该你弃牌'
+    : input.isMultiSelectMode
+      ? '该你选 9 张'
+      : '该你选牌';
+
+  const roundTag = input.isMultiSelectMode
+    ? '元素构筑 · 18 选 9'
+    : input.isDiscardStep
+      ? input.naturalSelectionStage === 'INITIAL_DISCARD_1'
+        ? '首轮弃牌 (11 → 10)'
+        : '终轮弃牌 (10 → 9)'
+      : `第 ${input.draftRound} / ${input.totalDraftChoices} 轮`;
+
+  return {
+    isMyTurnToPick,
+    isMyLocked,
+    lockedOtherCount,
+    otherPlayersCount,
+    lockedTotalCount,
+    waitingOtherNames,
+    everyoneElseLocked,
+    isUrgentMyTurn,
+    stepKey,
+    actionHeadline,
+    shortActionLabel,
+    roundTag,
+  };
+}

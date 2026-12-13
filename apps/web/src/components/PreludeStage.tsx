@@ -1,10 +1,25 @@
 import type { CardInstance, GameState } from '@seasons/engine';
 import {
+  getCardDefinition,
   getEnchantmentDefinition,
   getSpecialAbilityTokenDefinition,
   type SpecialAbilityTokenId,
 } from '@seasons/game-data';
-import { ArrowRight, ArrowRightLeft, BookOpen, Bot, CheckCircle2, GripVertical, Layers, Sparkles, Wand2 } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowRight,
+  ArrowRightLeft,
+  BellRing,
+  BookOpen,
+  Bot,
+  CheckCircle2,
+  Clock,
+  Eye,
+  GripVertical,
+  Layers,
+  Sparkles,
+  Wand2,
+} from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -15,9 +30,15 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { useGameStore } from '../store/gameStore';
-import { playCardDraftLock, playCardFlipReveal, playCardSelectTick } from '../utils/cardSound';
+import {
+  playCardDraftLock,
+  playCardFlipReveal,
+  playCardSelectTick,
+  playDraftYourTurnChime,
+} from '../utils/cardSound';
 import {
   computeDraftPoolStats,
+  computeDraftTurnPromptState,
   computeMultiSelectQuickFill,
   resolveDraftDrop,
   resolveDraftPackClick,
@@ -52,6 +73,7 @@ interface Props {
   state: GameState;
   viewerPlayerId: string;
   isBotTurn: boolean;
+  isSpectator?: boolean;
 }
 
 function toSimpleRect(r: DOMRect): SimpleRect {
@@ -114,7 +136,7 @@ const DRAG_AURA_BY_THEME: Record<BucketTheme, string> = {
   slate: 'radial-gradient(circle, rgba(226,232,240,0.45) 0%, rgba(148,163,184,0.18) 56%, transparent 78%)',
 };
 
-export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
+export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = false }: Props) {
   const sendCommand = useGameStore((s) => s.sendCommand);
   const setHoveredCard = useGameStore((s) => s.setHoveredCard);
   const soundEnabled = useGameStore((s) => s.diceSoundEnabled);
@@ -169,6 +191,16 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     passedToName: string;
     receivedFromName: string;
   } | null>(null);
+  const [turnCallout, setTurnCallout] = useState<{
+    key: number;
+    headline: string;
+    subtitle: string;
+    roundTag: string;
+    variant: 'amber' | 'rose' | 'violet' | 'urgent';
+  } | null>(null);
+  const lastAnnouncedStepKeyRef = useRef<string | null>(null);
+  const lastUrgentStepKeyRef = useRef<string | null>(null);
+  const initialDocTitleRef = useRef<string | null>(null);
   const [recentlyLandedDrafted, setRecentlyLandedDrafted] = useState<Record<string, boolean>>({});
   const [recentlyLandedSplit, setRecentlyLandedSplit] = useState<Record<string, BucketTheme>>({});
   const [completedBucketFlash, setCompletedBucketFlash] = useState<Record<1 | 2 | 3, boolean>>({
@@ -288,11 +320,44 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
       ? (prelude?.pendingDraftPicks[viewerPlayerId] ?? null)
       : null;
   const isMyDraftLocked = isMultiSelectMode ? myLockedMulti !== null : myDraftLockedId !== null;
+  const isViewerBotTurn = isOnlineMatch ? botPlayerIds.has(viewerPlayerId) : isBotTurn;
+  const isDraftInputBlocked = isSpectator || isViewerBotTurn;
+  const totalDraftChoices =
+    prelude?.mode === 'EK_02_DRAFT_12'
+      ? 11
+      : prelude?.mode === 'EK_03_NATURAL_SELECTION'
+        ? 9
+        : 8;
   const canDragDraft =
     state.phase === 'PRELUDE_DRAFT' &&
     !isDraftDiscardStep &&
-    !isBotTurn &&
+    !isDraftInputBlocked &&
     !isMyDraftLocked;
+
+  const draftTurnPrompt = useMemo(() => {
+    if (state.phase !== 'PRELUDE_DRAFT' || !prelude) return null;
+    return computeDraftTurnPromptState({
+      players: state.players,
+      viewerPlayerId,
+      isMultiSelectMode,
+      isDiscardStep: isDraftDiscardStep,
+      naturalSelectionStage: prelude.naturalSelectionStage,
+      draftRound: prelude.draftRound,
+      totalDraftChoices,
+      pendingDraftPicks: prelude.pendingDraftPicks,
+      pendingMultiSelectPicks: prelude.pendingMultiSelectPicks,
+      isInputBlocked: isDraftInputBlocked,
+    });
+  }, [
+    state.phase,
+    state.players,
+    prelude,
+    viewerPlayerId,
+    isMultiSelectMode,
+    isDraftDiscardStep,
+    totalDraftChoices,
+    isDraftInputBlocked,
+  ]);
 
   const currentPack: CardInstance[] = useMemo(
     () =>
@@ -420,6 +485,118 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     setSelectedMultiIds([]);
     setSelectedTokenId(null);
   }, [viewerPlayerId, prelude?.draftRound, state.phase]);
+
+  // 轮抽阶段：当进入新一轮/接过上家牌包，或其他所有玩家已锁定时，弹出大号「轮到你选牌了！」浮层与提示音
+  useEffect(() => {
+    if (state.phase !== 'PRELUDE_DRAFT' || !prelude || !draftTurnPrompt) {
+      lastAnnouncedStepKeyRef.current = null;
+      lastUrgentStepKeyRef.current = null;
+      setTurnCallout(null);
+      return;
+    }
+
+    if (!draftTurnPrompt.isMyTurnToPick) {
+      setTurnCallout(null);
+      return;
+    }
+
+    const prevStepKey = lastAnnouncedStepKeyRef.current;
+    const isNewStep = prevStepKey !== draftTurnPrompt.stepKey;
+    const isNewlyUrgent =
+      !isNewStep &&
+      draftTurnPrompt.isUrgentMyTurn &&
+      lastUrgentStepKeyRef.current !== draftTurnPrompt.stepKey;
+
+    if (!isNewStep && !isNewlyUrgent) return;
+
+    const isClockwiseAdvance =
+      isNewStep &&
+      prevStepKey !== null &&
+      prevStepKey.startsWith(`${viewerPlayerId}:`) &&
+      !isMultiSelectMode &&
+      !isDraftDiscardStep &&
+      prelude.draftRound > 1;
+
+    if (isNewStep) {
+      lastAnnouncedStepKeyRef.current = draftTurnPrompt.stepKey;
+    }
+    if (draftTurnPrompt.isUrgentMyTurn) {
+      lastUrgentStepKeyRef.current = draftTurnPrompt.stepKey;
+    }
+
+    const calloutKey = ++flightSeqRef.current;
+    const variant: 'amber' | 'rose' | 'violet' | 'urgent' = draftTurnPrompt.isUrgentMyTurn
+      ? 'urgent'
+      : isDraftDiscardStep
+        ? 'rose'
+        : isMultiSelectMode
+          ? 'violet'
+          : 'amber';
+
+    const subtitle = draftTurnPrompt.isUrgentMyTurn
+      ? `其余 ${draftTurnPrompt.otherPlayersCount} 位玩家已全部锁定，正在等你！`
+      : isClockwiseAdvance
+        ? `已接过 ${prevClockwisePlayer.name} 的牌包 · 请从下方挑选 1 张力量卡牌`
+        : isDraftDiscardStep
+          ? '请从下方挑选 1 张不想要的卡牌暗置弃置'
+          : isMultiSelectMode
+            ? `请从待选卡池中挑选 ${multiSelectTargetCount} 张卡牌进入三年藏书`
+            : '请从下方当前轮抽包中挑选 1 张力量卡牌';
+
+    setTurnCallout({
+      key: calloutKey,
+      headline: draftTurnPrompt.actionHeadline,
+      subtitle,
+      roundTag: draftTurnPrompt.roundTag,
+      variant,
+    });
+
+    if (isClockwiseAdvance) {
+      scheduleTimer(() => {
+        playDraftYourTurnChime(soundEnabled, draftTurnPrompt.isUrgentMyTurn);
+      }, 180);
+    } else {
+      playDraftYourTurnChime(soundEnabled, draftTurnPrompt.isUrgentMyTurn);
+    }
+
+    scheduleTimer(() => {
+      setTurnCallout((curr) => (curr && curr.key === calloutKey ? null : curr));
+    }, 2650);
+  }, [
+    state.phase,
+    prelude,
+    draftTurnPrompt,
+    viewerPlayerId,
+    isMultiSelectMode,
+    isDraftDiscardStep,
+    multiSelectTargetCount,
+    prevClockwisePlayer.name,
+    soundEnabled,
+    scheduleTimer,
+  ]);
+
+  // 联机轮抽轮到自己选牌时，在浏览器标签页标题上追加醒目提醒（切屏也能第一时间感知）
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (initialDocTitleRef.current === null) {
+      initialDocTitleRef.current = document.title;
+    }
+    const baseTitle = initialDocTitleRef.current;
+
+    if (state.phase === 'PRELUDE_DRAFT' && isOnlineMatch && draftTurnPrompt?.isMyTurnToPick) {
+      document.title = draftTurnPrompt.isUrgentMyTurn
+        ? `🔔【等你选牌！】${baseTitle}`
+        : `✦【${draftTurnPrompt.shortActionLabel}】${baseTitle}`;
+    } else {
+      document.title = baseTitle;
+    }
+
+    return () => {
+      if (initialDocTitleRef.current !== null) {
+        document.title = initialDocTitleRef.current;
+      }
+    };
+  }, [state.phase, isOnlineMatch, draftTurnPrompt]);
 
   // Reset split assignments only when entering PRELUDE_SPLIT, switching viewer, or the drafted card IDs actually change
   useEffect(() => {
@@ -1273,6 +1450,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
         };
         suppressClickRef.current = true;
         setHoveredCard(null);
+        setTurnCallout(null);
         playCardSelectTick(soundEnabled);
         document.body.style.userSelect = 'none';
         document.body.style.cursor = 'grabbing';
@@ -1708,12 +1886,6 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
   if (state.phase === 'PRELUDE_DRAFT') {
     const myLockedId = myDraftLockedId;
     const isDiscardStep = isDraftDiscardStep;
-    const totalDraftChoices =
-      prelude.mode === 'EK_02_DRAFT_12'
-        ? 11
-        : prelude.mode === 'EK_03_NATURAL_SELECTION'
-          ? 9
-          : 8;
     const draftTargetCount = isMultiSelectMode
       ? multiSelectTargetCount
       : prelude.mode === 'EK_02_DRAFT_12'
@@ -1721,6 +1893,13 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
         : prelude.mode === 'EK_03_NATURAL_SELECTION'
           ? 10
           : 9;
+    const selectedSingleCard =
+      !isMultiSelectMode && selectedDraftId
+        ? (currentPack.find((c) => c.instanceId === selectedDraftId) ?? null)
+        : null;
+    const selectedSingleCardName = selectedSingleCard
+      ? getCardDefinition(selectedSingleCard.cardId).nameZh
+      : null;
     const stagedIdSet = new Set(stagedDraftCards.map((c) => c.instanceId));
     const visiblePackCards =
       stagedIdSet.size > 0
@@ -1744,7 +1923,8 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     );
 
     const handleConfirmDraftPick = () => {
-      if (isMyDraftLocked || isBotTurn) return;
+      if (isMyDraftLocked || isDraftInputBlocked) return;
+      setTurnCallout(null);
       if (isMultiSelectMode) {
         if (selectedMultiIdsRef.current.length !== multiSelectTargetCount) return;
         setHoveredCard(null);
@@ -1783,7 +1963,8 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     };
 
     const handleDraftPackCardClick = (cardId: string) => {
-      if (suppressClickRef.current || isBotTurn || isMyDraftLocked) return;
+      if (suppressClickRef.current || isDraftInputBlocked || isMyDraftLocked) return;
+      setTurnCallout(null);
 
       if (isMultiSelectMode) {
         const res = resolveMultiSelectClick(
@@ -1842,7 +2023,8 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     };
 
     const handleMultiSelectQuickFill = () => {
-      if (!isMultiSelectMode || isBotTurn || isMyDraftLocked) return;
+      if (!isMultiSelectMode || isDraftInputBlocked || isMyDraftLocked) return;
+      setTurnCallout(null);
       const { nextSelectedIds, addedCardIds } = computeMultiSelectQuickFill(
         selectedMultiIdsRef.current,
         currentPack.map((c) => c.instanceId),
@@ -1888,7 +2070,8 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     };
 
     const handleMultiSelectReset = () => {
-      if (!isMultiSelectMode || isBotTurn || isMyDraftLocked) return;
+      if (!isMultiSelectMode || isDraftInputBlocked || isMyDraftLocked) return;
+      setTurnCallout(null);
       const prevIds = selectedMultiIdsRef.current;
       if (prevIds.length === 0) return;
 
@@ -2018,38 +2201,190 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
               const showLatency = isOnlineMatch && !botPlayerIds.has(p.id);
               const net = showLatency ? getOnlinePlayerNetwork(p.id) : null;
               return (
-                <div
-                  key={p.id}
-                  className={`inline-flex flex-col px-2.5 py-1 rounded-xl text-xs font-semibold border transition-all duration-300 ${
-                    locked
-                      ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200 shadow-[0_0_12px_rgba(52,211,153,0.18)]'
-                      : p.id === viewerPlayerId
-                        ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
-                        : 'bg-slate-800/80 border-slate-700 text-slate-400'
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <PlayerOrderBadge
-                      entry={orderEntry}
-                      totalPlayers={state.players.length}
-                      phase={state.phase}
-                    />
-                    {locked ? <CheckCircle2 className="w-3.5 h-3.5" /> : null}
-                    {p.name}
-                    <span className="text-[10px] opacity-80">{locked ? '已锁' : '待选'}</span>
-                  </span>
-                  {showLatency && net && (
-                    <PlayerLatencyBadge
-                      latencyMs={net.latencyMs}
-                      online={net.isOnline}
-                      className="mt-0.5"
-                    />
-                  )}
-                </div>
+                    <div
+                      key={p.id}
+                      className={`inline-flex flex-col px-2.5 py-1 rounded-xl text-xs font-semibold border transition-all duration-300 ${
+                        locked
+                          ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200 shadow-[0_0_12px_rgba(52,211,153,0.18)]'
+                          : p.id === viewerPlayerId && !isDraftInputBlocked
+                            ? 'bg-amber-500/25 border-amber-300 text-amber-100 shadow-[0_0_16px_rgba(251,191,36,0.32)]'
+                            : 'bg-slate-800/80 border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <PlayerOrderBadge
+                          entry={orderEntry}
+                          totalPlayers={state.players.length}
+                          phase={state.phase}
+                        />
+                        {locked ? (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        ) : p.id === viewerPlayerId && !isDraftInputBlocked ? (
+                          <span className="relative flex h-2 w-2">
+                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-85" />
+                            <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-300" />
+                          </span>
+                        ) : null}
+                        {p.name}
+                        <span className="text-[10px] opacity-85">
+                          {locked
+                            ? '已锁'
+                            : p.id === viewerPlayerId && !isDraftInputBlocked
+                              ? '待你选'
+                              : '待选'}
+                        </span>
+                      </span>
+                      {showLatency && net && (
+                        <PlayerLatencyBadge
+                          latencyMs={net.latencyMs}
+                          online={net.isOnline}
+                          className="mt-0.5"
+                        />
+                      )}
+                    </div>
               );
             })}
           </div>
         </div>
+
+        {/* 醒目选牌行动提示横幅：强对比区分「轮到你选牌了！」与「本轮已锁定 · 等待他人」 */}
+        {draftTurnPrompt &&
+          (draftTurnPrompt.isMyTurnToPick ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className={`relative overflow-hidden rounded-2xl border-2 px-5 py-3.5 sm:py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-all duration-300 ${
+                draftTurnPrompt.isUrgentMyTurn
+                  ? 'border-orange-300/95 bg-gradient-to-r from-amber-500/28 via-orange-500/22 to-rose-500/24 draft-turn-beacon'
+                  : isDiscardStep
+                    ? 'border-rose-300/90 bg-gradient-to-r from-rose-500/25 via-rose-500/15 to-amber-500/20 shadow-[0_0_28px_rgba(251,113,133,0.28)]'
+                    : isMultiSelectMode
+                      ? 'border-violet-300/90 bg-gradient-to-r from-violet-500/25 via-amber-500/15 to-violet-500/22 shadow-[0_0_28px_rgba(167,139,250,0.28)]'
+                      : 'border-amber-300/90 bg-gradient-to-r from-amber-500/24 via-yellow-500/14 to-orange-500/22 draft-turn-beacon'
+              }`}
+            >
+              {/* 斜向星辉扫光 */}
+              <div
+                aria-hidden="true"
+                className="draft-turn-shimmer pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-amber-200/18 to-transparent"
+              />
+
+              <div className="relative flex items-center gap-3.5 min-w-0">
+                <div
+                  className={`relative shrink-0 w-11 h-11 rounded-2xl border flex items-center justify-center shadow-lg ${
+                    draftTurnPrompt.isUrgentMyTurn
+                      ? 'bg-orange-400/25 border-orange-200/80 text-orange-100'
+                      : isDiscardStep
+                        ? 'bg-rose-400/25 border-rose-200/80 text-rose-100'
+                        : isMultiSelectMode
+                          ? 'bg-violet-400/25 border-violet-200/80 text-violet-100'
+                          : 'bg-amber-400/25 border-amber-200/80 text-amber-100'
+                  }`}
+                >
+                  <BellRing className="w-5 h-5" />
+                  <span className="absolute -top-1 -right-1 flex h-3 w-3">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-85" />
+                    <span className="relative inline-flex rounded-full h-3 w-3 bg-amber-300 ring-2 ring-slate-950" />
+                  </span>
+                </div>
+
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xl sm:text-2xl font-black tracking-wide text-amber-50 drop-shadow-[0_1px_10px_rgba(251,191,36,0.45)]">
+                      {draftTurnPrompt.actionHeadline}
+                    </span>
+                    <span className="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-slate-950/60 border border-amber-200/45 text-amber-100">
+                      {draftTurnPrompt.roundTag}
+                    </span>
+                    {draftTurnPrompt.isUrgentMyTurn ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-black bg-gradient-to-r from-orange-400 to-amber-300 text-slate-950 shadow-md animate-pulse">
+                        其余 {draftTurnPrompt.otherPlayersCount} 位玩家已全部锁定 · 正在等你！
+                      </span>
+                    ) : (
+                      draftTurnPrompt.otherPlayersCount > 0 && (
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-950/45 border border-amber-300/35 text-amber-200">
+                          对手进度：{draftTurnPrompt.lockedOtherCount} /{' '}
+                          {draftTurnPrompt.otherPlayersCount} 已锁
+                        </span>
+                      )
+                    )}
+                  </div>
+                  <p className="text-xs sm:text-sm font-medium text-amber-100/90 leading-snug">
+                    {isMultiSelectMode
+                      ? isPoolFull
+                        ? `已选满 ${multiSelectTargetCount} 张构筑卡牌 — 请点击右侧「锁定 ${multiSelectTargetCount} 张构筑」完成锁定`
+                        : `请从下方待选卡池再挑选 ${multiSelectTargetCount - poolCardCount} 张卡牌（点击或拖拽至已选牌库）`
+                      : selectedSingleCardName
+                        ? `已选中「${selectedSingleCardName}」— 请点击右侧「确认锁定」提交本轮选牌`
+                        : isDiscardStep
+                          ? '请从下方挑选 1 张不想要的卡牌暗置弃置，然后点击确认锁定'
+                          : '请从下方当前轮抽包中点击选中 1 张力量卡牌（或拖入已选牌库暂放），再确认锁定'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="relative shrink-0 flex items-center gap-2 self-end sm:self-center">
+                {isConfirmReady ? (
+                  <button
+                    type="button"
+                    onClick={handleConfirmDraftPick}
+                    className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl text-sm font-black bg-gradient-to-r from-amber-400 via-yellow-300 to-orange-400 text-slate-950 hover:brightness-110 shadow-[0_0_24px_rgba(251,191,36,0.55)] ring-2 ring-amber-100/80 transition-all hover:scale-[1.03] active:scale-[0.98] cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    {isMultiSelectMode
+                      ? `立即锁定 ${multiSelectTargetCount} 张`
+                      : selectedSingleCardName
+                        ? `确认锁定「${selectedSingleCardName}」`
+                        : '确认选定该牌'}
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-slate-950/65 border border-amber-300/65 text-amber-200 shadow-inner">
+                    {isMultiSelectMode
+                      ? `还需挑选 ${multiSelectTargetCount - poolCardCount} 张`
+                      : isDiscardStep
+                        ? '请在下方选 1 张弃牌'
+                        : '请在下方选择 1 张卡牌'}
+                    <ArrowDown className="w-4 h-4 text-amber-300 animate-bounce" />
+                  </span>
+                )}
+              </div>
+            </div>
+          ) : isSpectator ? (
+            <div className="rounded-2xl border border-sky-400/35 bg-sky-950/25 px-5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-sky-100">
+              <span className="inline-flex items-center gap-2 font-bold">
+                <Eye className="w-4 h-4 text-sky-300" />
+                观战视角 · {draftTurnPrompt.roundTag}，等待选手们完成本轮选牌
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-sky-500/15 border border-sky-400/35 text-sky-200">
+                已锁定 {draftTurnPrompt.lockedTotalCount} / {state.players.length} 人
+              </span>
+            </div>
+          ) : draftTurnPrompt.isMyLocked && !isDraftInputBlocked ? (
+            <div className="rounded-2xl border border-emerald-400/35 bg-emerald-950/25 px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-all duration-300">
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="w-8 h-8 rounded-xl bg-emerald-500/20 border border-emerald-400/45 flex items-center justify-center text-emerald-300 shrink-0">
+                  <CheckCircle2 className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-sm sm:text-base font-extrabold text-emerald-100 flex items-center gap-2 flex-wrap">
+                    <span>本轮已锁定 · 等待其他玩家选牌</span>
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 border border-emerald-400/35 text-emerald-200">
+                      {draftTurnPrompt.roundTag}
+                    </span>
+                  </div>
+                  <p className="text-xs text-emerald-200/80 truncate">
+                    {draftTurnPrompt.waitingOtherNames.length > 0
+                      ? `等待中：${draftTurnPrompt.waitingOtherNames.join('、')}（全员锁定后自动顺时针传包并提醒你）`
+                      : '全员已锁定，正在同步进入下一步…'}
+                  </p>
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-bold bg-slate-900/75 border border-emerald-400/30 text-emerald-200 shrink-0 self-end sm:self-center">
+                <Clock className="w-3.5 h-3.5 text-emerald-300" />
+                本轮进度 {draftTurnPrompt.lockedTotalCount} / {state.players.length}
+              </span>
+            </div>
+          ) : null)}
 
         {/* 上方待选区（当前轮抽包 / 待选构筑卡池） */}
         <div
@@ -2060,7 +2395,15 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
               ? 'border-sky-300 ring-2 ring-sky-400/80 bg-sky-950/35 shadow-[0_0_28px_rgba(56,189,248,0.28)]'
               : isPackDropCandidate
                 ? 'border-dashed border-sky-300/75 bg-sky-950/20'
-                : 'border-slate-700/80 bg-slate-900/75'
+                : draftTurnPrompt?.isMyTurnToPick
+                  ? isDiscardStep
+                    ? 'border-rose-400/60 bg-slate-900/85 shadow-[0_0_28px_rgba(251,113,133,0.14)]'
+                    : isMultiSelectMode
+                      ? 'border-violet-400/60 bg-slate-900/85 shadow-[0_0_28px_rgba(167,139,250,0.14)]'
+                      : 'border-amber-400/60 bg-slate-900/85 shadow-[0_0_28px_rgba(251,191,36,0.14)]'
+                  : draftTurnPrompt?.isMyLocked
+                    ? 'border-emerald-500/30 bg-slate-900/60'
+                    : 'border-slate-700/80 bg-slate-900/75'
           }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2107,10 +2450,15 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
               </p>
             </div>
 
-            {isBotTurn ? (
+            {isViewerBotTurn ? (
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-cyan-300 animate-pulse px-3 py-1.5 rounded-xl bg-cyan-950/50 border border-cyan-400/30">
                 <Bot className="w-4 h-4" />
                 {isMultiSelectMode ? 'Bot 正在构筑 9 张牌库…' : 'Bot 正在挑选轮抽牌…'}
+              </span>
+            ) : isSpectator ? (
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-200 px-3 py-1.5 rounded-xl bg-sky-950/50 border border-sky-400/35">
+                <Eye className="w-4 h-4 text-sky-300" />
+                观战中（仅观看）
               </span>
             ) : (
               <div className="flex items-center gap-2 flex-wrap">
@@ -2177,7 +2525,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
                 ? isMyDraftLocked
                 : myLockedId !== null && !isLockedCard;
               const canClickPackCard =
-                !isBotTurn && !isMyDraftLocked && (!isMultiSelectMode || !isPoolFull);
+                !isDraftInputBlocked && !isMyDraftLocked && (!isMultiSelectMode || !isPoolFull);
 
               return (
                 <div
@@ -2571,6 +2919,61 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
               </div>
             )}
           </div>
+        )}
+
+        {/* 新一轮轮到自己选牌 / 全员等待时的大号居中入场浮层与边缘金辉（全程 pointer-events-none，零遮挡操作） */}
+        {turnCallout && (
+          <>
+            <div
+              key={`edge-${turnCallout.key}`}
+              aria-hidden="true"
+              className="draft-turn-edge-flash pointer-events-none fixed inset-0 z-[64]"
+              style={{
+                background:
+                  turnCallout.variant === 'rose'
+                    ? 'radial-gradient(ellipse 85% 75% at 50% 50%, rgba(2,6,23,0) 58%, rgba(244,63,94,0.22) 100%)'
+                    : turnCallout.variant === 'violet'
+                      ? 'radial-gradient(ellipse 85% 75% at 50% 50%, rgba(2,6,23,0) 58%, rgba(167,139,250,0.22) 100%)'
+                      : 'radial-gradient(ellipse 85% 75% at 50% 50%, rgba(2,6,23,0) 56%, rgba(251,191,36,0.24) 100%)',
+              }}
+            />
+            <div
+              key={turnCallout.key}
+              aria-live="assertive"
+              className="pointer-events-none fixed inset-x-0 top-20 sm:top-24 z-[65] flex justify-center px-4"
+            >
+              <div
+                className={`draft-turn-callout relative overflow-hidden min-w-[300px] sm:min-w-[420px] max-w-[92vw] rounded-3xl border-2 px-7 py-5 backdrop-blur-xl text-center ${
+                  turnCallout.variant === 'urgent'
+                    ? 'border-orange-300/95 bg-gradient-to-b from-slate-950/96 via-amber-950/94 to-slate-950/96 shadow-[0_0_58px_rgba(251,146,60,0.52),0_22px_48px_rgba(2,6,23,0.88)]'
+                    : turnCallout.variant === 'rose'
+                      ? 'border-rose-300/95 bg-gradient-to-b from-slate-950/96 via-rose-950/94 to-slate-950/96 shadow-[0_0_52px_rgba(251,113,133,0.45),0_22px_48px_rgba(2,6,23,0.88)]'
+                      : turnCallout.variant === 'violet'
+                        ? 'border-violet-300/95 bg-gradient-to-b from-slate-950/96 via-violet-950/94 to-slate-950/96 shadow-[0_0_52px_rgba(167,139,250,0.45),0_22px_48px_rgba(2,6,23,0.88)]'
+                        : 'border-amber-300/95 bg-gradient-to-b from-slate-950/96 via-amber-950/92 to-slate-950/96 shadow-[0_0_54px_rgba(251,191,36,0.46),0_22px_48px_rgba(2,6,23,0.88)]'
+                }`}
+              >
+                <div className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-400/20 border border-amber-300/55 text-amber-200 mb-2">
+                  <BellRing className="w-3.5 h-3.5" />
+                  {turnCallout.roundTag}
+                </div>
+                <div
+                  className={`text-2xl sm:text-3xl font-black tracking-wide bg-clip-text text-transparent ${
+                    turnCallout.variant === 'rose'
+                      ? 'bg-gradient-to-r from-rose-100 via-pink-200 to-amber-200'
+                      : turnCallout.variant === 'violet'
+                        ? 'bg-gradient-to-r from-violet-100 via-fuchsia-200 to-amber-200'
+                        : 'bg-gradient-to-r from-amber-100 via-yellow-200 to-orange-300'
+                  }`}
+                >
+                  {turnCallout.headline}
+                </div>
+                <div className="mt-1.5 text-xs sm:text-sm font-semibold text-amber-100/90">
+                  {turnCallout.subtitle}
+                </div>
+              </div>
+            </div>
+          </>
         )}
 
         {vfxLayer}

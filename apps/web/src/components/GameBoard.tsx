@@ -1147,7 +1147,12 @@ export function GameBoard({ state }: Props) {
       {/* ==================== 主体：序章轮抽/分堆 或 锦标赛四象限桌面 ==================== */}
       {isPreludePhase ? (
         <div className="relative z-[1] flex-1 min-h-0 flex flex-col overflow-hidden">
-          <PreludeStage state={state} viewerPlayerId={viewerPlayer.id} isBotTurn={isBotTurn} />
+          <PreludeStage
+            state={state}
+            viewerPlayerId={viewerPlayer.id}
+            isBotTurn={isBotTurn}
+            isSpectator={isSpectator}
+          />
         </div>
       ) : (
         <div className="relative z-[1] flex-1 min-h-0 flex overflow-hidden">

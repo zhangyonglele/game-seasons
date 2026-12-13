@@ -659,6 +659,82 @@
   animation: prelude-pack-banner 1.45s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+/* 多人轮抽「轮到你选牌了」大号浮层入场与边缘辉光 */
+@keyframes draft-turn-callout {
+  0% {
+    opacity: 0;
+    transform: translateY(-20px) scale(0.9);
+  }
+  12% {
+    opacity: 1;
+    transform: translateY(2px) scale(1.025);
+  }
+  19% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  82% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.96);
+  }
+}
+
+.draft-turn-callout {
+  animation: draft-turn-callout 2.6s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes draft-turn-edge-flash {
+  0% {
+    opacity: 0;
+  }
+  16% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.draft-turn-edge-flash {
+  animation: draft-turn-edge-flash 1.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes draft-turn-shimmer {
+  0% {
+    transform: translateX(-120%) skewX(-18deg);
+  }
+  45%,
+  100% {
+    transform: translateX(260%) skewX(-18deg);
+  }
+}
+
+.draft-turn-shimmer {
+  animation: draft-turn-shimmer 3.2s ease-in-out infinite;
+}
+
+@keyframes draft-turn-beacon {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px rgba(251, 191, 36, 0.52),
+      0 0 26px rgba(251, 191, 36, 0.24);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px rgba(253, 224, 71, 0.82),
+      0 0 38px rgba(251, 191, 36, 0.42);
+  }
+}
+
+.draft-turn-beacon {
+  animation: draft-turn-beacon 2.1s ease-in-out infinite;
+}
+
 @keyframes prelude-split-card-enter {
   0% {
     opacity: 0;
@@ -1002,10 +1078,12 @@
 
 @media (prefers-reduced-motion: reduce) {
   .season-particles-stage,
-  .season-shockwave-ring {
+  .season-shockwave-ring,
+  .draft-turn-shimmer {
     display: none;
   }
-  .season-dial-spin {
+  .season-dial-spin,
+  .draft-turn-beacon {
     animation-duration: 0.01ms;
   }
 }

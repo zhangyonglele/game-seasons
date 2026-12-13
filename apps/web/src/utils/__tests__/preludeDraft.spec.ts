@@ -2,6 +2,7 @@ import type { CardInstance } from '@seasons/engine';
 import { describe, expect, it } from 'vitest';
 import {
   computeDraftPoolStats,
+  computeDraftTurnPromptState,
   computeMultiSelectQuickFill,
   resolveDraftDrop,
   resolveDraftPackClick,
@@ -194,5 +195,135 @@ describe('preludeDraft generic multi-select drag-to-pool helpers', () => {
       nextSelectedIds: ['c1', 'c2', 'c3'],
       addedCardIds: [],
     });
+  });
+});
+
+describe('computeDraftTurnPromptState', () => {
+  const players = [
+    { id: 'p1', name: '永乐' },
+    { id: 'p2', name: 'yyl' },
+    { id: 'p3', name: 'Tianzx' },
+  ];
+
+  it('marks standard draft as my turn when viewer has not locked and tracks waiting opponents', () => {
+    const prompt = computeDraftTurnPromptState({
+      players,
+      viewerPlayerId: 'p1',
+      isMultiSelectMode: false,
+      isDiscardStep: false,
+      draftRound: 3,
+      totalDraftChoices: 8,
+      pendingDraftPicks: { p1: null, p2: 'c2', p3: null },
+      isInputBlocked: false,
+    });
+
+    expect(prompt.isMyTurnToPick).toBe(true);
+    expect(prompt.isMyLocked).toBe(false);
+    expect(prompt.lockedOtherCount).toBe(1);
+    expect(prompt.otherPlayersCount).toBe(2);
+    expect(prompt.lockedTotalCount).toBe(1);
+    expect(prompt.waitingOtherNames).toEqual(['Tianzx']);
+    expect(prompt.everyoneElseLocked).toBe(false);
+    expect(prompt.isUrgentMyTurn).toBe(false);
+    expect(prompt.actionHeadline).toBe('轮到你选牌了！');
+    expect(prompt.roundTag).toBe('第 3 / 8 轮');
+  });
+
+  it('escalates to urgent my turn when all other players have already locked', () => {
+    const prompt = computeDraftTurnPromptState({
+      players,
+      viewerPlayerId: 'p1',
+      isMultiSelectMode: false,
+      isDiscardStep: false,
+      draftRound: 5,
+      totalDraftChoices: 8,
+      pendingDraftPicks: { p1: null, p2: 'c2', p3: 'c3' },
+      isInputBlocked: false,
+    });
+
+    expect(prompt.isMyTurnToPick).toBe(true);
+    expect(prompt.everyoneElseLocked).toBe(true);
+    expect(prompt.isUrgentMyTurn).toBe(true);
+    expect(prompt.waitingOtherNames).toEqual([]);
+  });
+
+  it('switches to waiting state once viewer has locked their draft pick', () => {
+    const prompt = computeDraftTurnPromptState({
+      players,
+      viewerPlayerId: 'p1',
+      isMultiSelectMode: false,
+      isDiscardStep: false,
+      draftRound: 8,
+      totalDraftChoices: 8,
+      pendingDraftPicks: { p1: 'c1', p2: null, p3: null },
+      isInputBlocked: false,
+    });
+
+    expect(prompt.isMyTurnToPick).toBe(false);
+    expect(prompt.isMyLocked).toBe(true);
+    expect(prompt.isUrgentMyTurn).toBe(false);
+    expect(prompt.lockedTotalCount).toBe(1);
+    expect(prompt.waitingOtherNames).toEqual(['yyl', 'Tianzx']);
+  });
+
+  it('suppresses my-turn prompt when input is blocked (bot turn or spectator)', () => {
+    const prompt = computeDraftTurnPromptState({
+      players,
+      viewerPlayerId: 'p1',
+      isMultiSelectMode: false,
+      isDiscardStep: false,
+      draftRound: 1,
+      totalDraftChoices: 8,
+      pendingDraftPicks: { p1: null, p2: 'c2', p3: 'c3' },
+      isInputBlocked: true,
+    });
+
+    expect(prompt.isMyTurnToPick).toBe(false);
+    expect(prompt.isUrgentMyTurn).toBe(false);
+  });
+
+  it('produces distinct step keys and copy for EK_03 discard steps and EK_01 multi-select', () => {
+    const initDiscard = computeDraftTurnPromptState({
+      players,
+      viewerPlayerId: 'p1',
+      isMultiSelectMode: false,
+      isDiscardStep: true,
+      naturalSelectionStage: 'INITIAL_DISCARD_1',
+      draftRound: 0,
+      totalDraftChoices: 9,
+      pendingDraftPicks: { p1: null, p2: null, p3: null },
+      isInputBlocked: false,
+    });
+    const finalDiscard = computeDraftTurnPromptState({
+      players,
+      viewerPlayerId: 'p1',
+      isMultiSelectMode: false,
+      isDiscardStep: true,
+      naturalSelectionStage: 'FINAL_DISCARD_1',
+      draftRound: 10,
+      totalDraftChoices: 9,
+      pendingDraftPicks: { p1: null, p2: null, p3: null },
+      isInputBlocked: false,
+    });
+    const multiSelect = computeDraftTurnPromptState({
+      players,
+      viewerPlayerId: 'p1',
+      isMultiSelectMode: true,
+      isDiscardStep: false,
+      draftRound: 1,
+      totalDraftChoices: 8,
+      pendingDraftPicks: { p1: null, p2: null, p3: null },
+      pendingMultiSelectPicks: { p1: null, p2: ['a'], p3: ['b'] },
+      isInputBlocked: false,
+    });
+
+    expect(initDiscard.actionHeadline).toBe('轮到你弃牌了！');
+    expect(initDiscard.roundTag).toBe('首轮弃牌 (11 → 10)');
+    expect(finalDiscard.roundTag).toBe('终轮弃牌 (10 → 9)');
+    expect(initDiscard.stepKey).not.toBe(finalDiscard.stepKey);
+
+    expect(multiSelect.actionHeadline).toBe('轮到你构筑选牌了！');
+    expect(multiSelect.isUrgentMyTurn).toBe(true);
+    expect(multiSelect.lockedOtherCount).toBe(2);
   });
 });

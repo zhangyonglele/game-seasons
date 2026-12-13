@@ -320,3 +320,30 @@ export function playCardPackPass(enabled: boolean): void {
   sweep.start(now + 0.02);
   sweep.stop(now + 0.3);
 }
+
+/** 轮抽新一轮轮到玩家选牌或全员等待时的清脆奥术铃声提示 */
+export function playDraftYourTurnChime(enabled: boolean, urgent = false): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const notes = urgent ? [659.25, 880.0, 1174.66] : [587.33, 880.0]; // E5-A5-D6 or D5-A5
+  notes.forEach((freq, idx) => {
+    const t0 = now + idx * 0.075;
+    const osc = ctx.createOscillator();
+    osc.type = idx === notes.length - 1 ? 'triangle' : 'sine';
+    osc.frequency.setValueAtTime(freq, t0);
+    osc.frequency.exponentialRampToValueAtTime(freq * 1.006, t0 + 0.32);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(urgent ? 0.055 : 0.044, t0 + 0.018);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.36);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t0);
+    osc.stop(t0 + 0.38);
+  });
+}
