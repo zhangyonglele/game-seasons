@@ -18,8 +18,12 @@ import { useGameStore } from '../store/gameStore';
 import { playCardDraftLock, playCardFlipReveal, playCardSelectTick } from '../utils/cardSound';
 import {
   computeDraftPoolStats,
+  computeMultiSelectQuickFill,
   resolveDraftDrop,
   resolveDraftPackClick,
+  resolveMultiSelectClick,
+  resolveMultiSelectDrop,
+  type DraftDropTarget,
   type DraftSelectionState,
   type DraftZone,
 } from '../utils/preludeDraft';
@@ -202,9 +206,9 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     lastX: number;
     tilt: number;
   } | null>(null);
-  const hoverDraftDropZoneRef = useRef<DraftZone | null>(null);
+  const hoverDraftDropTargetRef = useRef<DraftDropTarget | null>(null);
   const [activeDraftDrag, setActiveDraftDrag] = useState<ActiveDraftDrag | null>(null);
-  const [hoverDraftDropZone, setHoverDraftDropZone] = useState<DraftZone | null>(null);
+  const [hoverDraftDropTarget, setHoverDraftDropTarget] = useState<DraftDropTarget | null>(null);
 
   const scheduleTimer = useCallback((fn: () => void, ms: number) => {
     const id = window.setTimeout(() => {
@@ -259,7 +263,13 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
 
   const splitSize: 3 | 4 = prelude?.splitSize ?? 3;
   const [selectedMultiIds, setSelectedMultiIds] = useState<string[]>([]);
+  const selectedMultiIdsRef = useRef<string[]>(selectedMultiIds);
+  selectedMultiIdsRef.current = selectedMultiIds;
   const [selectedTokenId, setSelectedTokenId] = useState<SpecialAbilityTokenId | null>(null);
+
+  const isMultiSelectMode =
+    state.phase === 'PRELUDE_DRAFT' && prelude?.mode === 'EK_01_SELECT_9_OF_18';
+  const multiSelectTargetCount = isMultiSelectMode ? 9 : 1;
 
   const isEk03FinalDiscard =
     prelude?.mode === 'EK_03_NATURAL_SELECTION' &&
@@ -270,14 +280,19 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     prelude?.mode === 'EK_03_NATURAL_SELECTION' &&
     (prelude.naturalSelectionStage === 'INITIAL_DISCARD_1' ||
       prelude.naturalSelectionStage === 'FINAL_DISCARD_1');
+  const myLockedMulti = isMultiSelectMode
+    ? (prelude?.pendingMultiSelectPicks?.[viewerPlayerId] ?? null)
+    : null;
   const myDraftLockedId =
-    state.phase === 'PRELUDE_DRAFT' ? (prelude?.pendingDraftPicks[viewerPlayerId] ?? null) : null;
+    state.phase === 'PRELUDE_DRAFT' && !isMultiSelectMode
+      ? (prelude?.pendingDraftPicks[viewerPlayerId] ?? null)
+      : null;
+  const isMyDraftLocked = isMultiSelectMode ? myLockedMulti !== null : myDraftLockedId !== null;
   const canDragDraft =
     state.phase === 'PRELUDE_DRAFT' &&
-    prelude?.mode !== 'EK_01_SELECT_9_OF_18' &&
     !isDraftDiscardStep &&
     !isBotTurn &&
-    myDraftLockedId === null;
+    !isMyDraftLocked;
 
   const currentPack: CardInstance[] = useMemo(
     () =>
@@ -290,10 +305,14 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     () => prelude?.draftedCards[viewerPlayerId] ?? [],
     [prelude, viewerPlayerId],
   );
+  const effectiveMultiIds = useMemo(
+    () => (isMultiSelectMode ? (myLockedMulti ?? selectedMultiIds) : []),
+    [isMultiSelectMode, myLockedMulti, selectedMultiIds],
+  );
   const stagedDraftCard = useMemo(() => {
     if (
       state.phase !== 'PRELUDE_DRAFT' ||
-      prelude?.mode === 'EK_01_SELECT_9_OF_18' ||
+      isMultiSelectMode ||
       isDraftDiscardStep ||
       !draftSelection.stagedInPool ||
       !draftSelection.selectedCardId
@@ -304,13 +323,25 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     return currentPack.find((c) => c.instanceId === activeId) ?? null;
   }, [
     state.phase,
-    prelude?.mode,
+    isMultiSelectMode,
     isDraftDiscardStep,
     draftSelection.stagedInPool,
     draftSelection.selectedCardId,
     myDraftLockedId,
     currentPack,
   ]);
+  const stagedDraftCards = useMemo(() => {
+    if (isMultiSelectMode) {
+      const packById = new Map(currentPack.map((c) => [c.instanceId, c]));
+      const list: CardInstance[] = [];
+      for (const id of effectiveMultiIds) {
+        const card = packById.get(id);
+        if (card) list.push(card);
+      }
+      return list;
+    }
+    return stagedDraftCard ? [stagedDraftCard] : [];
+  }, [isMultiSelectMode, currentPack, effectiveMultiIds, stagedDraftCard]);
   const draftedCardIdsKey = useMemo(
     () => buildDraftedCardsSignature(draftedCards),
     [draftedCards],
@@ -385,6 +416,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     draftSelectionRef.current = empty;
     setDraftSelection(empty);
     confirmedStagedCardIdRef.current = null;
+    selectedMultiIdsRef.current = [];
     setSelectedMultiIds([]);
     setSelectedTokenId(null);
   }, [viewerPlayerId, prelude?.draftRound, state.phase]);
@@ -416,7 +448,11 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
         setPassBanner(null);
         setIsSplitEntering(true);
         scheduleTimer(() => setIsSplitEntering(false), 900);
-        if (prevPhase === 'PRELUDE_DRAFT' && draftedCards.length === 9) {
+        if (
+          prevPhase === 'PRELUDE_DRAFT' &&
+          prelude.mode === 'STANDARD_9' &&
+          draftedCards.length === 9
+        ) {
           const ninth = draftedCards[draftedCards.length - 1]!;
           setHighlightAutoNinthId(ninth.instanceId);
           scheduleTimer(() => setHighlightAutoNinthId(null), 2600);
@@ -505,7 +541,8 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
 
       // 3) 新一轮牌包（首轮从牌堆 / 后续从左侧上家）发牌并 3D 翻面揭晓
       const dealBaseDelay = plan.isClockwisePass ? 220 : 40;
-      const dealStagger = plan.dealInCards.length >= 7 ? 44 : 54;
+      const dealStagger =
+        plan.dealInCards.length >= 14 ? 26 : plan.dealInCards.length >= 7 ? 44 : 54;
       plan.dealInCards.forEach((card, idx) => {
         spawned.push({
           id: `deal-${++flightSeqRef.current}-${card.instanceId}`,
@@ -592,8 +629,11 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
   );
 
   const draftedStats = useMemo(
-    () => computeDraftPoolStats(draftedCards, stagedDraftCard),
-    [draftedCards, stagedDraftCard],
+    () =>
+      isMultiSelectMode
+        ? computeDraftPoolStats(stagedDraftCards, null)
+        : computeDraftPoolStats(draftedCards, stagedDraftCard),
+    [isMultiSelectMode, stagedDraftCards, draftedCards, stagedDraftCard],
   );
 
   const bucketCounts = useMemo(() => {
@@ -988,6 +1028,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
         targetSelector: string;
         fallbackTargetSelector?: string;
         theme: BucketTheme;
+        delayMs?: number;
         muteAudio?: boolean;
       }>,
     ) => {
@@ -1003,7 +1044,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
         targetSelector: m.targetSelector,
         fallbackTargetSelector: m.fallbackTargetSelector,
         theme: m.theme,
-        delayMs: 0,
+        delayMs: m.delayMs ?? 0,
         staggerIndex: idx,
         batchSize: moves.length,
         muteAudio: m.muteAudio,
@@ -1019,8 +1060,35 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
   );
 
   const returnStagedCardToPack = useCallback(
-    (overrideStartRect?: SimpleRect) => {
+    (cardId?: string, overrideStartRect?: SimpleRect) => {
       if (!canDragDraft) return;
+      if (isMultiSelectMode) {
+        if (!cardId) return;
+        const res = resolveMultiSelectClick(
+          selectedMultiIdsRef.current,
+          cardId,
+          'pool',
+          multiSelectTargetCount,
+        );
+        if (!res.changed) return;
+        const card = currentPack.find((c) => c.instanceId === cardId);
+        const startRect = overrideStartRect ?? measureDraftCardRect(cardId);
+        selectedMultiIdsRef.current = res.nextSelectedIds;
+        setSelectedMultiIds(res.nextSelectedIds);
+        setHoveredCard(null);
+        if (card) {
+          spawnDraftStageFlights([
+            {
+              card,
+              startRect,
+              targetSelector: `[data-draft-card-id="${card.instanceId}"]`,
+              theme: 'sky',
+            },
+          ]);
+        }
+        return;
+      }
+
       const prev = draftSelectionRef.current;
       if (!prev.stagedInPool || !prev.selectedCardId) return;
       const card = currentPack.find((c) => c.instanceId === prev.selectedCardId);
@@ -1040,28 +1108,90 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
         ]);
       }
     },
-    [canDragDraft, currentPack, measureDraftCardRect, setHoveredCard, spawnDraftStageFlights],
+    [
+      canDragDraft,
+      isMultiSelectMode,
+      multiSelectTargetCount,
+      currentPack,
+      measureDraftCardRect,
+      setHoveredCard,
+      spawnDraftStageFlights,
+    ],
   );
 
-  const resolveDraftDropZone = useCallback(
-    (clientX: number, clientY: number, sourceZone: DraftZone): DraftZone | null => {
+  const resolveDraftDropTarget = useCallback(
+    (
+      clientX: number,
+      clientY: number,
+      draggedCardId: string,
+      sourceZone: DraftZone,
+    ): DraftDropTarget | null => {
       if (typeof document === 'undefined') return null;
-      const zones = document.querySelectorAll<HTMLElement>('[data-draft-drop-zone]');
-      let matched: DraftZone | null = null;
-      zones.forEach((el) => {
-        if (matched !== null) return;
+
+      // 优先检测位于视觉顶层的「已选牌库」(sticky bottom)，再检测「待选卡池」，避免重叠边缘误判
+      const poolEl = document.querySelector<HTMLElement>('[data-draft-drop-zone="pool"]');
+      const packEl = document.querySelector<HTMLElement>('[data-draft-drop-zone="pack"]');
+
+      const isInside = (el: HTMLElement | null) => {
+        if (!el) return false;
         const r = el.getBoundingClientRect();
+        return clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom;
+      };
+
+      let matchedZone: DraftZone | null = null;
+      if (isInside(poolEl)) {
+        matchedZone = 'pool';
+      } else if (isInside(packEl)) {
+        matchedZone = 'pack';
+      }
+
+      if (!matchedZone || matchedZone === sourceZone) return null;
+
+      if (matchedZone === 'pack') {
+        return { zone: 'pack', canDrop: true, isFull: false, swapTargetCardId: null };
+      }
+
+      // 目标区为「已选牌库」
+      if (!isMultiSelectMode) {
+        const currentStagedId =
+          draftSelectionRef.current.stagedInPool &&
+          draftSelectionRef.current.selectedCardId !== draggedCardId
+            ? draftSelectionRef.current.selectedCardId
+            : null;
+        return {
+          zone: 'pool',
+          canDrop: true,
+          isFull: false,
+          swapTargetCardId: currentStagedId,
+        };
+      }
+
+      // 通用多选模式（如 EK_01 18 选 9）：未满直接放入，已满时悬停在某张已选卡面可原地替换
+      const currSelected = selectedMultiIdsRef.current;
+      if (currSelected.length < multiSelectTargetCount) {
+        return { zone: 'pool', canDrop: true, isFull: false, swapTargetCardId: null };
+      }
+
+      let swapId: string | null = null;
+      const stagedEls = poolEl?.querySelectorAll<HTMLElement>('[data-draft-staged-card-id]');
+      stagedEls?.forEach((cardEl) => {
+        if (swapId !== null) return;
+        const cid = cardEl.dataset.draftStagedCardId;
+        if (!cid || cid === draggedCardId || !currSelected.includes(cid)) return;
+        const r = cardEl.getBoundingClientRect();
         if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
-          const raw = el.dataset.draftDropZone;
-          if (raw === 'pack' || raw === 'pool') {
-            matched = raw;
-          }
+          swapId = cid;
         }
       });
-      if (!matched || matched === sourceZone) return null;
-      return matched;
+
+      return {
+        zone: 'pool',
+        canDrop: swapId !== null,
+        isFull: true,
+        swapTargetCardId: swapId,
+      };
     },
-    [],
+    [isMultiSelectMode, multiSelectTargetCount],
   );
 
   const handleDraftCardPointerDown = useCallback(
@@ -1108,9 +1238,9 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     if (canDragDraft) return;
     pendingDraftDragRef.current = null;
     draftDragPosRef.current = null;
-    hoverDraftDropZoneRef.current = null;
+    hoverDraftDropTargetRef.current = null;
     setActiveDraftDrag(null);
-    setHoverDraftDropZone(null);
+    setHoverDraftDropTarget(null);
     document.body.style.userSelect = '';
     document.body.style.cursor = '';
   }, [canDragDraft]);
@@ -1165,10 +1295,21 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
         draftDragGhostRef.current.style.transform = `translate3d(${pos.left.toFixed(1)}px, ${pos.top.toFixed(1)}px, 0) scale(1.05) rotateZ(${pos.tilt.toFixed(2)}deg)`;
       }
 
-      const nextZone = resolveDraftDropZone(e.clientX, e.clientY, pending.sourceZone);
-      if (hoverDraftDropZoneRef.current !== nextZone) {
-        hoverDraftDropZoneRef.current = nextZone;
-        setHoverDraftDropZone(nextZone);
+      const nextTarget = resolveDraftDropTarget(
+        e.clientX,
+        e.clientY,
+        pending.card.instanceId,
+        pending.sourceZone,
+      );
+      const prevTarget = hoverDraftDropTargetRef.current;
+      if (
+        prevTarget?.zone !== nextTarget?.zone ||
+        prevTarget?.canDrop !== nextTarget?.canDrop ||
+        prevTarget?.isFull !== nextTarget?.isFull ||
+        prevTarget?.swapTargetCardId !== nextTarget?.swapTargetCardId
+      ) {
+        hoverDraftDropTargetRef.current = nextTarget;
+        setHoverDraftDropTarget(nextTarget);
       }
     };
 
@@ -1183,11 +1324,16 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
 
       if (!pos) return;
 
-      const targetZone = cancelled
+      const finalTarget = cancelled
         ? null
-        : resolveDraftDropZone(e.clientX, e.clientY, pending.sourceZone);
-      hoverDraftDropZoneRef.current = null;
-      setHoverDraftDropZone(null);
+        : resolveDraftDropTarget(
+            e.clientX,
+            e.clientY,
+            pending.card.instanceId,
+            pending.sourceZone,
+          );
+      hoverDraftDropTargetRef.current = null;
+      setHoverDraftDropTarget(null);
       setActiveDraftDrag(null);
 
       scheduleTimer(() => {
@@ -1201,29 +1347,58 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
         height: pos.height,
       };
 
-      const resolution = resolveDraftDrop(
-        draftSelectionRef.current,
-        pending.card.instanceId,
-        pending.sourceZone,
-        targetZone,
-      );
+      const dropZone = finalTarget && finalTarget.canDrop ? finalTarget.zone : null;
+      let changed = false;
+      let movedToPoolCardId: string | null = null;
+      let returnedToPackCardId: string | null = null;
+      let applyState: (() => void) | null = null;
 
-      if (resolution.changed) {
+      if (isMultiSelectMode) {
+        const res = resolveMultiSelectDrop(
+          selectedMultiIdsRef.current,
+          pending.card.instanceId,
+          pending.sourceZone,
+          dropZone,
+          multiSelectTargetCount,
+          finalTarget?.swapTargetCardId,
+        );
+        changed = res.changed;
+        movedToPoolCardId = res.movedToPoolCardId;
+        returnedToPackCardId = res.returnedToPackCardId;
+        applyState = () => {
+          selectedMultiIdsRef.current = res.nextSelectedIds;
+          setSelectedMultiIds(res.nextSelectedIds);
+        };
+      } else {
+        const res = resolveDraftDrop(
+          draftSelectionRef.current,
+          pending.card.instanceId,
+          pending.sourceZone,
+          dropZone,
+        );
+        changed = res.changed;
+        movedToPoolCardId = res.movedToPoolCardId;
+        returnedToPackCardId = res.returnedToPackCardId;
+        applyState = () => {
+          draftSelectionRef.current = res.nextState;
+          setDraftSelection(res.nextState);
+        };
+      }
+
+      if (changed && applyState) {
         const replacedCard =
-          resolution.returnedToPackCardId &&
-          resolution.returnedToPackCardId !== pending.card.instanceId
-            ? currentPack.find((c) => c.instanceId === resolution.returnedToPackCardId)
+          returnedToPackCardId && returnedToPackCardId !== pending.card.instanceId
+            ? currentPack.find((c) => c.instanceId === returnedToPackCardId)
             : null;
         const replacedStartRect = replacedCard
           ? measureDraftCardRect(replacedCard.instanceId)
           : undefined;
 
-        if (resolution.movedToPoolCardId) {
+        if (movedToPoolCardId) {
           setShowDraftedDrawer(true);
         }
 
-        draftSelectionRef.current = resolution.nextState;
-        setDraftSelection(resolution.nextState);
+        applyState();
         setHoveredCard(null);
 
         const moves: Array<{
@@ -1234,7 +1409,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
           theme: BucketTheme;
         }> = [];
 
-        if (resolution.movedToPoolCardId) {
+        if (movedToPoolCardId) {
           moves.push({
             card: pending.card,
             startRect: releaseRect,
@@ -1243,7 +1418,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
             theme: 'amber',
           });
         }
-        if (resolution.returnedToPackCardId === pending.card.instanceId) {
+        if (returnedToPackCardId === pending.card.instanceId) {
           moves.push({
             card: pending.card,
             startRect: releaseRect,
@@ -1293,10 +1468,12 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     };
   }, [
     canDragDraft,
+    isMultiSelectMode,
+    multiSelectTargetCount,
     currentPack,
     soundEnabled,
     setHoveredCard,
-    resolveDraftDropZone,
+    resolveDraftDropTarget,
     measureDraftCardRect,
     spawnDraftStageFlights,
     scheduleTimer,
@@ -1527,128 +1704,60 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     );
   }
 
-  // ==================== 阶段 1A（EK_01）：元素构筑 18 选 9 ====================
-  if (state.phase === 'PRELUDE_DRAFT' && prelude.mode === 'EK_01_SELECT_9_OF_18') {
-    const myLockedMulti = prelude.pendingMultiSelectPicks?.[viewerPlayerId] ?? null;
-    const effectiveSelected = myLockedMulti ?? selectedMultiIds;
-    const selectedSet = new Set(effectiveSelected);
-
-    const toggleCard = (id: string) => {
-      if (myLockedMulti || isBotTurn) return;
-      playCardSelectTick(soundEnabled);
-      setSelectedMultiIds((prev) => {
-        if (prev.includes(id)) return prev.filter((x) => x !== id);
-        if (prev.length >= 9) return prev;
-        return [...prev, id];
-      });
-    };
-
-    const handleSubmitMulti = () => {
-      if (selectedMultiIds.length !== 9 || myLockedMulti) return;
-      playCardDraftLock(soundEnabled, 'pick');
-      sendCommand({
-        playerId: viewerPlayerId,
-        type: 'ELEMENTAL_CONSTRUCTION_SUBMIT',
-        selectedCardInstanceIds: selectedMultiIds,
-      });
-    };
-
-    return (
-      <div
-        ref={scrollContainerRef}
-        className="flex-1 min-h-0 flex flex-col gap-4 p-4 overflow-y-auto"
-      >
-        {ekContextStrip}
-        <div className="rounded-2xl border border-violet-400/40 bg-slate-900/90 px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="space-y-1">
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-violet-500/25 text-violet-200 border border-violet-400/50">
-              <Sparkles className="w-3.5 h-3.5" />
-              元素构筑 · 从 18 张牌中自选 9 张（已选 {effectiveSelected.length} / 9）
-            </span>
-            <p className="text-xs text-slate-300">
-              当前操作：<strong className="text-white">{viewerPlayer.name}</strong> · 未选中的 9 张牌将洗回公共抽牌堆。
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            {myLockedMulti ? (
-              <button
-                type="button"
-                onClick={() => sendCommand({ playerId: viewerPlayerId, type: 'DRAFT_CANCEL_LOCK' })}
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-800 text-amber-200 border border-amber-400/40 cursor-pointer"
-              >
-                取消锁定
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  disabled={isBotTurn}
-                  onClick={() => setSelectedMultiIds(currentPack.slice(0, 9).map((c) => c.instanceId))}
-                  className="px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
-                >
-                  快速选前 9 张
-                </button>
-                <button
-                  type="button"
-                  disabled={selectedMultiIds.length !== 9 || isBotTurn}
-                  onClick={handleSubmitMulti}
-                  className="px-5 py-2 rounded-xl text-xs font-extrabold bg-gradient-to-r from-violet-500 to-amber-400 text-slate-950 disabled:opacity-40 cursor-pointer"
-                >
-                  锁定 9 张构筑 ({selectedMultiIds.length}/9)
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap justify-center gap-3 pb-4">
-          {currentPack.map((card) => (
-            <PowerCard
-              key={card.instanceId}
-              cardId={card.cardId}
-              instance={card}
-              playerCount={state.config.playerCount}
-              useBgaBalanceErrata={state.config.useBgaBalanceErrata}
-              selected={selectedSet.has(card.instanceId)}
-              actionable={!myLockedMulti && !isBotTurn && (selectedSet.has(card.instanceId) || effectiveSelected.length < 9)}
-              onClick={() => toggleCard(card.instanceId)}
-            />
-          ))}
-        </div>
-      </div>
-    );
-  }
-
-  // ==================== 阶段 1B：序章轮抽（标准 9 选 9 / EK_02 12 选 12 / EK_03 自然选择） ====================
+  // ==================== 阶段 1：序章通用选卡（标准轮抽 / EK_01 18选9构筑 / EK_02 12选12 / EK_03 自然选择） ====================
   if (state.phase === 'PRELUDE_DRAFT') {
-    const myLockedId = prelude.pendingDraftPicks[viewerPlayerId];
-    const isDiscardStep =
-      prelude.mode === 'EK_03_NATURAL_SELECTION' &&
-      (prelude.naturalSelectionStage === 'INITIAL_DISCARD_1' ||
-        prelude.naturalSelectionStage === 'FINAL_DISCARD_1');
+    const myLockedId = myDraftLockedId;
+    const isDiscardStep = isDraftDiscardStep;
     const totalDraftChoices =
       prelude.mode === 'EK_02_DRAFT_12'
         ? 11
         : prelude.mode === 'EK_03_NATURAL_SELECTION'
           ? 9
           : 8;
-    const draftTargetCount =
-      prelude.mode === 'EK_02_DRAFT_12'
+    const draftTargetCount = isMultiSelectMode
+      ? multiSelectTargetCount
+      : prelude.mode === 'EK_02_DRAFT_12'
         ? 12
         : prelude.mode === 'EK_03_NATURAL_SELECTION'
           ? 10
           : 9;
-    const visiblePackCards = stagedDraftCard
-      ? currentPack.filter((c) => c.instanceId !== stagedDraftCard.instanceId)
-      : currentPack;
+    const stagedIdSet = new Set(stagedDraftCards.map((c) => c.instanceId));
+    const visiblePackCards =
+      stagedIdSet.size > 0
+        ? currentPack.filter((c) => !stagedIdSet.has(c.instanceId))
+        : currentPack;
+    const poolCardCount = isMultiSelectMode ? stagedDraftCards.length : draftedCards.length;
+    const isPoolFull = isMultiSelectMode && stagedDraftCards.length >= multiSelectTargetCount;
+    const isConfirmReady = isMultiSelectMode
+      ? !isMyDraftLocked && effectiveMultiIds.length === multiSelectTargetCount
+      : Boolean(selectedDraftId) && myLockedId === null;
+
     const isPoolDropCandidate = Boolean(activeDraftDrag && activeDraftDrag.sourceZone === 'pack');
-    const isPoolDropHovered = isPoolDropCandidate && hoverDraftDropZone === 'pool';
+    const isPoolDropHovered = isPoolDropCandidate && hoverDraftDropTarget?.zone === 'pool';
+    const isPoolDropValid = Boolean(isPoolDropHovered && hoverDraftDropTarget?.canDrop);
+    const isPoolDropFullBlocked = Boolean(
+      isPoolDropHovered && hoverDraftDropTarget?.isFull && !hoverDraftDropTarget.canDrop,
+    );
     const isPackDropCandidate = Boolean(activeDraftDrag && activeDraftDrag.sourceZone === 'pool');
-    const isPackDropHovered = isPackDropCandidate && hoverDraftDropZone === 'pack';
+    const isPackDropHovered = Boolean(
+      isPackDropCandidate && hoverDraftDropTarget?.zone === 'pack' && hoverDraftDropTarget.canDrop,
+    );
 
     const handleConfirmDraftPick = () => {
-      if (!selectedDraftId || myLockedId !== null) return;
+      if (isMyDraftLocked || isBotTurn) return;
+      if (isMultiSelectMode) {
+        if (selectedMultiIdsRef.current.length !== multiSelectTargetCount) return;
+        setHoveredCard(null);
+        playCardDraftLock(soundEnabled, 'pick');
+        sendCommand({
+          playerId: viewerPlayerId,
+          type: 'ELEMENTAL_CONSTRUCTION_SUBMIT',
+          selectedCardInstanceIds: selectedMultiIdsRef.current,
+        });
+        return;
+      }
+
+      if (!selectedDraftId) return;
       captureDraftPackRects();
       confirmedStagedCardIdRef.current = draftSelectionRef.current.stagedInPool
         ? selectedDraftId
@@ -1663,13 +1772,48 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
     };
 
     const handleCancelDraftLock = () => {
+      if (isMultiSelectMode && myLockedMulti) {
+        const preserved = [...myLockedMulti];
+        selectedMultiIdsRef.current = preserved;
+        setSelectedMultiIds(preserved);
+      }
       confirmedStagedCardIdRef.current = null;
       playCardSelectTick(soundEnabled);
       sendCommand({ playerId: viewerPlayerId, type: 'DRAFT_CANCEL_LOCK' });
     };
 
     const handleDraftPackCardClick = (cardId: string) => {
-      if (suppressClickRef.current || isBotTurn || myLockedId !== null) return;
+      if (suppressClickRef.current || isBotTurn || isMyDraftLocked) return;
+
+      if (isMultiSelectMode) {
+        const res = resolveMultiSelectClick(
+          selectedMultiIdsRef.current,
+          cardId,
+          'pack',
+          multiSelectTargetCount,
+        );
+        if (!res.changed) return;
+        const card = currentPack.find((c) => c.instanceId === cardId);
+        const startRect = measureDraftCardRect(cardId);
+        playCardSelectTick(soundEnabled);
+        setShowDraftedDrawer(true);
+        selectedMultiIdsRef.current = res.nextSelectedIds;
+        setSelectedMultiIds(res.nextSelectedIds);
+        setHoveredCard(null);
+        if (card) {
+          spawnDraftStageFlights([
+            {
+              card,
+              startRect,
+              targetSelector: `[data-draft-staged-card-id="${card.instanceId}"]`,
+              fallbackTargetSelector: '[data-drafted-drawer-anchor]',
+              theme: 'amber',
+            },
+          ]);
+        }
+        return;
+      }
+
       const prev = draftSelectionRef.current;
       const res = resolveDraftPackClick(prev, cardId);
       const returnedCard = res.returnedToPackCardId
@@ -1697,18 +1841,105 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
       }
     };
 
+    const handleMultiSelectQuickFill = () => {
+      if (!isMultiSelectMode || isBotTurn || isMyDraftLocked) return;
+      const { nextSelectedIds, addedCardIds } = computeMultiSelectQuickFill(
+        selectedMultiIdsRef.current,
+        currentPack.map((c) => c.instanceId),
+        multiSelectTargetCount,
+      );
+      if (addedCardIds.length === 0) return;
+
+      const startRects = new Map<string, SimpleRect | undefined>();
+      for (const id of addedCardIds) {
+        startRects.set(id, measureDraftCardRect(id));
+      }
+
+      playCardSelectTick(soundEnabled);
+      setShowDraftedDrawer(true);
+      selectedMultiIdsRef.current = nextSelectedIds;
+      setSelectedMultiIds(nextSelectedIds);
+      setHoveredCard(null);
+
+      const packById = new Map(currentPack.map((c) => [c.instanceId, c]));
+      const moves: Array<{
+        card: CardInstance;
+        startRect?: SimpleRect;
+        targetSelector: string;
+        fallbackTargetSelector?: string;
+        theme: BucketTheme;
+        delayMs?: number;
+        muteAudio?: boolean;
+      }> = [];
+      addedCardIds.forEach((id, idx) => {
+        const card = packById.get(id);
+        if (!card) return;
+        moves.push({
+          card,
+          startRect: startRects.get(id),
+          targetSelector: `[data-draft-staged-card-id="${id}"]`,
+          fallbackTargetSelector: '[data-drafted-drawer-anchor]',
+          theme: 'amber',
+          delayMs: idx * 28,
+          muteAudio: idx > 0 && idx % 3 !== 0,
+        });
+      });
+      spawnDraftStageFlights(moves);
+    };
+
+    const handleMultiSelectReset = () => {
+      if (!isMultiSelectMode || isBotTurn || isMyDraftLocked) return;
+      const prevIds = selectedMultiIdsRef.current;
+      if (prevIds.length === 0) return;
+
+      const startRects = new Map<string, SimpleRect | undefined>();
+      for (const id of prevIds) {
+        startRects.set(id, measureDraftCardRect(id));
+      }
+
+      playCardSelectTick(soundEnabled);
+      selectedMultiIdsRef.current = [];
+      setSelectedMultiIds([]);
+      setHoveredCard(null);
+
+      const packById = new Map(currentPack.map((c) => [c.instanceId, c]));
+      const moves: Array<{
+        card: CardInstance;
+        startRect?: SimpleRect;
+        targetSelector: string;
+        theme: BucketTheme;
+        delayMs?: number;
+        muteAudio?: boolean;
+      }> = [];
+      prevIds.forEach((id, idx) => {
+        const card = packById.get(id);
+        if (!card) return;
+        moves.push({
+          card,
+          startRect: startRects.get(id),
+          targetSelector: `[data-draft-card-id="${id}"]`,
+          theme: 'sky',
+          delayMs: idx * 24,
+          muteAudio: idx > 0 && idx % 3 !== 0,
+        });
+      });
+      spawnDraftStageFlights(moves);
+    };
+
     return (
       <div
         ref={scrollContainerRef}
         className="flex-1 min-h-0 flex flex-col gap-4 p-4 overflow-y-auto"
       >
         {ekContextStrip}
-        {/* 顶部轮抽进度横幅 */}
+        {/* 顶部选卡进度横幅 */}
         <div
           className={`rounded-2xl border px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-lg ${
             isDiscardStep
               ? 'border-rose-400/50 bg-rose-950/35'
-              : 'border-amber-400/35 bg-slate-900/90'
+              : isMultiSelectMode
+                ? 'border-violet-400/45 bg-slate-900/90'
+                : 'border-amber-400/35 bg-slate-900/90'
           }`}
         >
           <div className="space-y-1">
@@ -1717,31 +1948,52 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
                 className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-extrabold border ${
                   isDiscardStep
                     ? 'bg-rose-500/25 text-rose-200 border-rose-400/50'
-                    : 'bg-amber-500/20 text-amber-200 border-amber-400/40'
+                    : isMultiSelectMode
+                      ? 'bg-violet-500/25 text-violet-200 border-violet-400/50'
+                      : 'bg-amber-500/20 text-amber-200 border-amber-400/40'
                 }`}
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                {isDiscardStep
-                  ? prelude.naturalSelectionStage === 'INITIAL_DISCARD_1'
-                    ? '自然选择 · 首轮先选 1 张弃置（11 → 10）'
-                    : '自然选择 · 终轮选 1 张已选牌弃置（10 → 9）'
-                  : prelude.mode === 'EK_02_DRAFT_12'
-                    ? '进阶体验 · 12 选 12 力量卡牌轮抽'
-                    : '序章 · 力量卡牌轮抽'}
+                {isMultiSelectMode
+                  ? `元素构筑 · 从 ${currentPack.length} 张牌中自选 ${multiSelectTargetCount} 张`
+                  : isDiscardStep
+                    ? prelude.naturalSelectionStage === 'INITIAL_DISCARD_1'
+                      ? '自然选择 · 首轮先选 1 张弃置（11 → 10）'
+                      : '自然选择 · 终轮选 1 张已选牌弃置（10 → 9）'
+                    : prelude.mode === 'EK_02_DRAFT_12'
+                      ? '进阶体验 · 12 选 12 力量卡牌轮抽'
+                      : '序章 · 力量卡牌轮抽'}
               </span>
-              {!isDiscardStep && (
+              {isMultiSelectMode ? (
                 <span
-                  key={`round-${prelude.draftRound}`}
-                  className="text-xs font-bold text-slate-200 px-2 py-0.5 rounded-lg bg-slate-800/80 border border-slate-700/80 bonus-banner-enter"
+                  className={`text-xs font-bold px-2 py-0.5 rounded-lg border transition-colors ${
+                    isPoolFull
+                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                      : 'bg-slate-800/80 border-slate-700/80 text-slate-200'
+                  }`}
                 >
-                  第 {prelude.draftRound} / {totalDraftChoices} 轮选牌（最后 1 张自动收入）
+                  已选 {poolCardCount} / {draftTargetCount} 张
                 </span>
+              ) : (
+                !isDiscardStep && (
+                  <span
+                    key={`round-${prelude.draftRound}`}
+                    className="text-xs font-bold text-slate-200 px-2 py-0.5 rounded-lg bg-slate-800/80 border border-slate-700/80 bonus-banner-enter"
+                  >
+                    第 {prelude.draftRound} / {totalDraftChoices} 轮选牌（最后 1 张自动收入）
+                  </span>
+                )
               )}
             </div>
             <p className="text-xs text-slate-300 flex items-center gap-1.5 flex-wrap">
               当前操作：<strong className="text-white">{viewerPlayer.name}</strong>
               <span className="text-slate-500">·</span>
-              {isDiscardStep ? (
+              {isMultiSelectMode ? (
+                <span>
+                  从待选卡池中挑选 <strong className="text-amber-200">{multiSelectTargetCount} 张</strong>{' '}
+                  保留进入三年藏书分堆，未选中的其余卡牌将洗回公共抽牌堆。
+                </span>
+              ) : isDiscardStep ? (
                 <span className="text-rose-200 font-semibold">
                   注意：本步选中的卡牌将被<strong>暗置弃入弃牌堆</strong>，请挑选你不想要的那 1 张！
                 </span>
@@ -1760,7 +2012,9 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
           <div className="flex flex-wrap items-center gap-2">
             {turnOrderEntries.map((orderEntry) => {
               const p = orderEntry.player;
-              const locked = prelude.pendingDraftPicks[p.id] !== null;
+              const locked = isMultiSelectMode
+                ? Boolean(prelude.pendingMultiSelectPicks?.[p.id])
+                : prelude.pendingDraftPicks[p.id] !== null;
               const showLatency = isOnlineMatch && !botPlayerIds.has(p.id);
               const net = showLatency ? getOnlinePlayerNetwork(p.id) : null;
               return (
@@ -1797,7 +2051,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
           </div>
         </div>
 
-        {/* 当前待选轮抽包 */}
+        {/* 上方待选区（当前轮抽包 / 待选构筑卡池） */}
         <div
           ref={packAreaRef}
           data-draft-drop-zone={!isDiscardStep ? 'pack' : undefined}
@@ -1813,18 +2067,25 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="text-sm font-extrabold text-white">
-                  {viewerPlayer.name} 的当前轮抽包（剩余 {visiblePackCards.length} 张）
+                  {isMultiSelectMode
+                    ? `${viewerPlayer.name} 的待选构筑卡池（剩余 ${visiblePackCards.length} 张）`
+                    : `${viewerPlayer.name} 的当前轮抽包（剩余 ${visiblePackCards.length} 张）`}
                 </h3>
-                {stagedDraftCard && (
+                {!isMultiSelectMode && stagedDraftCard && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 border border-amber-400/45 text-amber-200">
                     {myLockedId === stagedDraftCard.instanceId
                       ? '✦ 已锁定 1 张于下方牌库'
                       : '已暂放 1 张至下方牌库'}
                   </span>
                 )}
+                {isMultiSelectMode && isMyDraftLocked && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 border border-emerald-400/50 text-emerald-200">
+                    ✦ 已锁定 {multiSelectTargetCount} 张 · 其余将洗回牌库
+                  </span>
+                )}
                 {isPackDropHovered && (
                   <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-sky-300 text-slate-950 shadow-sm">
-                    松手放回当前轮抽包
+                    {isMultiSelectMode ? '松手放回待选卡池' : '松手放回当前轮抽包'}
                   </span>
                 )}
                 {passBanner && (
@@ -1840,18 +2101,43 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
               <p className="text-xs text-slate-400 mt-0.5">
                 {isDiscardStep
                   ? '悬停任意卡牌放大查看详细效果与官方裁定；点击选中后确认锁定'
-                  : '悬停任意卡牌放大查看详细效果与官方裁定；点击选中，或拖拽卡牌放入下方「已选牌库」暂放后再确认锁定'}
+                  : isMultiSelectMode
+                    ? `悬停任意卡牌放大查看详细效果与官方裁定；点击或直接拖拽卡牌放入下方「已选牌库」（已满 ${multiSelectTargetCount} 张时拖至已选卡面可直接替换）`
+                    : '悬停任意卡牌放大查看详细效果与官方裁定；点击选中，或拖拽卡牌放入下方「已选牌库」暂放后再确认锁定'}
               </p>
             </div>
 
             {isBotTurn ? (
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-cyan-300 animate-pulse px-3 py-1.5 rounded-xl bg-cyan-950/50 border border-cyan-400/30">
                 <Bot className="w-4 h-4" />
-                Bot 正在挑选轮抽牌…
+                {isMultiSelectMode ? 'Bot 正在构筑 9 张牌库…' : 'Bot 正在挑选轮抽牌…'}
               </span>
             ) : (
-              <div className="flex items-center gap-2">
-                {myLockedId && (
+              <div className="flex items-center gap-2 flex-wrap">
+                {isMultiSelectMode && !isMyDraftLocked && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isPoolFull}
+                      onClick={handleMultiSelectQuickFill}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 border border-slate-600 text-slate-200 hover:border-amber-400 disabled:opacity-40 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <Wand2 className="w-3.5 h-3.5 text-amber-300" />
+                      {poolCardCount === 0
+                        ? `快速选前 ${multiSelectTargetCount} 张`
+                        : `一键补齐 ${multiSelectTargetCount} 张`}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={poolCardCount === 0}
+                      onClick={handleMultiSelectReset}
+                      className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 border border-slate-700 text-slate-300 hover:border-slate-500 disabled:opacity-40 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      清空
+                    </button>
+                  </>
+                )}
+                {isMyDraftLocked && (
                   <button
                     type="button"
                     onClick={handleCancelDraftLock}
@@ -1862,15 +2148,17 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
                 )}
                 <button
                   type="button"
-                  disabled={!selectedDraftId || myLockedId !== null}
+                  disabled={!isConfirmReady}
                   onClick={handleConfirmDraftPick}
                   className={`px-5 py-2 rounded-xl text-xs font-extrabold bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 hover:brightness-110 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed shadow-md transition-all ${
-                    selectedDraftId && myLockedId === null
+                    isConfirmReady
                       ? 'ring-2 ring-amber-300/80 shadow-[0_0_18px_rgba(251,191,36,0.45)] scale-[1.02]'
                       : ''
                   }`}
                 >
-                  确认选定该牌
+                  {isMultiSelectMode
+                    ? `锁定 ${multiSelectTargetCount} 张构筑 (${poolCardCount}/${draftTargetCount})`
+                    : '确认选定该牌'}
                 </button>
               </div>
             )}
@@ -1878,13 +2166,18 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
 
           <div className="flex flex-wrap justify-center gap-3 py-1">
             {visiblePackCards.map((card) => {
-              const isLockedCard = myLockedId === card.instanceId;
-              const isSelected = selectedDraftId === card.instanceId || isLockedCard;
+              const isLockedCard = !isMultiSelectMode && myLockedId === card.instanceId;
+              const isSelected =
+                !isMultiSelectMode && (selectedDraftId === card.instanceId || isLockedCard);
               const isHiddenWhileDealing =
                 hiddenDraftCardIds.has(card.instanceId) ||
                 hiddenDraftStageCardIds.has(card.instanceId);
               const isBeingDragged = activeDraftDrag?.card.instanceId === card.instanceId;
-              const isDimmedByOtherLock = myLockedId !== null && !isLockedCard;
+              const isDimmedByOtherLock = isMultiSelectMode
+                ? isMyDraftLocked
+                : myLockedId !== null && !isLockedCard;
+              const canClickPackCard =
+                !isBotTurn && !isMyDraftLocked && (!isMultiSelectMode || !isPoolFull);
 
               return (
                 <div
@@ -1912,13 +2205,11 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
                     instance={card}
                     playerCount={state.config.playerCount}
                     useBgaBalanceErrata={state.config.useBgaBalanceErrata}
-                    actionable={!isBotTurn && myLockedId === null}
+                    actionable={canClickPackCard}
                     selected={isSelected}
                     disableHoverInspector={Boolean(activeDraftDrag)}
                     onClick={
-                      !isBotTurn && myLockedId === null
-                        ? () => handleDraftPackCardClick(card.instanceId)
-                        : undefined
+                      canClickPackCard ? () => handleDraftPackCardClick(card.instanceId) : undefined
                     }
                   />
                   {isLockedCard && (
@@ -1937,17 +2228,21 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
           </div>
         </div>
 
-        {/* 可折叠已选牌抽屉 + 构成统计条（同时作为拖拽暂放目标区） */}
+        {/* 下方已选牌库抽屉 + 构成统计条（同时作为通用拖拽选卡/替换目标区；多牌滚动时吸底便于随时拖放） */}
         <div
           data-draft-drop-zone={!isDiscardStep ? 'pool' : undefined}
-          className={`rounded-2xl border p-4 space-y-3 transition-all duration-200 ${
-            isPoolDropHovered
-              ? 'border-amber-300 ring-2 ring-amber-400/80 bg-amber-950/35 shadow-[0_0_28px_rgba(251,191,36,0.28)]'
-              : isPoolDropCandidate
-                ? 'border-dashed border-amber-300/75 bg-amber-950/20'
-                : stagedDraftCard
-                  ? 'border-amber-400/45 bg-slate-950/80'
-                  : 'border-slate-700/80 bg-slate-950/70'
+          className={`sticky bottom-0 z-20 rounded-2xl border p-4 space-y-3 backdrop-blur-md shadow-[0_-10px_28px_rgba(2,6,23,0.45)] transition-all duration-200 ${
+            isPoolDropValid
+              ? 'border-amber-300 ring-2 ring-amber-400/80 bg-amber-950/80 shadow-[0_0_28px_rgba(251,191,36,0.28)]'
+              : isPoolDropFullBlocked
+                ? 'border-rose-400/75 ring-1 ring-rose-400/60 bg-rose-950/75'
+                : isPoolDropCandidate
+                  ? 'border-dashed border-amber-300/75 bg-amber-950/55'
+                  : stagedDraftCards.length > 0
+                    ? isMultiSelectMode && isMyDraftLocked
+                      ? 'border-emerald-400/55 bg-slate-950/95'
+                      : 'border-amber-400/45 bg-slate-950/92'
+                    : 'border-slate-700/80 bg-slate-950/90'
           }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1959,31 +2254,70 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
                 className="inline-flex items-center gap-2 text-xs font-extrabold text-slate-200 hover:text-white cursor-pointer"
               >
                 <Layers className="w-4 h-4 text-violet-300" />
-                已选牌库（{draftedCards.length} / {draftTargetCount}）
+                已选牌库（{poolCardCount} / {draftTargetCount}）
                 <span className="text-[11px] font-normal text-slate-400">
                   {showDraftedDrawer ? '收起 ▲' : '展开 ▼'}
                 </span>
               </button>
-              {stagedDraftCard && !isPoolDropHovered && (
+              {!isPoolDropHovered &&
+                (isMultiSelectMode ? (
+                  stagedDraftCards.length > 0 && (
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                        isMyDraftLocked
+                          ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                          : isPoolFull
+                            ? 'bg-emerald-500/15 border-emerald-400/45 text-emerald-200'
+                            : 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                      }`}
+                    >
+                      {isMyDraftLocked
+                        ? '✦ 已锁定构筑 · 等待其他玩家'
+                        : isPoolFull
+                          ? '已选满 9 张 · 可点击锁定，或拖入新卡覆盖替换'
+                          : `还需挑选 ${multiSelectTargetCount - stagedDraftCards.length} 张 · 点击或拖回可放回卡池`}
+                    </span>
+                  )
+                ) : (
+                  stagedDraftCard && (
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                        myLockedId === stagedDraftCard.instanceId
+                          ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                          : 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                      }`}
+                    >
+                      {myLockedId === stagedDraftCard.instanceId
+                        ? '✦ 本轮已锁定 · 等待传包'
+                        : '含 1 张本轮暂选 · 点击确认锁定或拖回牌包'}
+                    </span>
+                  )
+                ))}
+              {isPoolDropHovered && (
                 <span
-                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
-                    myLockedId === stagedDraftCard.instanceId
-                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
-                      : 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold shadow-sm ${
+                    isPoolDropFullBlocked
+                      ? 'bg-rose-500/25 border border-rose-400/60 text-rose-100'
+                      : hoverDraftDropTarget?.swapTargetCardId
+                        ? 'bg-emerald-400 text-slate-950'
+                        : 'bg-amber-400 text-slate-950'
                   }`}
                 >
-                  {myLockedId === stagedDraftCard.instanceId
-                    ? '✦ 本轮已锁定 · 等待传包'
-                    : '含 1 张本轮暂选 · 点击确认锁定或拖回牌包'}
-                </span>
-              )}
-              {isPoolDropHovered && (
-                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-400 text-slate-950 shadow-sm">
-                  {!showDraftedDrawer
-                    ? '松手展开并暂放入已选牌库'
-                    : stagedDraftCard
-                      ? '⇄ 松手替换当前暂选牌'
-                      : '松手暂放入已选牌库'}
+                  {isPoolDropFullBlocked
+                    ? !showDraftedDrawer
+                      ? `已满 ${multiSelectTargetCount} 张 · 展开后拖至已选卡面可替换`
+                      : `已满 ${multiSelectTargetCount} 张 · 拖至任意已选卡面可替换`
+                    : !showDraftedDrawer
+                      ? isMultiSelectMode
+                        ? '松手展开并放入已选牌库'
+                        : '松手展开并暂放入已选牌库'
+                      : hoverDraftDropTarget?.swapTargetCardId
+                        ? isMultiSelectMode
+                          ? '⇄ 松手替换该张已选牌'
+                          : '⇄ 松手替换当前暂选牌'
+                        : isMultiSelectMode
+                          ? '松手放入已选牌库'
+                          : '松手暂放入已选牌库'}
                 </span>
               )}
             </div>
@@ -2023,11 +2357,13 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
 
           {showDraftedDrawer && (
             <div className="flex flex-wrap items-start gap-2.5 pt-1 min-h-[78px]">
-              {draftedCards.length === 0 && !stagedDraftCard && !isPoolDropCandidate ? (
+              {draftedCards.length === 0 && stagedDraftCards.length === 0 && !isPoolDropCandidate ? (
                 <div className="text-xs text-slate-500 italic py-2">
                   {isDiscardStep
                     ? '尚未选定任何卡牌，请先完成上方弃牌步骤。'
-                    : '尚未选定任何卡牌，请点击上方卡牌，或直接拖拽卡牌到此处暂放后再确认。'}
+                    : isMultiSelectMode
+                      ? `尚未选定任何卡牌，请点击上方卡牌，或直接拖拽卡牌到此处（共需选满 ${multiSelectTargetCount} 张）。`
+                      : '尚未选定任何卡牌，请点击上方卡牌，或直接拖拽卡牌到此处暂放后再确认。'}
                 </div>
               ) : (
                 <>
@@ -2054,24 +2390,30 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
                     );
                   })}
 
-                  {stagedDraftCard && (() => {
-                    const isStagedLocked = myLockedId === stagedDraftCard.instanceId;
-                    const isStagedFlying = hiddenDraftStageCardIds.has(stagedDraftCard.instanceId);
+                  {stagedDraftCards.map((stagedCard) => {
+                    const isStagedLocked = isMultiSelectMode
+                      ? isMyDraftLocked
+                      : myLockedId === stagedCard.instanceId;
+                    const isStagedFlying = hiddenDraftStageCardIds.has(stagedCard.instanceId);
                     const isStagedBeingDragged =
-                      activeDraftDrag?.card.instanceId === stagedDraftCard.instanceId;
+                      activeDraftDrag?.card.instanceId === stagedCard.instanceId;
                     const isStagedSwapTarget =
-                      isPoolDropHovered && activeDraftDrag?.card.instanceId !== stagedDraftCard.instanceId;
-                    const justLanded = Boolean(recentlyLandedDrafted[stagedDraftCard.instanceId]);
+                      isPoolDropHovered &&
+                      hoverDraftDropTarget?.swapTargetCardId === stagedCard.instanceId &&
+                      activeDraftDrag?.card.instanceId !== stagedCard.instanceId;
+                    const justLanded = Boolean(recentlyLandedDrafted[stagedCard.instanceId]);
+                    const showTopBadge = !isMultiSelectMode || isStagedSwapTarget;
+
                     return (
                       <div
-                        key={`staged-${stagedDraftCard.instanceId}`}
+                        key={`staged-${stagedCard.instanceId}`}
                         className="flex flex-col items-center gap-1"
                       >
                         <div
-                          data-draft-staged-card-id={stagedDraftCard.instanceId}
+                          data-draft-staged-card-id={stagedCard.instanceId}
                           onPointerDown={
                             canDragDraft
-                              ? (e) => handleDraftCardPointerDown(e, stagedDraftCard, 'pool')
+                              ? (e) => handleDraftCardPointerDown(e, stagedCard, 'pool')
                               : undefined
                           }
                           className={`relative rounded-lg transition-all duration-150 ${
@@ -2087,84 +2429,91 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
                           } ${
                             isStagedSwapTarget
                               ? 'ring-2 ring-emerald-300 scale-[1.06] shadow-[0_0_22px_rgba(52,211,153,0.5)] z-10'
-                              : isStagedLocked
+                              : isStagedLocked && !isMultiSelectMode
                                 ? 'prelude-card-lock-seal z-10'
                                 : ''
                           } ${justLanded ? 'prelude-drafted-land' : ''}`}
                         >
                           <PowerCard
-                            cardId={stagedDraftCard.cardId}
-                            instance={stagedDraftCard}
+                            cardId={stagedCard.cardId}
+                            instance={stagedCard}
                             playerCount={state.config.playerCount}
                             useBgaBalanceErrata={state.config.useBgaBalanceErrata}
-                            selected
+                            selected={!isMultiSelectMode || isStagedLocked}
                             disableHoverInspector={Boolean(activeDraftDrag)}
                             onClick={
                               canDragDraft
                                 ? () => {
                                     if (suppressClickRef.current) return;
                                     playCardSelectTick(soundEnabled);
-                                    returnStagedCardToPack();
+                                    returnStagedCardToPack(stagedCard.instanceId);
                                   }
                                 : undefined
                             }
                             compact
                           />
-                          <div
-                            className={`pointer-events-none absolute -top-2.5 left-1/2 -translate-x-1/2 z-20 whitespace-nowrap inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] font-extrabold shadow-md ${
-                              isStagedSwapTarget
-                                ? 'bg-emerald-400 text-slate-950'
-                                : isStagedLocked
-                                  ? 'bg-gradient-to-r from-amber-400 to-orange-400 text-slate-950 border border-amber-100/70'
-                                  : 'bg-amber-400 text-slate-950'
-                            }`}
-                          >
-                            {isStagedSwapTarget ? (
-                              <>
-                                <ArrowRightLeft className="w-2.5 h-2.5" />
-                                松手替换
-                              </>
-                            ) : isStagedLocked ? (
-                              '✦ 已锁定'
-                            ) : (
-                              '本轮暂选'
-                            )}
-                          </div>
+                          {showTopBadge && (
+                            <div
+                              className={`pointer-events-none absolute -top-2.5 left-1/2 -translate-x-1/2 z-20 whitespace-nowrap inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] font-extrabold shadow-md ${
+                                isStagedSwapTarget
+                                  ? 'bg-emerald-400 text-slate-950'
+                                  : isStagedLocked
+                                    ? 'bg-gradient-to-r from-amber-400 to-orange-400 text-slate-950 border border-amber-100/70'
+                                    : 'bg-amber-400 text-slate-950'
+                              }`}
+                            >
+                              {isStagedSwapTarget ? (
+                                <>
+                                  <ArrowRightLeft className="w-2.5 h-2.5" />
+                                  松手替换
+                                </>
+                              ) : isStagedLocked ? (
+                                '✦ 已锁定'
+                              ) : (
+                                '本轮暂选'
+                              )}
+                            </div>
+                          )}
                         </div>
                         {canDragDraft && (
                           <button
                             type="button"
                             onClick={() => {
                               playCardSelectTick(soundEnabled);
-                              returnStagedCardToPack();
+                              returnStagedCardToPack(stagedCard.instanceId);
                             }}
                             className="text-[10px] text-slate-400 hover:text-sky-300 transition-colors cursor-pointer"
                           >
-                            放回牌包
+                            {isMultiSelectMode ? '放回卡池' : '放回牌包'}
                           </button>
                         )}
                       </div>
                     );
-                  })()}
+                  })}
 
-                  {!stagedDraftCard && isPoolDropCandidate && (
-                    <div
-                      className={`w-[108px] h-[74px] rounded-lg border-2 border-dashed flex items-center justify-center text-center px-1.5 text-[10px] font-extrabold transition-all duration-150 ${
-                        isPoolDropHovered
-                          ? 'border-amber-300 bg-amber-400/20 text-amber-100 scale-105'
-                          : 'border-amber-400/50 bg-amber-500/10 text-amber-200/80'
-                      }`}
-                    >
-                      {isPoolDropHovered ? '松手暂放此处' : '拖放至已选牌库'}
-                    </div>
-                  )}
+                  {isPoolDropCandidate &&
+                    (isMultiSelectMode ? !isPoolFull : !stagedDraftCard) && (
+                      <div
+                        className={`w-[108px] h-[74px] rounded-lg border-2 border-dashed flex items-center justify-center text-center px-1.5 text-[10px] font-extrabold transition-all duration-150 ${
+                          isPoolDropValid
+                            ? 'border-amber-300 bg-amber-400/20 text-amber-100 scale-105'
+                            : 'border-amber-400/50 bg-amber-500/10 text-amber-200/80'
+                        }`}
+                      >
+                        {isPoolDropValid
+                          ? isMultiSelectMode
+                            ? '松手放入此处'
+                            : '松手暂放此处'
+                          : '拖放至已选牌库'}
+                      </div>
+                    )}
                 </>
               )}
             </div>
           )}
         </div>
 
-        {/* 轮抽拖拽中的悬浮跟手卡牌（60fps 直接更新 transform，零卡顿） */}
+        {/* 通用选卡拖拽中的悬浮跟手卡牌（60fps 直接更新 transform，零卡顿） */}
         {activeDraftDrag && (
           <div
             ref={draftDragGhostRef}
@@ -2179,9 +2528,9 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
               className="pointer-events-none absolute -inset-3 rounded-2xl"
               style={{
                 background:
-                  hoverDraftDropZone === 'pool'
+                  hoverDraftDropTarget?.zone === 'pool' && hoverDraftDropTarget.canDrop
                     ? DRAG_AURA_BY_THEME.amber
-                    : hoverDraftDropZone === 'pack'
+                    : hoverDraftDropTarget?.zone === 'pack' && hoverDraftDropTarget.canDrop
                       ? DRAG_AURA_BY_THEME.sky
                       : DRAG_AURA_BY_THEME.slate,
                 filter: 'blur(10px)',
@@ -2196,13 +2545,29 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn }: Props) {
                 disableHoverInspector
               />
             </div>
-            {hoverDraftDropZone && (
-              <div className="absolute -bottom-7 left-1/2 -translate-x-1/2 whitespace-nowrap px-2.5 py-0.5 rounded-full bg-slate-950/95 border border-amber-300/70 text-amber-200 text-[10px] font-extrabold shadow-xl">
-                {hoverDraftDropZone === 'pool'
-                  ? stagedDraftCard
-                    ? '⇄ 松手替换当前暂选牌'
-                    : '松手暂放入已选牌库'
-                  : '松手放回当前轮抽包'}
+            {hoverDraftDropTarget && (
+              <div
+                className={`absolute -bottom-7 left-1/2 -translate-x-1/2 whitespace-nowrap px-2.5 py-0.5 rounded-full text-[10px] font-extrabold shadow-xl border ${
+                  hoverDraftDropTarget.isFull && !hoverDraftDropTarget.canDrop
+                    ? 'bg-rose-950/95 border-rose-400/70 text-rose-200'
+                    : hoverDraftDropTarget.swapTargetCardId
+                      ? 'bg-slate-950/95 border-emerald-400/75 text-emerald-200'
+                      : 'bg-slate-950/95 border-amber-300/70 text-amber-200'
+                }`}
+              >
+                {hoverDraftDropTarget.zone === 'pool'
+                  ? hoverDraftDropTarget.isFull && !hoverDraftDropTarget.canDrop
+                    ? `已满 ${multiSelectTargetCount} 张 · 拖至已选卡面可替换`
+                    : hoverDraftDropTarget.swapTargetCardId
+                      ? isMultiSelectMode
+                        ? '⇄ 松手替换该张卡牌'
+                        : '⇄ 松手替换当前暂选牌'
+                      : isMultiSelectMode
+                        ? '松手放入已选牌库'
+                        : '松手暂放入已选牌库'
+                  : isMultiSelectMode
+                    ? '松手放回待选卡池'
+                    : '松手放回当前轮抽包'}
               </div>
             )}
           </div>

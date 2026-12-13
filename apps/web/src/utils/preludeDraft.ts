@@ -3,6 +3,13 @@ import { getCardDefinition } from '@seasons/game-data';
 
 export type DraftZone = 'pack' | 'pool';
 
+export interface DraftDropTarget {
+  zone: DraftZone;
+  canDrop: boolean;
+  isFull: boolean;
+  swapTargetCardId: string | null;
+}
+
 export interface DraftSelectionState {
   /** 当前选中的待确认卡牌 ID（可来自点选，也可来自拖入已选牌库暂放） */
   selectedCardId: string | null;
@@ -156,4 +163,179 @@ export function computeDraftPoolStats(
       prestige: stagedDef.prestigePoints,
     },
   };
+}
+
+export interface MultiSelectDropResolution {
+  nextSelectedIds: string[];
+  /** 被放入「已选牌库」的卡牌 ID */
+  movedToPoolCardId: string | null;
+  /** 被放回或替换回「待选卡池」的卡牌 ID */
+  returnedToPackCardId: string | null;
+  /** 本次交互是否引起状态变化 */
+  changed: boolean;
+}
+
+/**
+ * 通用多选卡池（如《元素构筑》18 选 9）拖拽落点计算：
+ * - 待选卡池 -> 已选牌库（未满 maxCount）：直接收入已选牌库；
+ * - 待选卡池 -> 已选牌库（已满 maxCount 且悬停在某张已选卡上）：原地与该卡互换；
+ * - 已选牌库 -> 待选卡池：移回待选卡池；
+ * - 其余情况（同区、有效区域外或已满未命中交换目标）：保持不变。
+ */
+export function resolveMultiSelectDrop(
+  prevSelectedIds: readonly string[],
+  draggedCardId: string,
+  sourceZone: DraftZone,
+  targetZone: DraftZone | null,
+  maxCount: number,
+  swapTargetCardId?: string | null,
+): MultiSelectDropResolution {
+  if (!targetZone || sourceZone === targetZone) {
+    return {
+      nextSelectedIds: [...prevSelectedIds],
+      movedToPoolCardId: null,
+      returnedToPackCardId: null,
+      changed: false,
+    };
+  }
+
+  if (sourceZone === 'pack' && targetZone === 'pool') {
+    if (prevSelectedIds.includes(draggedCardId)) {
+      return {
+        nextSelectedIds: [...prevSelectedIds],
+        movedToPoolCardId: null,
+        returnedToPackCardId: null,
+        changed: false,
+      };
+    }
+
+    if (prevSelectedIds.length < maxCount) {
+      return {
+        nextSelectedIds: [...prevSelectedIds, draggedCardId],
+        movedToPoolCardId: draggedCardId,
+        returnedToPackCardId: null,
+        changed: true,
+      };
+    }
+
+    if (swapTargetCardId && swapTargetCardId !== draggedCardId) {
+      const swapIdx = prevSelectedIds.indexOf(swapTargetCardId);
+      if (swapIdx >= 0) {
+        const nextSelectedIds = [...prevSelectedIds];
+        nextSelectedIds[swapIdx] = draggedCardId;
+        return {
+          nextSelectedIds,
+          movedToPoolCardId: draggedCardId,
+          returnedToPackCardId: swapTargetCardId,
+          changed: true,
+        };
+      }
+    }
+
+    return {
+      nextSelectedIds: [...prevSelectedIds],
+      movedToPoolCardId: null,
+      returnedToPackCardId: null,
+      changed: false,
+    };
+  }
+
+  if (sourceZone === 'pool' && targetZone === 'pack') {
+    if (!prevSelectedIds.includes(draggedCardId)) {
+      return {
+        nextSelectedIds: [...prevSelectedIds],
+        movedToPoolCardId: null,
+        returnedToPackCardId: null,
+        changed: false,
+      };
+    }
+    return {
+      nextSelectedIds: prevSelectedIds.filter((id) => id !== draggedCardId),
+      movedToPoolCardId: null,
+      returnedToPackCardId: draggedCardId,
+      changed: true,
+    };
+  }
+
+  return {
+    nextSelectedIds: [...prevSelectedIds],
+    movedToPoolCardId: null,
+    returnedToPackCardId: null,
+    changed: false,
+  };
+}
+
+/**
+ * 通用多选卡池点击交互：
+ * - 点击待选卡池中的卡牌（未满 maxCount）：移入已选牌库；
+ * - 点击已选牌库中的卡牌：放回待选卡池。
+ */
+export function resolveMultiSelectClick(
+  prevSelectedIds: readonly string[],
+  clickedCardId: string,
+  sourceZone: DraftZone,
+  maxCount: number,
+): MultiSelectDropResolution {
+  if (sourceZone === 'pack') {
+    if (prevSelectedIds.includes(clickedCardId) || prevSelectedIds.length >= maxCount) {
+      return {
+        nextSelectedIds: [...prevSelectedIds],
+        movedToPoolCardId: null,
+        returnedToPackCardId: null,
+        changed: false,
+      };
+    }
+    return {
+      nextSelectedIds: [...prevSelectedIds, clickedCardId],
+      movedToPoolCardId: clickedCardId,
+      returnedToPackCardId: null,
+      changed: true,
+    };
+  }
+
+  if (!prevSelectedIds.includes(clickedCardId)) {
+    return {
+      nextSelectedIds: [...prevSelectedIds],
+      movedToPoolCardId: null,
+      returnedToPackCardId: null,
+      changed: false,
+    };
+  }
+  return {
+    nextSelectedIds: prevSelectedIds.filter((id) => id !== clickedCardId),
+    movedToPoolCardId: null,
+    returnedToPackCardId: clickedCardId,
+    changed: true,
+  };
+}
+
+/**
+ * 保留玩家已选卡牌，并从待选卡池按顺序自动补齐至目标张数（maxCount）。
+ */
+export function computeMultiSelectQuickFill(
+  prevSelectedIds: readonly string[],
+  packCardIds: readonly string[],
+  maxCount: number,
+): { nextSelectedIds: string[]; addedCardIds: string[] } {
+  const validPackSet = new Set(packCardIds);
+  const kept: string[] = [];
+  const keptSet = new Set<string>();
+  for (const id of prevSelectedIds) {
+    if (validPackSet.has(id) && !keptSet.has(id) && kept.length < maxCount) {
+      kept.push(id);
+      keptSet.add(id);
+    }
+  }
+
+  const addedCardIds: string[] = [];
+  for (const id of packCardIds) {
+    if (kept.length >= maxCount) break;
+    if (!keptSet.has(id)) {
+      kept.push(id);
+      keptSet.add(id);
+      addedCardIds.push(id);
+    }
+  }
+
+  return { nextSelectedIds: kept, addedCardIds };
 }

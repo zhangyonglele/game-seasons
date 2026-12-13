@@ -111,6 +111,9 @@
 - [x] **SF-18 — 时间骰封存推进预览右侧并排自适应布局**
   - [x] 掷骰池与推进预览左右并排布局（`DiceArenaStage.tsx` + `TimeDieAdvancePreview.tsx`）：基于 CSS 容器查询（`@container`），当中央主桌面舞台宽度 `≥ 880px` 且进入时间骰封存期时，将「轮末时间推进预览」面板直接并排展示在胡桃木丝绒掷骰池右侧空白区并与骰池等高贴合，无需手动滚动主游戏面板即可一屏查看 3D 时间骰与 12 格推进路线；保持掷骰池 DOM 位次稳定零重挂载 3D 骰子，并同步自适应底部方位提示（右侧/下方）
   - [x] 预览面板双形态容器自适应（`TimeDieAdvancePreview.tsx`）：侧栏窄形态（`< 640px`）自动切换为 2×2 四季时间轨、精简路线摘要与下季汇率单行速览及拉伸操作按钮；窄屏容器回落至掷骰池下方（`≥ 640px`）时自动恢复 1×4 宽幅横排布局
+- [x] **SF-19 — 序章通用拖拽选卡界面统一（合并扩展 1《元素构筑》18 选 9）**
+  - [x] 通用多选拖拽/点击状态机（`preludeDraft.ts` + `preludeDraft.spec.ts`）：在既有单选轮抽模型上扩展通用 `DraftDropTarget` 与多选卡池纯函数（`resolveMultiSelectDrop` / `resolveMultiSelectClick` / `computeMultiSelectQuickFill`），支持未满拖入/点击收入、拖回/点击放回、满员时拖至已选卡面原地互换及保留已选的一键补齐，新增 7 条专项单元测试（`preludeDraft.spec.ts` 计 14 条全绿）
+  - [x] 序章选卡 UI 与动效统一（`PreludeStage.tsx`）：移除原一扩独立的《元素构筑》平铺选卡分支，使标准 9 选 9、`EK_01` 18 选 9、`EK_02` 12 选 12 与 `EK_03` 自然选择共用同一套双区拖拽选卡、60fps 跟手悬浮卡与 `PreludeCardVfxLayer` 翻面/弧线飞行体系；为《元素构筑》补齐顶部全员锁定状态条（含顺位与联机延迟）、底部吸底「已选牌库（X/9）」抽屉与魔器/神仆/总声望实时统计、一键补齐/清空错峰飞牌及取消锁定保留已选 9 张体验，并修正仅 `STANDARD_9` 模式展示「第 9 张自动收入」徽标
 - [x] **扩展包调研与接口规划归档**（`docs/00`、`docs/11`–`docs/14`）：完成《魔法王国（Enchanted Kingdom）》《命运之路（Path of Destiny）》及官方 5 张 Promo 扩展的规则、全卡图鉴、边界裁定与 `expansions.ts` 扩展引擎接口设计调研文档
 
 ### 二期（Phase 2）：大法师完整基础版（M4）
