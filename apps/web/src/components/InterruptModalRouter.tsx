@@ -21,6 +21,12 @@ import type { EnergySourceSlot } from '@seasons/protocol';
 import { useEffect, useState } from 'react';
 import { ELEMENT_LABELS, SEASON_LABELS } from '../data/cardTexts';
 import { useGameStore } from '../store/gameStore';
+import {
+  buildSummonPaymentFromDiscountOption,
+  enumerateAffordableDiscountPlans,
+  expandElementCounts,
+  needsManualDiscountChoice,
+} from '../utils/summonDiscount';
 import { ElementIcon } from './ElementIcon';
 import { PeekableModal } from './PeekableModal';
 import { PowerCard } from './PowerCard';
@@ -99,6 +105,7 @@ export function InterruptModalRouter({
   });
   const [ravenChosenTargetId, setRavenChosenTargetId] = useState<string | null>(null);
   const [ravenDynamicEls, setRavenDynamicEls] = useState<ElementType[]>([]);
+  const [ravenDiscountKey, setRavenDiscountKey] = useState<string>('');
 
   useEffect(() => {
     setSelectedIndices([]);
@@ -116,6 +123,7 @@ export function InterruptModalRouter({
     }
     setRavenChosenTargetId(null);
     setRavenDynamicEls([]);
+    setRavenDiscountKey('');
     // 仅在切换到新的中断任务 ID 时重置局部表单态，避免联机快照重连刷新时误清用户勾选
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [task.id]);
@@ -1933,6 +1941,19 @@ export function InterruptModalRouter({
                   const card = opp?.inPlay.find((c) => c.instanceId === cand.cardInstanceId);
                   if (!card) return null;
                   const needDynamic = Boolean(getCardDefinition(cand.cardId).cost.isDynamicElementChoice);
+                  const needDiscountPick =
+                    !needDynamic &&
+                    needsManualDiscountChoice(
+                      targetPlayer,
+                      computeSummonCost(
+                        createRuleContext(state),
+                        targetPlayer,
+                        card,
+                        'HAND',
+                        undefined,
+                        { skipNatureSpirit: true, skipOpponentTaxes: true },
+                      ),
+                    );
                   return (
                     <div key={cand.cardInstanceId} className="flex flex-col items-center gap-1">
                       <span className="text-[11px] font-bold text-slate-300">{opp?.name}</span>
@@ -1944,8 +1965,9 @@ export function InterruptModalRouter({
                         selected={ravenChosenTargetId === cand.cardInstanceId}
                         actionable
                         onClick={() => {
-                          if (needDynamic) {
+                          if (needDynamic || needDiscountPick) {
                             setRavenChosenTargetId(cand.cardInstanceId);
+                            setRavenDiscountKey('');
                           } else {
                             submit({ targetCardInstanceId: cand.cardInstanceId });
                           }
@@ -1955,27 +1977,109 @@ export function InterruptModalRouter({
                   );
                 })}
               </div>
+              {!isDynamic && chosenCand && (() => {
+                const chosenOpp = state.players.find((p) => p.id === chosenCand.ownerId);
+                const chosenCardObj = chosenOpp?.inPlay.find(
+                  (c) => c.instanceId === chosenCand.cardInstanceId,
+                );
+                if (!chosenCardObj) return null;
+                const computed = computeSummonCost(
+                  createRuleContext(state),
+                  targetPlayer,
+                  chosenCardObj,
+                  'HAND',
+                  undefined,
+                  { skipNatureSpirit: true, skipOpponentTaxes: true },
+                );
+                const plans = enumerateAffordableDiscountPlans(targetPlayer, computed);
+                if (plans.length <= 1) return null;
+                const activePlan = plans.find((p) => p.key === ravenDiscountKey) ?? plans[0]!;
+                return (
+                  <div className="rounded-xl bg-emerald-950/35 border border-emerald-400/40 p-3 space-y-2.5">
+                    <div className="text-xs text-emerald-200 font-bold">
+                      《财富之手》自选减免：请选择拟态《{getCardDefinition(chosenCand.cardId).nameZh}》时减免的能量：
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {plans.map((plan) => {
+                        const on = activePlan.key === plan.key;
+                        const rem = expandElementCounts(plan.remainingFixed);
+                        return (
+                          <button
+                            key={plan.key}
+                            type="button"
+                            onClick={() => setRavenDiscountKey(plan.key)}
+                            className={`px-3 py-1.5 rounded-lg border text-xs cursor-pointer inline-flex items-center gap-1.5 ${
+                              on
+                                ? 'border-emerald-300 bg-emerald-500/25 text-emerald-100 font-bold'
+                                : 'border-slate-600 bg-slate-900 text-slate-300'
+                            }`}
+                          >
+                            <span className="text-emerald-300">减</span>
+                            {plan.reducedElements.map((el, i) => (
+                              <ElementIcon key={`${el}-${i}`} element={el} size="xs" />
+                            ))}
+                            <span className="text-slate-500">/</span>
+                            <span className="text-slate-400">付</span>
+                            {rem.map((el, i) => (
+                              <ElementIcon key={`${el}-${i}`} element={el} size="xs" />
+                            ))}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          submit({
+                            targetCardInstanceId: chosenCand.cardInstanceId,
+                            payment: buildSummonPaymentFromDiscountOption(activePlan),
+                          })
+                        }
+                        className="px-4 py-2 rounded-xl text-xs font-extrabold bg-emerald-400 text-slate-950 cursor-pointer"
+                      >
+                        确认减费并拟态
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
               {isDynamic && chosenCand && (() => {
                 const chosenOpp = state.players.find((p) => p.id === chosenCand.ownerId);
                 const chosenCardObj = chosenOpp?.inPlay.find(
                   (c) => c.instanceId === chosenCand.cardInstanceId,
                 );
-                const dynamicPaymentCheck =
-                  ravenDynamicEls.length > 0 && chosenCardObj
-                    ? resolveSummonPayment(
+                const dynamicComputed = chosenCardObj
+                  ? computeSummonCost(
+                      createRuleContext(state),
+                      targetPlayer,
+                      chosenCardObj,
+                      'HAND',
+                      ravenDynamicEls,
+                      {
+                        skipNatureSpirit: true,
+                        skipOpponentTaxes: true,
+                      },
+                    )
+                  : null;
+                const dynamicPlans =
+                  dynamicComputed && ravenDynamicEls.length > 0
+                    ? enumerateAffordableDiscountPlans(
                         targetPlayer,
-                        computeSummonCost(
-                          createRuleContext(state),
-                          targetPlayer,
-                          chosenCardObj,
-                          'HAND',
-                          ravenDynamicEls,
-                          {
-                            skipNatureSpirit: true,
-                            skipOpponentTaxes: true,
-                          },
-                        ),
+                        dynamicComputed,
+                        ravenDynamicEls,
                       )
+                    : [];
+                const activeDynamicPlan =
+                  dynamicPlans.find((p) => p.key === ravenDiscountKey) ?? dynamicPlans[0] ?? null;
+                const effectiveDynamicPayment = activeDynamicPlan
+                  ? (buildSummonPaymentFromDiscountOption(activeDynamicPlan, {
+                      chosenElements: ravenDynamicEls,
+                    }) ?? { chosenElements: ravenDynamicEls })
+                  : { chosenElements: ravenDynamicEls };
+                const dynamicPaymentCheck =
+                  ravenDynamicEls.length > 0 && dynamicComputed
+                    ? resolveSummonPayment(targetPlayer, dynamicComputed, effectiveDynamicPayment)
                     : { ok: false as const, message: '请至少选择 1 种不同元素' };
                 return (
                   <div className="rounded-xl bg-slate-800/80 border border-violet-400/40 p-3 space-y-2.5">
@@ -2016,6 +2120,41 @@ export function InterruptModalRouter({
                         );
                       })}
                     </div>
+                    {dynamicPlans.length > 1 && (
+                      <div className="rounded-lg bg-emerald-950/40 border border-emerald-400/40 p-2 space-y-1.5">
+                        <div className="text-[11px] font-bold text-emerald-300">
+                          《财富之手》自选减免：
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {dynamicPlans.map((plan) => {
+                            const on = activeDynamicPlan?.key === plan.key;
+                            const rem = expandElementCounts(plan.remainingFixed);
+                            return (
+                              <button
+                                key={plan.key}
+                                type="button"
+                                onClick={() => setRavenDiscountKey(plan.key)}
+                                className={`px-2.5 py-1 rounded-md border text-[11px] cursor-pointer inline-flex items-center gap-1 ${
+                                  on
+                                    ? 'border-emerald-300 bg-emerald-500/25 text-emerald-100 font-bold'
+                                    : 'border-slate-600 bg-slate-900 text-slate-300'
+                                }`}
+                              >
+                                <span className="text-emerald-300">减</span>
+                                {plan.reducedElements.map((el, i) => (
+                                  <ElementIcon key={`${el}-${i}`} element={el} size="xs" />
+                                ))}
+                                <span className="text-slate-500">/</span>
+                                <span className="text-slate-400">付</span>
+                                {rem.map((el, i) => (
+                                  <ElementIcon key={`${el}-${i}`} element={el} size="xs" />
+                                ))}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between gap-2">
                       <span
                         className={`text-[11px] ${
@@ -2032,7 +2171,7 @@ export function InterruptModalRouter({
                         onClick={() =>
                           submit({
                             targetCardInstanceId: chosenCand.cardInstanceId,
-                            payment: { chosenElements: ravenDynamicEls },
+                            payment: effectiveDynamicPayment,
                           })
                         }
                         className="px-4 py-2 rounded-xl text-xs font-extrabold bg-amber-500 text-slate-950 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"

@@ -1,4 +1,4 @@
-import { ELEMENTS_ORDER } from '@seasons/game-data';
+import { ELEMENTS_ORDER, type ElementType } from '@seasons/game-data';
 import type { GameDifficulty } from '@seasons/protocol';
 import {
   BookOpen,
@@ -7,11 +7,14 @@ import {
   GraduationCap,
   Swords,
 } from 'lucide-react';
-import { useState } from 'react';
+import { Suspense, lazy, useState } from 'react';
+import { ELEMENT_LABELS } from '../data/cardTexts';
 import { useGameStore } from '../store/gameStore';
 import { ElementIcon } from './ElementIcon';
 import { HomeShowcasePanel } from './home/HomeShowcasePanel';
 import { LocalMatchSetupModal } from './home/LocalMatchSetupModal';
+
+const ElementTokenInspectModal = lazy(() => import('./ElementTokenInspectModal'));
 
 export function HomeSetupScreen() {
   const startLocalMatch = useGameStore((s) => s.startLocalMatch);
@@ -21,6 +24,7 @@ export function HomeSetupScreen() {
 
   const [localModalOpen, setLocalModalOpen] = useState(false);
   const [selectedDifficulty, setSelectedDifficulty] = useState<GameDifficulty>('ARCHMAGE');
+  const [inspectingTokenElement, setInspectingTokenElement] = useState<ElementType | null>(null);
 
   const openLocalSetup = (difficulty: GameDifficulty = 'ARCHMAGE') => {
     setSelectedDifficulty(difficulty);
@@ -121,9 +125,15 @@ export function HomeSetupScreen() {
             <div className="inline-flex items-center gap-2.5">
               <div className="flex items-center -space-x-1">
                 {ELEMENTS_ORDER.map((el) => (
-                  <span key={el} className="ring-2 ring-[#060913] rounded-full">
+                  <button
+                    key={el}
+                    type="button"
+                    onClick={() => setInspectingTokenElement(el)}
+                    title={`点击 3D 盘玩【${ELEMENT_LABELS[el].zh}能量标记】`}
+                    className="ring-2 ring-[#060913] rounded-full transition-transform hover:scale-125 hover:z-10 cursor-pointer"
+                  >
                     <ElementIcon element={el} size="xs" />
-                  </span>
+                  </button>
                 ))}
               </div>
               <span className="text-[11px] font-semibold tracking-[0.18em] uppercase text-slate-400">
@@ -224,6 +234,7 @@ export function HomeSetupScreen() {
             onConfigureDifficulty={(diff) => openLocalSetup(diff)}
             onOpenOnlineLobby={() => openOnlineLobby()}
             onStartTutorial={() => startTutorialMatch()}
+            onInspectElement={(el) => setInspectingTokenElement(el)}
           />
         </div>
       </main>
@@ -238,6 +249,16 @@ export function HomeSetupScreen() {
           startLocalMatch(opts);
         }}
       />
+
+      {/* 四元素 3D 标记物盘玩/鉴赏弹窗（懒加载） */}
+      {inspectingTokenElement && (
+        <Suspense fallback={null}>
+          <ElementTokenInspectModal
+            initialElement={inspectingTokenElement}
+            onClose={() => setInspectingTokenElement(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

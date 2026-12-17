@@ -1,6 +1,7 @@
 import {
   SEASONS_ORDER,
   getRareElementForSeason,
+  type ElementType,
   type Season,
 } from '@seasons/game-data';
 import type { GameDifficulty } from '@seasons/protocol';
@@ -79,6 +80,7 @@ interface HomeShowcasePanelProps {
   onConfigureDifficulty: (difficulty: GameDifficulty) => void;
   onOpenOnlineLobby: () => void;
   onStartTutorial: () => void;
+  onInspectElement?: (element: ElementType) => void;
 }
 
 export function HomeShowcasePanel({
@@ -86,6 +88,7 @@ export function HomeShowcasePanel({
   onConfigureDifficulty,
   onOpenOnlineLobby,
   onStartTutorial,
+  onInspectElement,
 }: HomeShowcasePanelProps) {
   const [tab, setTab] = useState<ShowcaseTab>('rules');
 
@@ -185,9 +188,12 @@ export function HomeShowcasePanel({
                   const rareElement = getRareElementForSeason(season);
                   const rareLabel = ELEMENT_LABELS[rareElement].zh;
                   return (
-                    <div
+                    <button
                       key={season}
-                      className={`rounded-2xl border ${accent.border} ${accent.bg} px-3.5 py-3 flex flex-col gap-2`}
+                      type="button"
+                      onClick={() => onInspectElement?.(rareElement)}
+                      title={`点击 3D 盘玩【${rareLabel}能量标记】`}
+                      className={`rounded-2xl border text-left transition-[transform,border-color] hover:-translate-y-0.5 hover:border-white/30 cursor-pointer ${accent.border} ${accent.bg} px-3.5 py-3 flex flex-col gap-2`}
                     >
                       <div className="flex items-baseline justify-between">
                         <span className={`text-sm font-extrabold ${accent.label}`}>
@@ -202,7 +208,7 @@ export function HomeShowcasePanel({
                         </span>
                         <span className="text-[11px] font-bold text-fuchsia-300">×3</span>
                       </div>
-                    </div>
+                    </button>
                   );
                 })}
               </div>

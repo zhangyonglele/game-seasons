@@ -1,5 +1,6 @@
 import {
   canPlayerTransmuteNow,
+  computeSummonCost,
   createRuleContext,
   getCardActivatability,
   getEffectiveCardId,
@@ -18,10 +19,12 @@ import {
   SEASONS_ORDER,
   getCardDefinition,
   getEnchantmentDefinition,
+  getEnergyStockpilePerElement,
   getSeasonFromMonth,
   getSeasonTransmutationChart,
   getSpecialAbilityTokenDefinition,
   type BonusActionType,
+  type ElementType,
   type Season,
 } from '@seasons/game-data';
 import {
@@ -43,8 +46,8 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SEASON_LABELS } from '../data/cardTexts';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ELEMENT_LABELS, SEASON_LABELS } from '../data/cardTexts';
 import { useGameStore } from '../store/gameStore';
 import { useCardDrawAnimations } from '../hooks/useCardDrawAnimations';
 import { useGameVfxAnimations } from '../hooks/useGameVfxAnimations';
@@ -57,6 +60,7 @@ import {
   type ConfirmableBonusActionType,
 } from '../utils/bonusActions';
 import { computeTimeDieAdvancePreview } from '../utils/timeTrackPreview';
+import { needsManualDiscountChoice } from '../utils/summonDiscount';
 import { buildTurnOrderLookup, computeRoundTurnOrder } from '../utils/turnOrder';
 import { ActionTurnPrompt } from './ActionTurnPrompt';
 import { BonusActionConfirmModal } from './BonusActionConfirmModal';
@@ -70,6 +74,7 @@ import { DiceResourceVfxLayer } from './DiceResourceVfxLayer';
 import { DiePickFlightLayer } from './DiePickFlightLayer';
 import { CrystalBadge, ElementIcon, PipsView } from './ElementIcon';
 import { ElementalAmuletModal } from './ElementalAmuletModal';
+import type { ElementTokenLiveContext } from './ElementTokenInspectModal';
 import { ExchangeEnergyModal } from './ExchangeEnergyModal';
 import { GameLogDrawer } from './GameLogDrawer';
 import { GameOverScreen } from './GameOverScreen';
@@ -84,6 +89,7 @@ import { ResourceEffectVfxLayer } from './ResourceEffectVfxLayer';
 import { SeasonDieView } from './SeasonDieView';
 import { SeasonTransitionVfxLayer } from './SeasonTransitionVfxLayer';
 import { SmartCoachBanner } from './SmartCoachBanner';
+import { SummonDiscountModal } from './SummonDiscountModal';
 import { TransmuteModal } from './TransmuteModal';
 import { TransmuteVfxLayer } from './TransmuteVfxLayer';
 import { PlayerOrderBadge, TurnOrderBar } from './TurnOrderBar';
@@ -92,6 +98,8 @@ import { CoachHighlightRing, TutorialSpotlightOverlay } from './TutorialSpotligh
 interface Props {
   state: GameState;
 }
+
+const ElementTokenInspectModal = lazy(() => import('./ElementTokenInspectModal'));
 
 const COLOR_DOT: Record<string, string> = {
   blue: 'bg-sky-400',
@@ -151,8 +159,10 @@ export function GameBoard({ state }: Props) {
   const [pendingBonusConfirm, setPendingBonusConfirm] =
     useState<ConfirmableBonusActionType | null>(null);
   const [elementalAmuletCard, setElementalAmuletCard] = useState<CardInstance | null>(null);
+  const [summonDiscountCard, setSummonDiscountCard] = useState<CardInstance | null>(null);
   const [peekLibrary, setPeekLibrary] = useState<2 | 3 | null>(null);
   const [endTurnWarnings, setEndTurnWarnings] = useState<string[] | null>(null);
+  const [inspectingTokenElement, setInspectingTokenElement] = useState<ElementType | null>(null);
   const [isTimeDieSealBeat, setIsTimeDieSealBeat] = useState(false);
   const [bonusBanner, setBonusBanner] = useState<(BonusActivationFeedback & { id: number }) | null>(
     null,
@@ -168,6 +178,7 @@ export function GameBoard({ state }: Props) {
   const [isExchangeMinimized, setIsExchangeMinimized] = useState(false);
   const [isBonusConfirmMinimized, setIsBonusConfirmMinimized] = useState(false);
   const [isElementalAmuletMinimized, setIsElementalAmuletMinimized] = useState(false);
+  const [isSummonDiscountMinimized, setIsSummonDiscountMinimized] = useState(false);
   const [isPeekLibraryMinimized, setIsPeekLibraryMinimized] = useState(false);
   const [isEndTurnWarningsMinimized, setIsEndTurnWarningsMinimized] = useState(false);
   const [isGameOverMinimized, setIsGameOverMinimized] = useState(false);
@@ -514,9 +525,11 @@ export function GameBoard({ state }: Props) {
     }
   }, [canMinimizeDiceArena]);
 
-  // 热座模式切换视角玩家时重置骰池收起态，避免下位玩家继承上一位玩家的收起状态
+  // 热座模式切换视角玩家时重置骰池与召唤弹窗状态，避免下位玩家继承上一位玩家的收起状态
   useEffect(() => {
     setIsDiceArenaMinimized(false);
+    setSummonDiscountCard(null);
+    setIsSummonDiscountMinimized(false);
   }, [viewerPlayer.id]);
 
   // 骰池收起/展开切换时清除残余卡面悬停浮窗
@@ -529,6 +542,7 @@ export function GameBoard({ state }: Props) {
       showExchange ||
       pendingBonusConfirm !== null ||
       elementalAmuletCard !== null ||
+      summonDiscountCard !== null ||
       peekLibrary !== null ||
       endTurnWarnings !== null ||
       confirmingTokenUse ||
@@ -543,6 +557,7 @@ export function GameBoard({ state }: Props) {
       (showExchange && !isExchangeMinimized) ||
       (pendingBonusConfirm !== null && !isBonusConfirmMinimized) ||
       (elementalAmuletCard !== null && !isElementalAmuletMinimized) ||
+      (summonDiscountCard !== null && !isSummonDiscountMinimized) ||
       (peekLibrary !== null && !isPeekLibraryMinimized) ||
       (endTurnWarnings !== null && !isEndTurnWarningsMinimized) ||
       confirmingTokenUse ||
@@ -558,6 +573,7 @@ export function GameBoard({ state }: Props) {
       (showExchange && isExchangeMinimized) ||
       (pendingBonusConfirm !== null && isBonusConfirmMinimized) ||
       (elementalAmuletCard !== null && isElementalAmuletMinimized) ||
+      (summonDiscountCard !== null && isSummonDiscountMinimized) ||
       (endTurnWarnings !== null && isEndTurnWarningsMinimized),
   );
 
@@ -698,6 +714,36 @@ export function GameBoard({ state }: Props) {
   const enhancedTransmuteStacks = viewerPlayer.turnFlags.transmuteBonusFromAction;
   const isEnhancedTransmuteActive = enhancedTransmuteStacks > 0;
 
+  const tokenLiveContext = useMemo<ElementTokenLiveContext | undefined>(() => {
+    if (!inspectingTokenElement) return undefined;
+    const reserveCounts: Record<ElementType, number> = {
+      water: 0,
+      earth: 0,
+      fire: 0,
+      air: 0,
+    };
+    for (const el of viewerPlayer.reserve) {
+      reserveCounts[el] += 1;
+    }
+    const ek07Bonus = state.board.activeEnchantmentId === 'EK_07_IOS_BOUNTY' ? 1 : 0;
+    return {
+      currentSeason: state.board.season,
+      playerReserveCounts: reserveCounts,
+      stockpileCounts: state.config.finiteEnergyPool ? { ...state.energyStockpile } : undefined,
+      stockpileMax: getEnergyStockpilePerElement(state.config.expansions),
+      extraTransmuteBonus: enhancedTransmuteStacks + ek07Bonus,
+    };
+  }, [
+    inspectingTokenElement,
+    viewerPlayer.reserve,
+    state.board.season,
+    state.board.activeEnchantmentId,
+    state.config.finiteEnergyPool,
+    state.config.expansions,
+    state.energyStockpile,
+    enhancedTransmuteStacks,
+  ]);
+
   const openBonusConfirm = useCallback(
     (bonusType: ConfirmableBonusActionType) => {
       if (pendingBonusConfirm === bonusType && isBonusConfirmMinimized) {
@@ -730,26 +776,42 @@ export function GameBoard({ state }: Props) {
         setIsElementalAmuletMinimized(false);
         return;
       }
+      if (
+        summonDiscountCard?.instanceId === card.instanceId &&
+        isSummonDiscountMinimized
+      ) {
+        setIsSummonDiscountMinimized(false);
+        return;
+      }
       if (guardMinimizedAction()) return;
       captureSummonCardRect(card.instanceId);
       if (card.cardId === 31) {
         setElementalAmuletCard(card);
         setIsElementalAmuletMinimized(false);
-      } else {
-        sendCommand({
-          playerId: viewerPlayer.id,
-          type: 'SUMMON_CARD',
-          cardInstanceId: card.instanceId,
-        });
+        return;
       }
+      const computed = computeSummonCost(createRuleContext(state), viewerPlayer, card, 'HAND');
+      if (needsManualDiscountChoice(viewerPlayer, computed)) {
+        setSummonDiscountCard(card);
+        setIsSummonDiscountMinimized(false);
+        return;
+      }
+      sendCommand({
+        playerId: viewerPlayer.id,
+        type: 'SUMMON_CARD',
+        cardInstanceId: card.instanceId,
+      });
     },
     [
       captureSummonCardRect,
       elementalAmuletCard?.instanceId,
       guardMinimizedAction,
       isElementalAmuletMinimized,
+      isSummonDiscountMinimized,
       sendCommand,
-      viewerPlayer.id,
+      state,
+      summonDiscountCard?.instanceId,
+      viewerPlayer,
     ],
   );
 
@@ -965,7 +1027,13 @@ export function GameBoard({ state }: Props) {
               const ek07Bonus = state.board.activeEnchantmentId === 'EK_07_IOS_BOUNTY' ? 1 : 0;
               const rate = chart[el] + enhancedTransmuteStacks + ek07Bonus;
               return (
-                <span key={el} className="inline-flex items-center gap-0.5">
+                <button
+                  key={el}
+                  type="button"
+                  onClick={() => setInspectingTokenElement(el)}
+                  title={`点击 3D 盘玩【${ELEMENT_LABELS[el].zh}能量标记】（当季晶化 ${rate} 水晶）`}
+                  className="inline-flex items-center gap-0.5 rounded-full px-0.5 py-0.5 hover:bg-white/10 transition-colors cursor-pointer"
+                >
                   <ElementIcon element={el} size="xs" />
                   <span
                     className={`font-bold ${
@@ -980,7 +1048,7 @@ export function GameBoard({ state }: Props) {
                   >
                     {rate}
                   </span>
-                </span>
+                </button>
               );
             })}
             {isEnhancedTransmuteActive && (
@@ -1003,10 +1071,16 @@ export function GameBoard({ state }: Props) {
             >
               <span className="text-slate-400">池:</span>
               {ELEMENTS_ORDER.map((el) => (
-                <span key={el} className="inline-flex items-center gap-0.5 text-slate-200">
+                <button
+                  key={el}
+                  type="button"
+                  onClick={() => setInspectingTokenElement(el)}
+                  title={`点击 3D 盘玩【${ELEMENT_LABELS[el].zh}能量标记】（公共池剩余 ${state.energyStockpile[el]} 枚）`}
+                  className="inline-flex items-center gap-0.5 text-slate-200 rounded-full px-0.5 py-0.5 hover:bg-white/10 transition-colors cursor-pointer"
+                >
                   <ElementIcon element={el} size="xs" />
                   {state.energyStockpile[el]}
-                </span>
+                </button>
               ))}
             </div>
           )}
@@ -1242,9 +1316,37 @@ export function GameBoard({ state }: Props) {
                     : 'border-slate-700/70'
                 }`}
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
+                <div className="space-y-1.5">
+                  {/* 第一行：玩家名称 + 在线状态与网络延迟 */}
+                  <div className="flex items-center justify-between gap-2 min-w-0">
                     <div className="flex items-center gap-1.5 min-w-0">
+                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${COLOR_DOT[opp.color]}`} />
+                      <span title={opp.name} className="text-sm font-bold text-white truncate">
+                        {opp.name}
+                      </span>
+                      {botPlayerIds.has(opp.id) && (
+                        <Bot className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                      )}
+                    </div>
+                    {isOnlineMatch && !botPlayerIds.has(opp.id) && oppNetwork && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span
+                          title={oppNetwork.isOnline ? '在线' : '已掉线（保护中）'}
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            oppNetwork.isOnline ? 'bg-emerald-400' : 'bg-rose-500 animate-pulse'
+                          }`}
+                        />
+                        <PlayerLatencyBadge
+                          latencyMs={oppNetwork.latencyMs}
+                          online={oppNetwork.isOnline}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 第二行：顺位角标、扩展能力标记 + 计时器、水晶 */}
+                  <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                    <div className="flex items-center gap-1 min-w-0">
                       {oppOrder && (
                         <PlayerOrderBadge
                           entry={oppOrder}
@@ -1253,9 +1355,6 @@ export function GameBoard({ state }: Props) {
                           showDoneCheck
                         />
                       )}
-                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${COLOR_DOT[opp.color]}`} />
-                      <span className="text-sm font-bold text-white truncate">{opp.name}</span>
-                      {botPlayerIds.has(opp.id) && <Bot className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
                       {opp.specialAbilityTokenId && (() => {
                         const tdef = getSpecialAbilityTokenDefinition(opp.specialAbilityTokenId);
                         return (
@@ -1273,47 +1372,32 @@ export function GameBoard({ state }: Props) {
                           </span>
                         );
                       })()}
-                      {isOnlineMatch && !botPlayerIds.has(opp.id) && oppNetwork && (
-                        <span
-                          title={oppNetwork.isOnline ? '在线' : '已掉线（保护中）'}
-                          className={`w-2 h-2 rounded-full shrink-0 ${
-                            oppNetwork.isOnline ? 'bg-emerald-400' : 'bg-rose-500 animate-pulse'
-                          }`}
-                        />
-                      )}
                     </div>
-                    {isOnlineMatch && !botPlayerIds.has(opp.id) && oppNetwork && (
-                      <PlayerLatencyBadge
-                        latencyMs={oppNetwork.latencyMs}
-                        online={oppNetwork.isOnline}
-                        className="mt-0.5 pl-0.5"
-                      />
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {isOnlineMatch && online.playerClocks[opp.id] !== undefined && (
+                    <div className="flex items-center gap-1 shrink-0 ml-auto">
+                      {isOnlineMatch && online.playerClocks[opp.id] !== undefined && (
+                        <span
+                          className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                            online.clockActivePlayerIds.includes(opp.id)
+                              ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                              : 'bg-slate-950 border-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {formatClock(online.playerClocks[opp.id])}
+                        </span>
+                      )}
                       <span
-                        className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
-                          online.clockActivePlayerIds.includes(opp.id)
-                            ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
-                            : 'bg-slate-950 border-slate-800 text-slate-400'
+                        data-crystal-anchor={opp.id}
+                        className={`relative inline-flex rounded-full ${
+                          pulsingCrystalPlayers.has(opp.id)
+                            ? (pulsingCrystalPlayers.get(opp.id)?.delta ?? 0) < 0
+                              ? 'crystal-loss-pulse'
+                              : 'crystal-gain-pulse'
+                            : ''
                         }`}
                       >
-                        {formatClock(online.playerClocks[opp.id])}
+                        <CrystalBadge value={opp.crystals} size="sm" />
                       </span>
-                    )}
-                    <span
-                      data-crystal-anchor={opp.id}
-                      className={`relative inline-flex rounded-full ${
-                        pulsingCrystalPlayers.has(opp.id)
-                          ? (pulsingCrystalPlayers.get(opp.id)?.delta ?? 0) < 0
-                            ? 'crystal-loss-pulse'
-                            : 'crystal-gain-pulse'
-                          : ''
-                      }`}
-                    >
-                      <CrystalBadge value={opp.crystals} size="sm" />
-                    </span>
+                    </div>
                   </div>
                 </div>
 
@@ -1359,16 +1443,19 @@ export function GameBoard({ state }: Props) {
                         const isHiddenSlot = hiddenReserveSlotsByPlayer.get(opp.id)?.has(i) ?? false;
                         const isArrivedSlot = arrivedReserveSlotsByPlayer.get(opp.id)?.has(i) ?? false;
                         return (
-                          <span
+                          <button
                             key={i}
+                            type="button"
                             data-reserve-slot-index={i}
                             data-reserve-element={el}
-                            className={`inline-flex rounded-full transition-opacity duration-150 ${
-                              isHiddenSlot ? 'opacity-0' : 'opacity-100'
+                            onClick={() => setInspectingTokenElement(el)}
+                            title={`点击 3D 盘玩【${ELEMENT_LABELS[el].zh}能量标记】`}
+                            className={`inline-flex rounded-full transition-[opacity,transform] duration-150 hover:scale-110 cursor-pointer ${
+                              isHiddenSlot ? 'opacity-0 pointer-events-none' : 'opacity-100'
                             } ${isArrivedSlot ? 'reserve-slot-land' : ''}`}
                           >
                             <ElementIcon element={el} size="xs" />
-                          </span>
+                          </button>
                         );
                       })
                     )}
@@ -1845,13 +1932,16 @@ export function GameBoard({ state }: Props) {
                         } ${isArrivedSlot ? 'reserve-slot-land border-sky-300/90' : ''}`}
                       >
                         {el ? (
-                          <span
-                            className={`inline-flex transition-opacity duration-150 ${
-                              isHiddenSlot ? 'opacity-0' : 'opacity-100'
+                          <button
+                            type="button"
+                            onClick={() => setInspectingTokenElement(el)}
+                            title={`点击 3D 盘玩【${ELEMENT_LABELS[el].zh}能量标记】`}
+                            className={`inline-flex rounded-full transition-[opacity,transform] duration-150 hover:scale-115 cursor-pointer ${
+                              isHiddenSlot ? 'opacity-0 pointer-events-none' : 'opacity-100'
                             }`}
                           >
                             <ElementIcon element={el} size="xs" />
-                          </span>
+                          </button>
                         ) : null}
                       </div>
                     );
@@ -2404,6 +2494,7 @@ export function GameBoard({ state }: Props) {
             !showExchange &&
             pendingBonusConfirm === null &&
             elementalAmuletCard === null &&
+            summonDiscountCard === null &&
             endTurnWarnings === null
           }
           backdropClassName="z-30 bg-slate-950/75 backdrop-blur-sm"
@@ -2495,15 +2586,45 @@ export function GameBoard({ state }: Props) {
             setElementalAmuletCard(null);
             setIsElementalAmuletMinimized(false);
           }}
-          onConfirm={(chosenElements) => {
+          onConfirm={(_chosenElements, payment) => {
             sendCommand({
               playerId: viewerPlayer.id,
               type: 'SUMMON_CARD',
               cardInstanceId: elementalAmuletCard.instanceId,
-              payment: { chosenElements },
+              payment,
             });
             setElementalAmuletCard(null);
             setIsElementalAmuletMinimized(false);
+          }}
+        />
+      )}
+
+      {/* #20 财富之手多方案自选减费弹窗（仅存在 >= 2 种合法减费组合时弹出） */}
+      {summonDiscountCard && (
+        <SummonDiscountModal
+          state={state}
+          player={viewerPlayer}
+          card={summonDiscountCard}
+          minimized={isSummonDiscountMinimized}
+          onMinimizedChange={(next) => {
+            setIsSummonDiscountMinimized(next);
+            if (!next) setPeekLibrary(null);
+          }}
+          enableShortcut={shortcutAllowedBase && !visibleInterrupt && peekLibrary === null}
+          onClose={() => {
+            setSummonDiscountCard(null);
+            setIsSummonDiscountMinimized(false);
+          }}
+          onConfirm={(payment) => {
+            captureSummonCardRect(summonDiscountCard.instanceId);
+            sendCommand({
+              playerId: viewerPlayer.id,
+              type: 'SUMMON_CARD',
+              cardInstanceId: summonDiscountCard.instanceId,
+              payment,
+            });
+            setSummonDiscountCard(null);
+            setIsSummonDiscountMinimized(false);
           }}
         />
       )}
@@ -2566,6 +2687,17 @@ export function GameBoard({ state }: Props) {
             setIsExchangeMinimized(false);
           }}
         />
+      )}
+
+      {/* 四元素 3D 标记物盘玩/鉴赏弹窗（按需懒加载，关闭即零开销） */}
+      {inspectingTokenElement && (
+        <Suspense fallback={null}>
+          <ElementTokenInspectModal
+            initialElement={inspectingTokenElement}
+            liveContext={tokenLiveContext}
+            onClose={() => setInspectingTokenElement(null)}
+          />
+        </Suspense>
       )}
 
       {/* 回合结束防呆检查弹窗 */}
