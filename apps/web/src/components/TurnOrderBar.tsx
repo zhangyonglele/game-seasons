@@ -190,14 +190,13 @@ export const TurnOrderBar = memo(function TurnOrderBar({
                     </span>
 
                     {entry.isInterruptTarget ? (
-                      <span className="inline-flex items-center gap-0.5 px-1.5 py-[0.5px] rounded bg-indigo-500/35 border border-indigo-300/50 text-[9px] font-bold text-indigo-100 animate-pulse shrink-0">
+                      <span className="inline-flex items-center gap-0.5 px-1.5 py-[0.5px] rounded bg-indigo-500/35 border border-indigo-300/50 text-[9px] font-bold text-indigo-100 shrink-0">
                         <Sparkles className="w-2.5 h-2.5" />
                         中断
                       </span>
                     ) : isViewerActiveHuman ? (
                       <span className="inline-flex items-center gap-1 px-1.5 py-[0.5px] rounded bg-amber-300 text-slate-950 text-[9px] font-black shrink-0 shadow-sm">
                         <span className="relative flex h-1.5 w-1.5">
-                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-slate-950 opacity-75" />
                           <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-slate-950" />
                         </span>
                         {phase === 'PLAYER_TURN' ? '你的回合' : '轮到你'}
@@ -349,7 +348,7 @@ export const TurnOrderBar = memo(function TurnOrderBar({
 
               {/* 实时执行状态标记 */}
               {entry.isInterruptTarget ? (
-                <span className="inline-flex items-center gap-0.5 px-1.5 py-[0.5px] rounded-md bg-indigo-500/30 border border-indigo-300/50 text-[10px] font-bold text-indigo-100 animate-pulse shrink-0">
+                <span className="inline-flex items-center gap-0.5 px-1.5 py-[0.5px] rounded-md bg-indigo-500/30 border border-indigo-300/50 text-[10px] font-bold text-indigo-100 shrink-0">
                   <Sparkles className="w-2.5 h-2.5" />
                   中断
                 </span>

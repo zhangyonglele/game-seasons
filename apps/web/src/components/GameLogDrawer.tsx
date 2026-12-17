@@ -118,7 +118,7 @@ export function GameLogDrawer({ state, logs, onClose }: Props) {
   const orderedGroups = [...groups.values()].reverse();
 
   return (
-    <div className="fixed inset-y-0 right-0 z-30 w-96 max-w-full bg-slate-900/95 backdrop-blur-md border-l border-slate-700 shadow-2xl flex flex-col">
+    <div className="fixed inset-y-0 right-0 z-30 w-96 max-w-full bg-slate-900/97 border-l border-slate-700 shadow-2xl flex flex-col">
       <div className="flex items-center justify-between px-4 py-3 border-b border-slate-700">
         <h3 className="font-bold text-white">对局日志（按 年·季·轮 分组）</h3>
         <button

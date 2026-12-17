@@ -462,14 +462,22 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
     return map;
   }, []);
 
-  // 滚动或窗口缩放时保持当前牌包屏幕坐标最新，确保传包与收牌飞行起点零偏移
+  // 滚动或窗口缩放时通过单次 RAF 合帧更新牌包坐标，避免高频同步批量 DOM 测量（PERF-07）
   useEffect(() => {
     if (state.phase !== 'PRELUDE_DRAFT') return;
     const scroller = scrollContainerRef.current;
-    const onUpdate = () => captureDraftPackRects();
+    let rafId: number | null = null;
+    const onUpdate = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        captureDraftPackRects();
+      });
+    };
     scroller?.addEventListener('scroll', onUpdate, { passive: true });
     window.addEventListener('resize', onUpdate, { passive: true });
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       scroller?.removeEventListener('scroll', onUpdate);
       window.removeEventListener('resize', onUpdate);
     };
@@ -906,7 +914,63 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
     [applySplitAssignmentsWithFlight, splitSize],
   );
 
-  // ==================== 拖拽命中检测与指针事件生命周期 ====================
+  // ==================== 拖拽命中检测与指针事件生命周期（快照缓存 + RAF 合帧，0 强制同步重排） ====================
+  const splitDropCacheRef = useRef<{
+    zones: Array<{ bucket: YearBucket; left: number; right: number; top: number; bottom: number }>;
+    cardsByBucket: Map<
+      YearBucket,
+      Array<{ cardId: string; left: number; right: number; top: number; bottom: number }>
+    >;
+  } | null>(null);
+
+  const captureSplitDropCache = useCallback(() => {
+    if (typeof document === 'undefined') {
+      splitDropCacheRef.current = null;
+      return;
+    }
+    const zones: Array<{
+      bucket: YearBucket;
+      left: number;
+      right: number;
+      top: number;
+      bottom: number;
+    }> = [];
+    const cardsByBucket = new Map<
+      YearBucket,
+      Array<{ cardId: string; left: number; right: number; top: number; bottom: number }>
+    >();
+
+    document.querySelectorAll<HTMLElement>('[data-split-drop-bucket]').forEach((el) => {
+      const raw = Number(el.dataset.splitDropBucket);
+      if (raw !== 0 && raw !== 1 && raw !== 2 && raw !== 3) return;
+      const r = el.getBoundingClientRect();
+      zones.push({ bucket: raw, left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+
+      const cards: Array<{
+        cardId: string;
+        left: number;
+        right: number;
+        top: number;
+        bottom: number;
+      }> = [];
+      el.querySelectorAll<HTMLElement>('[data-split-card-id]').forEach((cardEl) => {
+        const cid = cardEl.dataset.splitCardId;
+        if (!cid) return;
+        const cr = cardEl.getBoundingClientRect();
+        cards.push({
+          cardId: cid,
+          left: cr.left,
+          right: cr.right,
+          top: cr.top,
+          bottom: cr.bottom,
+        });
+      });
+      cardsByBucket.set(raw, cards);
+    });
+
+    splitDropCacheRef.current = { zones, cardsByBucket };
+  }, []);
+
   const resolveSplitDropTarget = useCallback(
     (
       clientX: number,
@@ -914,25 +978,22 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
       draggedCardId: string,
       sourceBucket: YearBucket,
     ): SplitDropTarget | null => {
-      if (typeof document === 'undefined') return null;
-      const zones = document.querySelectorAll<HTMLElement>('[data-split-drop-bucket]');
-      let matchedBucket: YearBucket | null = null;
-      let matchedZoneEl: HTMLElement | null = null;
+      if (!splitDropCacheRef.current) {
+        captureSplitDropCache();
+      }
+      const cache = splitDropCacheRef.current;
+      if (!cache) return null;
 
-      zones.forEach((el) => {
-        if (matchedBucket !== null) return;
-        const r = el.getBoundingClientRect();
-        if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
-          const raw = Number(el.dataset.splitDropBucket);
-          if (raw === 0 || raw === 1 || raw === 2 || raw === 3) {
-            matchedBucket = raw;
-            matchedZoneEl = el;
-          }
+      let matchedBucket: YearBucket | null = null;
+      for (const z of cache.zones) {
+        if (clientX >= z.left && clientX <= z.right && clientY >= z.top && clientY <= z.bottom) {
+          matchedBucket = z.bucket;
+          break;
         }
-      });
+      }
 
       if (matchedBucket === null) return null;
-      const targetBucket = matchedBucket as YearBucket;
+      const targetBucket = matchedBucket;
       if (targetBucket === sourceBucket) {
         return { bucket: targetBucket, canDrop: false, isFull: false, swapTargetCardId: null };
       }
@@ -948,20 +1009,16 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
         return { bucket: targetBucket, canDrop: true, isFull: false, swapTargetCardId: null };
       }
 
-      // 目标列已满 3 张：检测是否悬停在某张具体卡牌上以支持直接互换
+      // 目标列已满：直接查缓存的卡面矩形以支持原地互换（0 DOM 测量）
       let swapId: string | null = null;
-      const cardEls = (matchedZoneEl as HTMLElement | null)?.querySelectorAll<HTMLElement>(
-        '[data-split-card-id]',
-      );
-      cardEls?.forEach((cardEl) => {
-        if (swapId !== null) return;
-        const cid = cardEl.dataset.splitCardId;
-        if (!cid || cid === draggedCardId || currAssign[cid] !== targetBucket) return;
-        const r = cardEl.getBoundingClientRect();
-        if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
-          swapId = cid;
+      const cards = cache.cardsByBucket.get(targetBucket) ?? [];
+      for (const c of cards) {
+        if (c.cardId === draggedCardId || currAssign[c.cardId] !== targetBucket) continue;
+        if (clientX >= c.left && clientX <= c.right && clientY >= c.top && clientY <= c.bottom) {
+          swapId = c.cardId;
+          break;
         }
-      });
+      }
 
       return {
         bucket: targetBucket,
@@ -970,7 +1027,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
         swapTargetCardId: swapId,
       };
     },
-    [splitSize],
+    [splitSize, captureSplitDropCache],
   );
 
   const handleSplitCardPointerDown = useCallback(
@@ -1017,20 +1074,72 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
   useEffect(() => {
     if (state.phase !== 'PRELUDE_SPLIT' || mySubmitted || isBotTurn) return;
 
+    let moveRafId: number | null = null;
+    let latestMoveX = 0;
+    let latestMoveY = 0;
+
+    const invalidateSplitCache = () => {
+      splitDropCacheRef.current = null;
+    };
+
     const cleanupDragChrome = () => {
+      if (moveRafId !== null) {
+        window.cancelAnimationFrame(moveRafId);
+        moveRafId = null;
+      }
+      splitDropCacheRef.current = null;
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
+    };
+
+    const flushSplitDragFrame = () => {
+      moveRafId = null;
+      const pending = pendingDragRef.current;
+      const pos = dragPosRef.current;
+      if (!pending || !pos) return;
+
+      const dx = latestMoveX - pos.lastX;
+      pos.lastX = latestMoveX;
+      pos.left = latestMoveX - pending.offsetX;
+      pos.top = latestMoveY - pending.offsetY;
+      pos.tilt = Math.max(-10, Math.min(10, pos.tilt * 0.72 + dx * 0.55));
+
+      const nextTarget = resolveSplitDropTarget(
+        latestMoveX,
+        latestMoveY,
+        pending.card.instanceId,
+        pending.sourceBucket,
+      );
+
+      if (dragGhostRef.current) {
+        dragGhostRef.current.style.transform = `translate3d(${pos.left.toFixed(1)}px, ${pos.top.toFixed(1)}px, 0) scale(1.06) rotateZ(${pos.tilt.toFixed(2)}deg)`;
+      }
+
+      const prevTarget = hoverDropTargetRef.current;
+      if (
+        prevTarget?.bucket !== nextTarget?.bucket ||
+        prevTarget?.canDrop !== nextTarget?.canDrop ||
+        prevTarget?.isFull !== nextTarget?.isFull ||
+        prevTarget?.swapTargetCardId !== nextTarget?.swapTargetCardId
+      ) {
+        hoverDropTargetRef.current = nextTarget;
+        setHoverDropTarget(nextTarget);
+      }
     };
 
     const onPointerMove = (e: PointerEvent) => {
       const pending = pendingDragRef.current;
       if (!pending || e.pointerId !== pending.pointerId) return;
 
-      const dist = Math.hypot(e.clientX - pending.startX, e.clientY - pending.startY);
+      latestMoveX = e.clientX;
+      latestMoveY = e.clientY;
+
       if (!dragPosRef.current) {
+        const dist = Math.hypot(e.clientX - pending.startX, e.clientY - pending.startY);
         if (dist < DRAG_ACTIVATION_PX) return;
 
-        // 超过拖拽阈值：正式起拖
+        // 超过拖拽阈值：一次性采集投放区快照再起拖（稳态拖拽期 0 次 DOM 测量）
+        captureSplitDropCache();
         const left = e.clientX - pending.offsetX;
         const top = e.clientY - pending.offsetY;
         dragPosRef.current = {
@@ -1055,32 +1164,8 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
         });
       }
 
-      const pos = dragPosRef.current;
-      const dx = e.clientX - pos.lastX;
-      pos.lastX = e.clientX;
-      pos.left = e.clientX - pending.offsetX;
-      pos.top = e.clientY - pending.offsetY;
-      pos.tilt = Math.max(-10, Math.min(10, pos.tilt * 0.72 + dx * 0.55));
-
-      if (dragGhostRef.current) {
-        dragGhostRef.current.style.transform = `translate3d(${pos.left.toFixed(1)}px, ${pos.top.toFixed(1)}px, 0) scale(1.06) rotateZ(${pos.tilt.toFixed(2)}deg)`;
-      }
-
-      const nextTarget = resolveSplitDropTarget(
-        e.clientX,
-        e.clientY,
-        pending.card.instanceId,
-        pending.sourceBucket,
-      );
-      const prevTarget = hoverDropTargetRef.current;
-      if (
-        prevTarget?.bucket !== nextTarget?.bucket ||
-        prevTarget?.canDrop !== nextTarget?.canDrop ||
-        prevTarget?.isFull !== nextTarget?.isFull ||
-        prevTarget?.swapTargetCardId !== nextTarget?.swapTargetCardId
-      ) {
-        hoverDropTargetRef.current = nextTarget;
-        setHoverDropTarget(nextTarget);
+      if (moveRafId === null) {
+        moveRafId = window.requestAnimationFrame(flushSplitDragFrame);
       }
     };
 
@@ -1116,8 +1201,8 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
       }, 90);
 
       const releaseRect: SimpleRect = {
-        left: pos.left,
-        top: pos.top,
+        left: e.clientX - pending.offsetX,
+        top: e.clientY - pending.offsetY,
         width: pos.width,
         height: pos.height,
       };
@@ -1165,14 +1250,19 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
     const onPointerUp = (e: PointerEvent) => finishDrag(e, false);
     const onPointerCancel = (e: PointerEvent) => finishDrag(e, true);
 
+    const scroller = scrollContainerRef.current;
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('resize', invalidateSplitCache, { passive: true });
+    scroller?.addEventListener('scroll', invalidateSplitCache, { passive: true });
     return () => {
       cleanupDragChrome();
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('resize', invalidateSplitCache);
+      scroller?.removeEventListener('scroll', invalidateSplitCache);
     };
   }, [
     state.phase,
@@ -1181,6 +1271,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
     soundEnabled,
     splitSize,
     setHoveredCard,
+    captureSplitDropCache,
     resolveSplitDropTarget,
     applySplitAssignmentsWithFlight,
     scheduleTimer,
@@ -1296,6 +1387,56 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
     ],
   );
 
+  const draftDropCacheRef = useRef<{
+    pool: { left: number; right: number; top: number; bottom: number } | null;
+    pack: { left: number; right: number; top: number; bottom: number } | null;
+    stagedCards: Array<{
+      cardId: string;
+      left: number;
+      right: number;
+      top: number;
+      bottom: number;
+    }>;
+  } | null>(null);
+
+  const captureDraftDropCache = useCallback(() => {
+    if (typeof document === 'undefined') {
+      draftDropCacheRef.current = null;
+      return;
+    }
+    const poolEl = document.querySelector<HTMLElement>('[data-draft-drop-zone="pool"]');
+    const packEl = document.querySelector<HTMLElement>('[data-draft-drop-zone="pack"]');
+    const toBox = (el: HTMLElement | null) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+    };
+    const stagedCards: Array<{
+      cardId: string;
+      left: number;
+      right: number;
+      top: number;
+      bottom: number;
+    }> = [];
+    poolEl?.querySelectorAll<HTMLElement>('[data-draft-staged-card-id]').forEach((cardEl) => {
+      const cid = cardEl.dataset.draftStagedCardId;
+      if (!cid) return;
+      const cr = cardEl.getBoundingClientRect();
+      stagedCards.push({
+        cardId: cid,
+        left: cr.left,
+        right: cr.right,
+        top: cr.top,
+        bottom: cr.bottom,
+      });
+    });
+    draftDropCacheRef.current = {
+      pool: toBox(poolEl),
+      pack: toBox(packEl),
+      stagedCards,
+    };
+  }, []);
+
   const resolveDraftDropTarget = useCallback(
     (
       clientX: number,
@@ -1303,22 +1444,26 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
       draggedCardId: string,
       sourceZone: DraftZone,
     ): DraftDropTarget | null => {
-      if (typeof document === 'undefined') return null;
+      if (!draftDropCacheRef.current) {
+        captureDraftDropCache();
+      }
+      const cache = draftDropCacheRef.current;
+      if (!cache) return null;
+
+      const isInsideBox = (
+        box: { left: number; right: number; top: number; bottom: number } | null,
+      ) =>
+        box !== null &&
+        clientX >= box.left &&
+        clientX <= box.right &&
+        clientY >= box.top &&
+        clientY <= box.bottom;
 
       // 优先检测位于视觉顶层的「已选牌库」(sticky bottom)，再检测「待选卡池」，避免重叠边缘误判
-      const poolEl = document.querySelector<HTMLElement>('[data-draft-drop-zone="pool"]');
-      const packEl = document.querySelector<HTMLElement>('[data-draft-drop-zone="pack"]');
-
-      const isInside = (el: HTMLElement | null) => {
-        if (!el) return false;
-        const r = el.getBoundingClientRect();
-        return clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom;
-      };
-
       let matchedZone: DraftZone | null = null;
-      if (isInside(poolEl)) {
+      if (isInsideBox(cache.pool)) {
         matchedZone = 'pool';
-      } else if (isInside(packEl)) {
+      } else if (isInsideBox(cache.pack)) {
         matchedZone = 'pack';
       }
 
@@ -1343,23 +1488,20 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
         };
       }
 
-      // 通用多选模式（如 EK_01 18 选 9）：未满直接放入，已满时悬停在某张已选卡面可原地替换
+      // 通用多选模式（如 EK_01 18 选 9）：未满直接放入，已满时查缓存卡面矩形支持原地替换（0 DOM 测量）
       const currSelected = selectedMultiIdsRef.current;
       if (currSelected.length < multiSelectTargetCount) {
         return { zone: 'pool', canDrop: true, isFull: false, swapTargetCardId: null };
       }
 
       let swapId: string | null = null;
-      const stagedEls = poolEl?.querySelectorAll<HTMLElement>('[data-draft-staged-card-id]');
-      stagedEls?.forEach((cardEl) => {
-        if (swapId !== null) return;
-        const cid = cardEl.dataset.draftStagedCardId;
-        if (!cid || cid === draggedCardId || !currSelected.includes(cid)) return;
-        const r = cardEl.getBoundingClientRect();
-        if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
-          swapId = cid;
+      for (const c of cache.stagedCards) {
+        if (c.cardId === draggedCardId || !currSelected.includes(c.cardId)) continue;
+        if (clientX >= c.left && clientX <= c.right && clientY >= c.top && clientY <= c.bottom) {
+          swapId = c.cardId;
+          break;
         }
-      });
+      }
 
       return {
         zone: 'pool',
@@ -1368,7 +1510,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
         swapTargetCardId: swapId,
       };
     },
-    [isMultiSelectMode, multiSelectTargetCount],
+    [isMultiSelectMode, multiSelectTargetCount, captureDraftDropCache],
   );
 
   const handleDraftCardPointerDown = useCallback(
@@ -1425,19 +1567,71 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
   useEffect(() => {
     if (!canDragDraft) return;
 
+    let draftMoveRafId: number | null = null;
+    let latestDraftX = 0;
+    let latestDraftY = 0;
+
+    const invalidateDraftCache = () => {
+      draftDropCacheRef.current = null;
+    };
+
     const cleanupDragChrome = () => {
+      if (draftMoveRafId !== null) {
+        window.cancelAnimationFrame(draftMoveRafId);
+        draftMoveRafId = null;
+      }
+      draftDropCacheRef.current = null;
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
+    };
+
+    const flushDraftDragFrame = () => {
+      draftMoveRafId = null;
+      const pending = pendingDraftDragRef.current;
+      const pos = draftDragPosRef.current;
+      if (!pending || !pos) return;
+
+      const dx = latestDraftX - pos.lastX;
+      pos.lastX = latestDraftX;
+      pos.left = latestDraftX - pending.offsetX;
+      pos.top = latestDraftY - pending.offsetY;
+      pos.tilt = Math.max(-10, Math.min(10, pos.tilt * 0.72 + dx * 0.55));
+
+      const nextTarget = resolveDraftDropTarget(
+        latestDraftX,
+        latestDraftY,
+        pending.card.instanceId,
+        pending.sourceZone,
+      );
+
+      if (draftDragGhostRef.current) {
+        draftDragGhostRef.current.style.transform = `translate3d(${pos.left.toFixed(1)}px, ${pos.top.toFixed(1)}px, 0) scale(1.05) rotateZ(${pos.tilt.toFixed(2)}deg)`;
+      }
+
+      const prevTarget = hoverDraftDropTargetRef.current;
+      if (
+        prevTarget?.zone !== nextTarget?.zone ||
+        prevTarget?.canDrop !== nextTarget?.canDrop ||
+        prevTarget?.isFull !== nextTarget?.isFull ||
+        prevTarget?.swapTargetCardId !== nextTarget?.swapTargetCardId
+      ) {
+        hoverDraftDropTargetRef.current = nextTarget;
+        setHoverDraftDropTarget(nextTarget);
+      }
     };
 
     const onPointerMove = (e: PointerEvent) => {
       const pending = pendingDraftDragRef.current;
       if (!pending || e.pointerId !== pending.pointerId) return;
 
-      const dist = Math.hypot(e.clientX - pending.startX, e.clientY - pending.startY);
+      latestDraftX = e.clientX;
+      latestDraftY = e.clientY;
+
       if (!draftDragPosRef.current) {
+        const dist = Math.hypot(e.clientX - pending.startX, e.clientY - pending.startY);
         if (dist < DRAG_ACTIVATION_PX) return;
 
+        captureDraftDropCache();
         const left = e.clientX - pending.offsetX;
         const top = e.clientY - pending.offsetY;
         draftDragPosRef.current = {
@@ -1462,32 +1656,8 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
         });
       }
 
-      const pos = draftDragPosRef.current;
-      const dx = e.clientX - pos.lastX;
-      pos.lastX = e.clientX;
-      pos.left = e.clientX - pending.offsetX;
-      pos.top = e.clientY - pending.offsetY;
-      pos.tilt = Math.max(-10, Math.min(10, pos.tilt * 0.72 + dx * 0.55));
-
-      if (draftDragGhostRef.current) {
-        draftDragGhostRef.current.style.transform = `translate3d(${pos.left.toFixed(1)}px, ${pos.top.toFixed(1)}px, 0) scale(1.05) rotateZ(${pos.tilt.toFixed(2)}deg)`;
-      }
-
-      const nextTarget = resolveDraftDropTarget(
-        e.clientX,
-        e.clientY,
-        pending.card.instanceId,
-        pending.sourceZone,
-      );
-      const prevTarget = hoverDraftDropTargetRef.current;
-      if (
-        prevTarget?.zone !== nextTarget?.zone ||
-        prevTarget?.canDrop !== nextTarget?.canDrop ||
-        prevTarget?.isFull !== nextTarget?.isFull ||
-        prevTarget?.swapTargetCardId !== nextTarget?.swapTargetCardId
-      ) {
-        hoverDraftDropTargetRef.current = nextTarget;
-        setHoverDraftDropTarget(nextTarget);
+      if (draftMoveRafId === null) {
+        draftMoveRafId = window.requestAnimationFrame(flushDraftDragFrame);
       }
     };
 
@@ -1519,8 +1689,8 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
       }, 90);
 
       const releaseRect: SimpleRect = {
-        left: pos.left,
-        top: pos.top,
+        left: e.clientX - pending.offsetX,
+        top: e.clientY - pending.offsetY,
         width: pos.width,
         height: pos.height,
       };
@@ -1635,14 +1805,19 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
     const onPointerUp = (e: PointerEvent) => finishDrag(e, false);
     const onPointerCancel = (e: PointerEvent) => finishDrag(e, true);
 
+    const scroller = scrollContainerRef.current;
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('resize', invalidateDraftCache, { passive: true });
+    scroller?.addEventListener('scroll', invalidateDraftCache, { passive: true });
     return () => {
       cleanupDragChrome();
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('resize', invalidateDraftCache);
+      scroller?.removeEventListener('scroll', invalidateDraftCache);
     };
   }, [
     canDragDraft,
@@ -1651,6 +1826,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
     currentPack,
     soundEnabled,
     setHoveredCard,
+    captureDraftDropCache,
     resolveDraftDropTarget,
     measureDraftCardRect,
     spawnDraftStageFlights,
@@ -2221,7 +2397,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
                           <CheckCircle2 className="w-3.5 h-3.5" />
                         ) : p.id === viewerPlayerId && !isDraftInputBlocked ? (
                           <span className="relative flex h-2 w-2">
-                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-85" />
+                            <span className="hidden" />
                             <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-300" />
                           </span>
                         ) : null}
@@ -2285,7 +2461,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
                 >
                   <BellRing className="w-5 h-5" />
                   <span className="absolute -top-1 -right-1 flex h-3 w-3">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-85" />
+                    <span className="hidden" />
                     <span className="relative inline-flex rounded-full h-3 w-3 bg-amber-300 ring-2 ring-slate-950" />
                   </span>
                 </div>
@@ -2299,7 +2475,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
                       {draftTurnPrompt.roundTag}
                     </span>
                     {draftTurnPrompt.isUrgentMyTurn ? (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-black bg-gradient-to-r from-orange-400 to-amber-300 text-slate-950 shadow-md animate-pulse">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-black bg-gradient-to-r from-orange-400 to-amber-300 text-slate-950 shadow-md">
                         其余 {draftTurnPrompt.otherPlayersCount} 位玩家已全部锁定 · 正在等你！
                       </span>
                     ) : (
@@ -2346,7 +2522,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
                       : isDiscardStep
                         ? '请在下方选 1 张弃牌'
                         : '请在下方选择 1 张卡牌'}
-                    <ArrowDown className="w-4 h-4 text-amber-300 animate-bounce" />
+                    <ArrowDown className="w-4 h-4 text-amber-300" />
                   </span>
                 )}
               </div>
@@ -2581,7 +2757,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
         {/* 下方已选牌库抽屉 + 构成统计条（同时作为通用拖拽选卡/替换目标区；多牌滚动时吸底便于随时拖放） */}
         <div
           data-draft-drop-zone={!isDiscardStep ? 'pool' : undefined}
-          className={`sticky bottom-0 z-20 rounded-2xl border p-4 space-y-3 backdrop-blur-md shadow-[0_-10px_28px_rgba(2,6,23,0.45)] transition-all duration-200 ${
+          className={`sticky bottom-0 z-20 rounded-2xl border p-4 space-y-3 bg-slate-950/95 shadow-[0_-10px_28px_rgba(2,6,23,0.45)] transition-[border-color,background-color] duration-200 ${
             isPoolDropValid
               ? 'border-amber-300 ring-2 ring-amber-400/80 bg-amber-950/80 shadow-[0_0_28px_rgba(251,191,36,0.28)]'
               : isPoolDropFullBlocked
@@ -2875,7 +3051,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
             }}
           >
             <div
-              className="pointer-events-none absolute -inset-3 rounded-2xl"
+              className="pointer-events-none absolute -inset-4 rounded-2xl"
               style={{
                 background:
                   hoverDraftDropTarget?.zone === 'pool' && hoverDraftDropTarget.canDrop
@@ -2883,7 +3059,6 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
                     : hoverDraftDropTarget?.zone === 'pack' && hoverDraftDropTarget.canDrop
                       ? DRAG_AURA_BY_THEME.sky
                       : DRAG_AURA_BY_THEME.slate,
-                filter: 'blur(10px)',
               }}
             />
             <div className="relative rounded-xl shadow-[0_26px_54px_rgba(0,0,0,0.78)] ring-2 ring-amber-300/75">
@@ -3257,7 +3432,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
       {unassignedCards.length === 0 && activeDrag && activeDrag.sourceBucket !== 0 && (
         <div
           data-split-drop-bucket="0"
-          className={`fixed top-[72px] left-1/2 -translate-x-1/2 z-[60] px-6 py-3 rounded-2xl border-2 backdrop-blur-md text-xs font-extrabold transition-all duration-150 shadow-2xl ${
+          className={`fixed top-[72px] left-1/2 -translate-x-1/2 z-[60] px-6 py-3 rounded-2xl border-2 bg-slate-950/95 text-xs font-extrabold transition-[border-color,background-color] duration-150 shadow-2xl ${
             hoverDropTarget?.bucket === 0 && hoverDropTarget.canDrop
               ? 'border-slate-200 bg-slate-800/95 text-white scale-105 ring-2 ring-slate-200/70'
               : 'border-dashed border-slate-400/80 bg-slate-900/90 text-slate-200'
@@ -3464,13 +3639,12 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
           }}
         >
           <div
-            className="pointer-events-none absolute -inset-3 rounded-2xl"
+            className="pointer-events-none absolute -inset-4 rounded-2xl"
             style={{
               background:
                 hoverDropTarget && hoverDropTarget.canDrop
                   ? DRAG_AURA_BY_THEME[getBucketTheme(hoverDropTarget.bucket)]
                   : DRAG_AURA_BY_THEME[getBucketTheme(activeDrag.sourceBucket)],
-              filter: 'blur(10px)',
             }}
           />
           <div className="relative rounded-xl shadow-[0_26px_54px_rgba(0,0,0,0.78)] ring-2 ring-amber-300/75">

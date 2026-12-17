@@ -320,7 +320,6 @@ export const ActionTurnPrompt = memo(function ActionTurnPrompt({
                   <BellRing className="w-4.5 h-4.5" />
                 )}
                 <span className="absolute -top-1 -right-1 flex h-2.5 w-2.5">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-90" />
                   <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-300 ring-2 ring-slate-950" />
                 </span>
               </div>
@@ -332,12 +331,12 @@ export const ActionTurnPrompt = memo(function ActionTurnPrompt({
                   </h2>
 
                   {prompt.isMyCrossTurnInterrupt ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-gradient-to-r from-orange-400 to-amber-300 text-slate-950 shadow-md animate-pulse">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-gradient-to-r from-orange-400 to-amber-300 text-slate-950 shadow-md">
                       <Sparkles className="w-3 h-3" />
                       强制响应
                     </span>
                   ) : prompt.isLastActorInRound ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-gradient-to-r from-orange-400 to-amber-300 text-slate-950 shadow-md animate-pulse">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-gradient-to-r from-orange-400 to-amber-300 text-slate-950 shadow-md">
                       <Clock className="w-3 h-3" />
                       末位行动 · 结束后推进时间骰
                     </span>

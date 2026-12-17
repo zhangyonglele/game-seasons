@@ -22,7 +22,7 @@ export function OnlineChatDrawer({ open, onClose, messages, onSend, roomCode }: 
   };
 
   return (
-    <div className="fixed right-3 bottom-3 top-14 w-80 z-40 rounded-2xl border border-slate-700/90 bg-slate-950/95 backdrop-blur-xl shadow-2xl flex flex-col overflow-hidden">
+    <div className="fixed right-3 bottom-3 top-14 w-80 z-40 rounded-2xl border border-slate-700/90 bg-slate-950/97 shadow-2xl flex flex-col overflow-hidden">
       <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
         <div className="flex items-center gap-2 text-xs font-bold text-white">
           <MessageSquare className="w-4 h-4 text-sky-400" />

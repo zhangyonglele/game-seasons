@@ -95,7 +95,7 @@ export function HomeShowcasePanel({
   return (
     <section
       aria-label="规则与模式简介"
-      className="w-full rounded-3xl border border-slate-800/80 bg-slate-900/55 backdrop-blur-xl shadow-2xl shadow-black/40 overflow-hidden flex flex-col"
+      className="w-full rounded-3xl border border-slate-800/85 bg-slate-900/88 shadow-2xl shadow-black/45 overflow-hidden flex flex-col"
     >
       {/* 顶部标签栏 */}
       <div className="px-6 sm:px-8 pt-6 pb-4 border-b border-slate-800/70 flex items-center justify-between gap-4">

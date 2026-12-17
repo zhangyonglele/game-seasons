@@ -382,7 +382,7 @@ export function PeekableModal({
           bottom: `${276 + dockStackIndex * 76}px`,
           transform: minimized && isDraggingDock ? `translateX(${dockDragX}px)` : undefined,
         }}
-        className={`fixed right-0 z-[44] flex items-stretch rounded-l-2xl border-y-2 border-l-2 backdrop-blur-xl shadow-[-10px_8px_32px_rgba(0,0,0,0.72)] select-none ${styles.dock} ${
+        className={`fixed right-0 z-[44] flex items-stretch rounded-l-2xl border-y-2 border-l-2 bg-slate-950/95 shadow-[-10px_8px_32px_rgba(0,0,0,0.72)] select-none ${styles.dock} ${
           isDraggingDock
             ? 'transition-none'
             : 'transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
@@ -407,7 +407,7 @@ export function PeekableModal({
 
           <div className="min-w-0 max-w-[196px]">
             <div className="flex items-center gap-1.5">
-              <span className={`w-1.5 h-1.5 rounded-full animate-pulse shrink-0 ${styles.dot}`} />
+              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${styles.dot}`} />
               <span
                 className={`text-[10px] font-bold tracking-wider truncate ${styles.badge}`}
               >

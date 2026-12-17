@@ -41,21 +41,33 @@ export function useTutorialTargetRect(targetId: TutorialTargetId | null, depKey:
     const measure = () => {
       const el = document.querySelector(`[data-tutorial-target="${targetId}"]`);
       if (!el) {
-        setRect(null);
+        setRect((prev) => (prev === null ? prev : null));
         return;
       }
       const r = el.getBoundingClientRect();
       if (r.width === 0 && r.height === 0) {
-        setRect(null);
+        setRect((prev) => (prev === null ? prev : null));
         return;
       }
-      setRect({ top: r.top, left: r.left, width: r.width, height: r.height });
+      const nextTop = Math.round(r.top);
+      const nextLeft = Math.round(r.left);
+      const nextWidth = Math.round(r.width);
+      const nextHeight = Math.round(r.height);
+      setRect((prev) =>
+        prev &&
+        prev.top === nextTop &&
+        prev.left === nextLeft &&
+        prev.width === nextWidth &&
+        prev.height === nextHeight
+          ? prev
+          : { top: nextTop, left: nextLeft, width: nextWidth, height: nextHeight },
+      );
     };
 
     measure();
     const raf = window.requestAnimationFrame(measure);
-    window.addEventListener('resize', measure);
-    const interval = window.setInterval(measure, 350);
+    window.addEventListener('resize', measure, { passive: true });
+    const interval = window.setInterval(measure, 500);
 
     return () => {
       window.cancelAnimationFrame(raf);
@@ -83,7 +95,7 @@ export function CoachHighlightRing({
   const pad = 6;
   return (
     <div
-      className="fixed z-[25] pointer-events-none rounded-2xl border-2 border-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.65)] transition-all duration-200 animate-pulse"
+      className="fixed z-[25] pointer-events-none rounded-2xl border-2 border-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.65)] transition-[top,left,width,height] duration-200"
       style={{
         top: Math.max(4, rect.top - pad),
         left: Math.max(4, rect.left - pad),
@@ -242,7 +254,7 @@ export function TutorialSpotlightOverlay({
           />
         </div>
       ) : (
-        <div className="fixed inset-0 z-[18] bg-slate-950/60 backdrop-blur-[2px] pointer-events-none" />
+        <div className="fixed inset-0 z-[18] bg-slate-950/65 pointer-events-none" />
       )}
 
       {/* 教学引导浮卡 */}
@@ -259,7 +271,7 @@ export function TutorialSpotlightOverlay({
       ) : (
         <div
           style={cardStyle}
-          className="fixed z-[28] pointer-events-auto rounded-2xl border-2 border-amber-400/70 bg-slate-900/96 backdrop-blur-xl shadow-2xl shadow-black/70 overflow-hidden"
+          className="fixed z-[28] pointer-events-auto rounded-2xl border-2 border-amber-400/70 bg-slate-900/98 shadow-2xl shadow-black/70 overflow-hidden"
         >
           {/* 顶部进度条 */}
           <div className="h-1 bg-slate-800">
@@ -316,7 +328,7 @@ export function TutorialSpotlightOverlay({
             {/* 实操任务条 */}
             {step.mode === 'action' && (
               <div className="rounded-xl px-3 py-2 bg-emerald-500/15 border border-emerald-400/45 text-emerald-200 text-xs font-semibold flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-emerald-300 shrink-0 animate-pulse" />
+                <Sparkles className="w-4 h-4 text-emerald-300 shrink-0" />
                 <span>
                   {isWaitingRollInPickStep
                     ? '先点击或按住中央掷骰池，将本轮冬季季节骰掷入池中！'

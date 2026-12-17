@@ -78,16 +78,40 @@ export function HomeSetupScreen() {
     <div className="relative min-h-full w-full overflow-x-hidden bg-[#060913] text-slate-100">
       {/* 氛围背景层：四季微光与星盘纹饰 */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
-        {/* 四季柔和光晕 */}
-        <div className="absolute -top-32 -left-24 w-[36rem] h-[36rem] rounded-full bg-sky-500/10 blur-[130px]" />
-        <div className="absolute top-1/4 right-[-8rem] w-[38rem] h-[38rem] rounded-full bg-amber-500/10 blur-[140px]" />
-        <div className="absolute -bottom-40 left-1/3 w-[32rem] h-[32rem] rounded-full bg-emerald-500/8 blur-[130px]" />
-        <div className="absolute bottom-[-8rem] right-1/4 w-[28rem] h-[28rem] rounded-full bg-rose-500/8 blur-[120px]" />
+        {/* 四季柔和光晕（纯径向渐变，替代高功耗大半径 blur-[140px] 高斯模糊层） */}
+        <div
+          className="absolute -top-32 -left-24 w-[44rem] h-[44rem] rounded-full"
+          style={{
+            background:
+              'radial-gradient(circle, rgba(14, 165, 233, 0.14) 0%, rgba(14, 165, 233, 0) 68%)',
+          }}
+        />
+        <div
+          className="absolute top-1/4 right-[-8rem] w-[46rem] h-[46rem] rounded-full"
+          style={{
+            background:
+              'radial-gradient(circle, rgba(245, 158, 11, 0.13) 0%, rgba(245, 158, 11, 0) 68%)',
+          }}
+        />
+        <div
+          className="absolute -bottom-40 left-1/3 w-[40rem] h-[40rem] rounded-full"
+          style={{
+            background:
+              'radial-gradient(circle, rgba(16, 185, 129, 0.11) 0%, rgba(16, 185, 129, 0) 68%)',
+          }}
+        />
+        <div
+          className="absolute bottom-[-8rem] right-1/4 w-[36rem] h-[36rem] rounded-full"
+          style={{
+            background:
+              'radial-gradient(circle, rgba(244, 63, 94, 0.11) 0%, rgba(244, 63, 94, 0) 68%)',
+          }}
+        />
 
-        {/* 低透明度四季星盘几何纹样 */}
+        {/* 低透明度四季星盘几何纹样（静止展示，首页零 GPU 空转） */}
         <svg
           viewBox="0 0 800 800"
-          className="absolute -right-40 top-1/2 -translate-y-1/2 w-[760px] h-[760px] text-amber-200/[0.045] animate-[spin_140s_linear_infinite]"
+          className="absolute -right-40 top-1/2 -translate-y-1/2 w-[760px] h-[760px] text-amber-200/[0.045]"
           fill="none"
         >
           <circle cx="400" cy="400" r="360" stroke="currentColor" strokeWidth="1" />

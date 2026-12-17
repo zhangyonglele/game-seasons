@@ -167,8 +167,8 @@ export const DiceArenaDock = memo(function DiceArenaDock({
     state.board.pendingGameEndAfterRound,
   ]);
 
-  // 支持向左滑动停靠条快捷展开骰池
-  const [dragX, setDragX] = useState(0);
+  // 支持向左滑动停靠条快捷展开骰池（拖动期直控 DOM transform，0 次 React 逐像素重渲染）
+  const asideRef = useRef<HTMLElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const swipedRef = useRef(false);
 
@@ -196,17 +196,21 @@ export const DiceArenaDock = memo(function DiceArenaDock({
           }
         }
         latestDx = Math.min(0, Math.max(-120, dx));
-        setDragX(latestDx);
+        if (asideRef.current) {
+          asideRef.current.style.transform = `translate3d(${latestDx}px, 0, 0)`;
+        }
       };
 
       const onUp = () => {
         cleanup();
         if (dragging) {
           swipedRef.current = true;
+          if (asideRef.current) {
+            asideRef.current.style.transform = '';
+          }
           if (Math.abs(latestDx) >= DOCK_SWIPE_OPEN_THRESHOLD) {
             onExpand();
           }
-          setDragX(0);
           setIsDragging(false);
         }
       };
@@ -226,18 +230,14 @@ export const DiceArenaDock = memo(function DiceArenaDock({
 
   return (
     <aside
+      ref={asideRef}
       aria-label="已收起的季节骰池"
       data-tutorial-target={active ? 'dice-stage' : undefined}
       onPointerDown={handleDockPointerDown}
-      style={
-        active && isDragging
-          ? { transform: `translateX(${dragX}px)` }
-          : undefined
-      }
       className={`shrink-0 h-full py-2.5 pr-2.5 flex flex-col select-none ${
         isDragging
           ? 'transition-none'
-          : 'transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
+          : 'transition-[width,opacity,transform,padding] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
       } ${
         active
           ? 'w-[244px] xl:w-[266px] opacity-100 translate-x-0 pointer-events-auto'

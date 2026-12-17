@@ -117,7 +117,7 @@ export function WaitingTableView({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-[1.55fr_0.95fr] gap-5 items-start">
       {/* 左侧：具象化四季备战牌桌 */}
-      <div className="rounded-3xl border border-slate-700/80 bg-slate-900/85 backdrop-blur-xl shadow-2xl overflow-hidden">
+      <div className="rounded-3xl border border-slate-700/80 bg-slate-900/94 shadow-2xl overflow-hidden">
         {/* 牌桌顶栏 */}
         <div className="px-5 py-4 bg-gradient-to-r from-amber-950/35 via-slate-900/95 to-indigo-950/35 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
@@ -487,7 +487,7 @@ export function WaitingTableView({
       </div>
 
       {/* 右侧：房间聊天 + 大厅在线法师切换 */}
-      <div className="rounded-3xl border border-slate-700/80 bg-slate-900/85 backdrop-blur-xl shadow-2xl flex flex-col h-[520px] overflow-hidden">
+      <div className="rounded-3xl border border-slate-700/80 bg-slate-900/94 shadow-2xl flex flex-col h-[520px] overflow-hidden">
         <div className="px-4 pt-3 pb-2 border-b border-slate-800 flex items-center gap-2">
           <button
             type="button"

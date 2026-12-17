@@ -224,7 +224,7 @@ export function TimeDieAdvancePreview({
     <div
       onMouseEnter={() => setHoverPaused(true)}
       onMouseLeave={() => setHoverPaused(false)}
-      className="@container w-full h-full rounded-2xl border border-rose-400/45 bg-slate-950/88 backdrop-blur-md shadow-[0_14px_38px_rgba(0,0,0,0.6)] p-3 @[640px]:p-4 flex flex-col justify-between gap-2.5 @[640px]:gap-3 text-left"
+      className="@container w-full h-full rounded-2xl border border-rose-400/45 bg-slate-950/95 shadow-[0_14px_38px_rgba(0,0,0,0.6)] p-3 @[640px]:p-4 flex flex-col justify-between gap-2.5 @[640px]:gap-3 text-left"
     >
       {/* 顶栏：推进起点 -> 终点摘要 + 关键里程碑预警徽章 */}
       <div className="flex flex-col @[640px]:flex-row @[640px]:flex-wrap @[640px]:items-center @[640px]:justify-between gap-2">
@@ -254,7 +254,7 @@ export function TimeDieAdvancePreview({
         {/* 策略预警标签 + 宽幅模式重播按钮 */}
         <div className="flex items-center gap-1.5">
           {preview.triggersGameEnd ? (
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-500/25 border border-rose-400 text-rose-100 text-[11px] font-extrabold animate-pulse">
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-500/25 border border-rose-400 text-rose-100 text-[11px] font-extrabold">
               <Flag className="w-3 h-3" />
               本轮末触发终局计分！
             </span>

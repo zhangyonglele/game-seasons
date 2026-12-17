@@ -61,7 +61,7 @@ export function SmartCoachBanner({ state, viewerId }: Props) {
 
   return (
     <div
-      className={`mb-3 rounded-2xl border backdrop-blur-md shadow-lg transition-all ${tone.border}`}
+      className={`mb-3 rounded-2xl border bg-slate-900/94 shadow-lg transition-[border-color,background-color] ${tone.border}`}
     >
       <div className="px-3.5 py-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">

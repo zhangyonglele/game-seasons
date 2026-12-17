@@ -38,35 +38,21 @@
 
 .card-actionable-glow {
   box-shadow:
-    0 0 0 2px rgba(251, 191, 36, 0.72),
-    0 0 14px rgba(251, 191, 36, 0.36);
-}
-
-.card-actionable-glow::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  box-shadow:
-    0 0 0 2px rgba(251, 191, 36, 0.98),
-    0 0 22px rgba(251, 191, 36, 0.65),
-    inset 0 0 0 1px rgba(253, 224, 71, 0.75);
-  animation: pulse-opacity-soft 2s ease-in-out infinite;
-  will-change: opacity;
+    0 0 0 2px rgba(251, 191, 36, 0.92),
+    0 0 18px rgba(251, 191, 36, 0.44),
+    inset 0 0 0 1px rgba(253, 224, 71, 0.55);
 }
 
 .dice-actionable-aura {
   box-shadow:
-    0 0 38px 8px rgba(253, 224, 71, 0.65),
+    0 0 32px 6px rgba(253, 224, 71, 0.52),
     0 0 0 2px rgba(254, 249, 195, 0.92),
-    inset 0 0 22px rgba(253, 224, 71, 0.34);
+    inset 0 0 18px rgba(253, 224, 71, 0.28);
   border: 1.5px solid rgba(254, 240, 138, 0.95);
-  animation: pulse-opacity-soft 1.9s ease-in-out infinite;
-  will-change: opacity;
+  animation: pulse-opacity-soft 1.6s ease-in-out 2;
 }
 
-/* 轮到玩家掷骰或选骰时，胡桃木丝绒骰池外框的零重绘呼吸金光 */
+/* 轮到玩家掷骰或选骰时，胡桃木丝绒骰池外框的有限次呼吸金光（提示完定格静态金辉，静止零空转） */
 .dice-tray-active-glow {
   position: relative;
 }
@@ -77,13 +63,12 @@
   border-radius: inherit;
   pointer-events: none;
   box-shadow:
-    0 0 0 2px rgba(253, 224, 71, 0.9),
-    0 0 36px 4px rgba(251, 191, 36, 0.44);
-  animation: pulse-opacity-soft 2s ease-in-out infinite;
-  will-change: opacity;
+    0 0 0 2px rgba(253, 224, 71, 0.88),
+    0 0 28px 3px rgba(251, 191, 36, 0.36);
+  animation: pulse-opacity-soft 1.6s ease-in-out 2;
 }
 
-/* 轮到玩家个人行动回合时，底部控制台顶边零重绘琥珀金光脉冲 */
+/* 轮到玩家个人行动回合时，底部控制台顶边琥珀金光（入场呼吸 2 次后定格静态金线，静止零空转） */
 .action-console-active-glow {
   position: relative;
 }
@@ -95,13 +80,12 @@
   pointer-events: none;
   background: linear-gradient(
     90deg,
-    rgba(251, 191, 36, 0.15) 0%,
+    rgba(251, 191, 36, 0.18) 0%,
     rgba(253, 224, 71, 0.95) 50%,
-    rgba(251, 191, 36, 0.15) 100%
+    rgba(251, 191, 36, 0.18) 100%
   );
-  box-shadow: 0 -2px 18px 2px rgba(251, 191, 36, 0.45);
-  animation: pulse-opacity-soft 2.1s ease-in-out infinite;
-  will-change: opacity;
+  box-shadow: 0 -2px 16px 2px rgba(251, 191, 36, 0.42);
+  animation: pulse-opacity-soft 1.6s ease-in-out 2;
 }
 
 /* ==================== 掷骰池与抽骰仪式动效 ==================== */
@@ -194,9 +178,8 @@
 .time-die-seal-pulse {
   box-shadow:
     0 0 0 4px rgba(253, 186, 116, 0.95),
-    0 0 46px rgba(244, 63, 94, 0.75);
-  animation: pulse-opacity-soft 1.2s ease-in-out infinite;
-  will-change: opacity;
+    0 0 38px rgba(244, 63, 94, 0.68);
+  animation: pulse-opacity-soft 1.1s ease-in-out 2;
 }
 
 @keyframes time-track-hop {
@@ -232,10 +215,9 @@
   border-radius: inherit;
   pointer-events: none;
   box-shadow:
-    0 0 0 3px rgba(253, 224, 71, 1),
-    0 0 20px rgba(251, 191, 36, 0.75);
-  animation: pulse-opacity-soft 1.5s ease-in-out infinite;
-  will-change: opacity;
+    0 0 0 3px rgba(253, 224, 71, 0.95),
+    0 0 18px rgba(251, 191, 36, 0.65);
+  animation: pulse-opacity-soft 1.2s ease-in-out 2;
 }
 
 /* ==================== 侧边竖装卡兜与抽牌落手特效 ==================== */
@@ -298,21 +280,21 @@
 @keyframes hand-card-popout {
   0% {
     transform: translateY(0px) scale(1);
-    filter: drop-shadow(0 8px 16px rgba(0, 0, 0, 0.45));
   }
   100% {
     transform: translateY(-14px) scale(1.16);
-    filter: drop-shadow(0 24px 36px rgba(0, 0, 0, 0.8));
   }
 }
 
 .hand-card-popout {
   transform-origin: center bottom;
+  border-radius: 0.75rem;
+  box-shadow: 0 22px 34px -6px rgba(0, 0, 0, 0.78);
   animation: hand-card-popout 170ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
   will-change: transform;
 }
 
-/* ==================== 悬浮弹窗侧边收纳呼吸光效 ==================== */
+/* ==================== 悬浮弹窗侧边收纳提示光效 ==================== */
 .modal-dock-pulse::after {
   content: '';
   position: absolute;
@@ -320,8 +302,7 @@
   border-radius: inherit;
   pointer-events: none;
   box-shadow: 0 0 18px 2px rgba(251, 191, 36, 0.42);
-  animation: pulse-opacity-soft 2.4s ease-in-out infinite;
-  will-change: opacity;
+  animation: pulse-opacity-soft 1.8s ease-in-out 2;
 }
 
 /* ==================== 奖励行动激活反馈与常驻光效 ==================== */
@@ -360,10 +341,9 @@
   border-radius: inherit;
   pointer-events: none;
   box-shadow:
-    0 0 0 2px rgba(240, 171, 252, 0.95),
-    0 0 24px rgba(232, 121, 249, 0.62);
-  animation: pulse-opacity-soft 2s ease-in-out infinite;
-  will-change: opacity;
+    0 0 0 2px rgba(240, 171, 252, 0.92),
+    0 0 20px rgba(232, 121, 249, 0.52);
+  animation: pulse-opacity-soft 1.6s ease-in-out 2;
 }
 
 @keyframes bonus-banner-enter {
@@ -755,16 +735,15 @@
 }
 
 .draft-turn-shimmer {
-  animation: draft-turn-shimmer 3.2s ease-in-out infinite;
-  will-change: transform;
+  animation: draft-turn-shimmer 2.4s ease-in-out 2 both;
 }
 
-/* 零重绘常驻行动提示横幅呼吸金光：静态外阴影 + 伪元素纯 opacity GPU 合成（避免 box-shadow 逐帧主线程重绘） */
+/* 零重绘行动提示横幅金光：入场呼吸 2 次后定格清晰静态金辉，静止思考期 0fps GPU 空转 */
 .draft-turn-beacon {
   position: relative;
   box-shadow:
-    0 0 0 1px rgba(251, 191, 36, 0.52),
-    0 0 24px rgba(251, 191, 36, 0.22);
+    0 0 0 1.5px rgba(253, 224, 71, 0.78),
+    0 0 24px rgba(251, 191, 36, 0.28);
 }
 
 .draft-turn-beacon::after {
@@ -775,9 +754,8 @@
   pointer-events: none;
   box-shadow:
     0 0 0 2px rgba(253, 224, 71, 0.85),
-    0 0 36px rgba(251, 191, 36, 0.42);
-  animation: pulse-opacity-soft 2.1s ease-in-out infinite;
-  will-change: opacity;
+    0 0 32px rgba(251, 191, 36, 0.38);
+  animation: pulse-opacity-soft 1.6s ease-in-out 2;
 }
 
 @keyframes prelude-split-card-enter {

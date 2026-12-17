@@ -49,6 +49,17 @@ export function Dice3DCanvas({
   const prevDieIdRef = useRef(die.id);
   const prevFaceIndexRef = useRef(die.currentFaceIndex);
   const prevRollKeyRef = useRef(rollKey);
+  const rectCacheRef = useRef<{ left: number; top: number; width: number; height: number } | null>(
+    null,
+  );
+
+  useEffect(() => {
+    const invalidate = () => {
+      rectCacheRef.current = null;
+    };
+    window.addEventListener('resize', invalidate, { passive: true });
+    return () => window.removeEventListener('resize', invalidate);
+  }, []);
 
   // 拖拽状态追踪（区分轻点选骰与拖动旋转）
   const pointerStateRef = useRef<{
@@ -116,6 +127,7 @@ export function Dice3DCanvas({
 
   // 同步尺寸变化
   useEffect(() => {
+    rectCacheRef.current = null;
     const handle = handleRef.current;
     if (!handle) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -194,13 +206,18 @@ export function Dice3DCanvas({
       return;
     }
 
-    // 未拖拽时提供轻微 3D 视差跟随，凸显立体感
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
+    // 未拖拽时提供轻微 3D 视差跟随（读取缓存矩形，避免 pointermove 频繁 DOM 布局查询）
+    const rect = rectCacheRef.current;
+    if (rect && rect.width > 0 && rect.height > 0) {
       const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       const ny = ((e.clientY - rect.top) / rect.height) * 2 - 1;
       handle.setHoverOffset(nx, ny);
     }
+  };
+
+  const handlePointerEnter = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    rectCacheRef.current = { left: r.left, top: r.top, width: r.width, height: r.height };
   };
 
   const finishPointer = (e: React.PointerEvent<HTMLCanvasElement>, cancelled: boolean) => {
@@ -237,6 +254,7 @@ export function Dice3DCanvas({
     <canvas
       ref={canvasRef}
       style={{ width: cssSize, height: cssSize, touchAction: draggable ? 'none' : 'auto' }}
+      onPointerEnter={handlePointerEnter}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={(e) => finishPointer(e, false)}

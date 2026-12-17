@@ -122,7 +122,7 @@ interface SinglePreludeFlightProps {
   onComplete: (flight: PreludeFlightItem) => void;
 }
 
-function SinglePreludeFlight({
+const SinglePreludeFlight = memo(function SinglePreludeFlight({
   flight,
   season,
   playerCount,
@@ -459,13 +459,12 @@ function SinglePreludeFlight({
           transformOrigin: 'center center',
         }}
       >
-        {/* 魔器/神仆或年份专属奥术光晕 */}
+        {/* 魔器/神仆或年份专属奥术光晕（纯径向渐变羽化，0 高斯模糊开销） */}
         <div
           ref={auraRef}
-          className="pointer-events-none absolute -inset-3 rounded-2xl opacity-0"
+          className="pointer-events-none absolute -inset-4 rounded-2xl opacity-0"
           style={{
             background: auraBg,
-            filter: 'blur(9px)',
           }}
         />
 
@@ -505,20 +504,19 @@ function SinglePreludeFlight({
           </div>
         </div>
 
-        {/* 翻面/起飞瞬间迸发的星辉流光 */}
+        {/* 翻面/起飞瞬间迸发的星辉流光（纯径向渐变羽化，0 高斯模糊开销） */}
         <div
           ref={glintRef}
-          className="pointer-events-none absolute -inset-3 rounded-2xl opacity-0"
+          className="pointer-events-none absolute -inset-4 rounded-2xl opacity-0"
           style={{
             background:
               'radial-gradient(circle, rgba(253,224,71,0.58) 0%, rgba(167,139,250,0.34) 45%, transparent 72%)',
-            filter: 'blur(8px)',
           }}
         />
       </div>
     </div>
   );
-}
+});
 
 /**
  * 序章开局选卡与三年藏书分堆专属 60fps 卡牌动画浮层：

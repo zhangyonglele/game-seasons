@@ -810,7 +810,6 @@ export const DiceArenaStage = memo(function DiceArenaStage({
               >
                 <BellRing className="w-5 h-5" />
                 <span className="absolute -top-1 -right-1 flex h-3 w-3">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-90" />
                   <span className="relative inline-flex rounded-full h-3 w-3 bg-amber-300 ring-2 ring-slate-950" />
                 </span>
               </div>
@@ -821,7 +820,7 @@ export const DiceArenaStage = memo(function DiceArenaStage({
                     {diceTurnPrompt.actionHeadline}
                   </h2>
                   {diceTurnPrompt.isLastPick ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-gradient-to-r from-orange-400 to-amber-300 text-slate-950 shadow-md animate-pulse">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-gradient-to-r from-orange-400 to-amber-300 text-slate-950 shadow-md">
                       <Clock className="w-3 h-3" />
                       末位选骰 · 决定时间骰
                     </span>
@@ -848,7 +847,7 @@ export const DiceArenaStage = memo(function DiceArenaStage({
               <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-black bg-gradient-to-r from-amber-300 via-yellow-200 to-amber-300 text-slate-950 shadow-md shadow-amber-500/30">
                 {diceTurnPrompt.isMyPick ? (
                   <>
-                    <ArrowDown className="w-3.5 h-3.5 animate-bounce" />
+                    <ArrowDown className="w-3.5 h-3.5" />
                     点击下方骰子
                   </>
                 ) : (
@@ -1007,7 +1006,7 @@ export const DiceArenaStage = memo(function DiceArenaStage({
               <button
                 type="button"
                 onClick={onMinimize}
-                className="group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/55 hover:border-amber-300/85 text-[11px] font-bold text-amber-100 cursor-pointer backdrop-blur-sm transition-all shadow-sm"
+                className="group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/55 hover:border-amber-300/85 text-[11px] font-bold text-amber-100 cursor-pointer transition-colors shadow-sm"
                 title="将骰池收至右侧边栏，随时查看己方战场与卡牌布局（快捷键 V）"
               >
                 <Eye className="w-3.5 h-3.5 text-amber-300 shrink-0" />
@@ -1018,7 +1017,7 @@ export const DiceArenaStage = memo(function DiceArenaStage({
             <button
               type="button"
               onClick={() => setShowPoolDrawerModal(true)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-950/65 hover:bg-slate-900/90 border border-white/15 text-[11px] font-semibold text-slate-200 cursor-pointer backdrop-blur-sm"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-950/85 hover:bg-slate-900 border border-white/15 text-[11px] font-semibold text-slate-200 cursor-pointer"
               title="检视本局已抽出的四季骰池"
             >
               <Dices className="w-3 h-3 text-amber-300" />
@@ -1027,7 +1026,7 @@ export const DiceArenaStage = memo(function DiceArenaStage({
             <button
               type="button"
               onClick={toggleDiceSound}
-              className="p-1.5 rounded-full bg-slate-950/65 hover:bg-slate-900/90 border border-white/15 text-slate-200 hover:text-amber-200 cursor-pointer backdrop-blur-sm"
+              className="p-1.5 rounded-full bg-slate-950/85 hover:bg-slate-900 border border-white/15 text-slate-200 hover:text-amber-200 cursor-pointer"
               title={diceSoundEnabled ? '静音骰子音效' : '开启骰子音效'}
             >
               {diceSoundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
@@ -1364,13 +1363,12 @@ export const DiceArenaStage = memo(function DiceArenaStage({
               ) : isViewerActingHere ? (
                 <span className="inline-flex items-center gap-1 text-[10px] font-black text-amber-200">
                   <span className="relative flex h-2 w-2">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-85" />
                     <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-300" />
                   </span>
                   {state.phase === 'ROUND_ROLL_DICE' ? '轮到你掷' : '轮到你选'}
                 </span>
               ) : isCurrentActor ? (
-                <span className="text-[10px] font-bold text-amber-300 animate-pulse">
+                <span className="text-[10px] font-bold text-amber-300">
                   {state.phase === 'ROUND_ROLL_DICE' ? '待掷骰' : '选骰中'}
                 </span>
               ) : (

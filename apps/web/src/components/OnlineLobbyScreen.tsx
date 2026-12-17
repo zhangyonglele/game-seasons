@@ -208,7 +208,7 @@ export function OnlineLobbyScreen() {
     <div className="min-h-full bg-[radial-gradient(ellipse_at_top,rgba(56,189,248,0.12),transparent_48%),radial-gradient(ellipse_at_bottom_right,rgba(245,158,11,0.10),transparent_45%),linear-gradient(135deg,#020617_0%,#0f172a_50%,#090d1f_100%)] text-slate-100">
       <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 py-5 space-y-5">
         {/* ==================== 顶部酒馆导航栏 ==================== */}
-        <header className="rounded-3xl border border-slate-700/80 bg-slate-900/85 backdrop-blur-xl shadow-xl px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <header className="rounded-3xl border border-slate-700/80 bg-slate-900/95 shadow-xl px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -236,7 +236,7 @@ export function OnlineLobbyScreen() {
                 {isConnected && (
                   <div className="flex items-center gap-1.5">
                     <span className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/35">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                       {online.lobbyPlayers.length} 位法师在线
                     </span>
                     <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-200 border border-amber-400/35">
@@ -417,7 +417,7 @@ export function OnlineLobbyScreen() {
 
         {/* ==================== 未连接 / 正在重连状态卡片 ==================== */}
         {!isConnected && (
-          <div className="rounded-3xl border border-slate-700/80 bg-slate-900/85 backdrop-blur-xl p-8 max-w-xl mx-auto text-center space-y-5 shadow-2xl">
+          <div className="rounded-3xl border border-slate-700/80 bg-slate-900/95 p-8 max-w-xl mx-auto text-center space-y-5 shadow-2xl">
             <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-sky-500/20 to-amber-500/20 border border-sky-400/35 flex items-center justify-center">
               {online.status === 'CONNECTING' || online.status === 'RECONNECTING' ? (
                 <RefreshCw className="w-7 h-7 text-amber-300 animate-spin" />
@@ -520,7 +520,7 @@ export function OnlineLobbyScreen() {
         {isConnected && !room && (
           <div className="grid grid-cols-1 lg:grid-cols-[1.65fr_0.95fr] gap-5 items-start">
             {/* 左侧：实时牌桌大厅 */}
-            <section className="rounded-3xl border border-slate-700/80 bg-slate-900/80 backdrop-blur-xl shadow-2xl overflow-hidden">
+            <section className="rounded-3xl border border-slate-700/80 bg-slate-900/94 shadow-2xl overflow-hidden">
               {/* 工具栏 */}
               <div className="p-4 sm:p-5 border-b border-slate-800 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -751,14 +751,14 @@ export function OnlineLobbyScreen() {
             {/* 右侧栏：在线法师名录 + 酒馆约战公屏 */}
             <aside className="space-y-5">
               {/* 在线法师名录 */}
-              <div className="rounded-3xl border border-slate-700/80 bg-slate-900/80 backdrop-blur-xl shadow-xl overflow-hidden">
+              <div className="rounded-3xl border border-slate-700/80 bg-slate-900/94 shadow-xl overflow-hidden">
                 <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <Users className="w-4 h-4 text-emerald-400" />
                     <h3 className="text-sm font-extrabold text-white">在线法师</h3>
                   </div>
                   <span className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                     {online.lobbyPlayers.length} 人在线
                   </span>
                 </div>
@@ -836,7 +836,7 @@ export function OnlineLobbyScreen() {
               </div>
 
               {/* 酒馆约战公屏 */}
-              <div className="rounded-3xl border border-slate-700/80 bg-slate-900/80 backdrop-blur-xl shadow-xl overflow-hidden flex flex-col h-[310px]">
+              <div className="rounded-3xl border border-slate-700/80 bg-slate-900/94 shadow-xl overflow-hidden flex flex-col h-[310px]">
                 <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <MessageSquare className="w-4 h-4 text-sky-400" />

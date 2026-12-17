@@ -228,6 +228,14 @@ export function GameBoard({ state }: Props) {
     setIsInterruptMinimized(false);
   }, []);
 
+  const handleExpandDiceArena = useCallback(() => {
+    setIsDiceArenaMinimized(false);
+  }, []);
+
+  const handleMinimizeDiceArena = useCallback(() => {
+    setIsDiceArenaMinimized(true);
+  }, []);
+
   // 自动驱动 Bot 座位（掷骰与选骰稍留停顿以便观察摇骰与落盘动画，回合内保持 420ms 流畅节奏）
   useEffect(() => {
     if (!isBotTurn || state.phase === 'GAME_OVER' || showPoolDrawRitual || effectiveTimeDieSealBeat) {
@@ -766,6 +774,25 @@ export function GameBoard({ state }: Props) {
     openBonusConfirm('ENHANCED_DRAW');
   }, [openBonusConfirm]);
 
+  const handleRollSeasonDice = useCallback(() => {
+    sendCommand({
+      playerId: viewerPlayer.id,
+      type: 'ROLL_SEASON_DICE',
+    });
+  }, [sendCommand, viewerPlayer.id]);
+
+  const handlePickDieFromArena = useCallback(
+    (dieId: string) => {
+      captureTrayDieRect(dieId);
+      sendCommand({
+        playerId: viewerPlayer.id,
+        type: 'PICK_DIE',
+        dieId,
+      });
+    },
+    [captureTrayDieRect, sendCommand, viewerPlayer.id],
+  );
+
   const handleSummonHandCard = useCallback(
     (card: CardInstance) => {
       if (
@@ -867,7 +894,7 @@ export function GameBoard({ state }: Props) {
       </div>
 
       {/* ==================== 1. 顶部状态栏 (56px) ==================== */}
-      <header className="relative h-14 shrink-0 px-4 border-b border-slate-700/70 bg-slate-950/75 backdrop-blur-md flex items-center justify-between gap-3 z-10">
+      <header className="relative h-14 shrink-0 px-4 border-b border-slate-700/70 bg-slate-950/92 flex items-center justify-between gap-3 z-10">
         {/* 四季时间轴 (年 I-III + 1-12 格) */}
         <div data-tutorial-target="season-timeline" className="flex items-center gap-3 min-w-0">
           <div className="flex items-center gap-1.5">
@@ -1197,7 +1224,7 @@ export function GameBoard({ state }: Props) {
         topInterrupt &&
         (isSpectator || topInterrupt.targetPlayerId !== viewerPlayer.id) && (
           <div className="relative z-[1] shrink-0 bg-indigo-950/90 border-b border-indigo-400/40 px-4 py-1.5 text-xs text-indigo-200 flex items-center justify-center gap-2">
-            <Sparkles className="w-3.5 h-3.5 text-indigo-300 animate-pulse" />
+            <Sparkles className="w-3.5 h-3.5 text-indigo-300" />
             <span>
               正在等待{' '}
               <strong>
@@ -1744,7 +1771,7 @@ export function GameBoard({ state }: Props) {
                   isSpectator={isSpectator}
                   isTimeDieSealBeat={effectiveTimeDieSealBeat}
                   active={isDiceArenaDocked}
-                  onExpand={() => setIsDiceArenaMinimized(false)}
+                  onExpand={handleExpandDiceArena}
                   onSkipSealBeat={skipTimeDieSealBeat}
                 />
               )}
@@ -1755,7 +1782,7 @@ export function GameBoard({ state }: Props) {
                   aria-hidden={isDiceArenaDocked}
                   className={`absolute inset-0 z-20 overflow-y-auto px-4 pb-4 ${
                     showSmartCoachSlot ? 'pt-0' : 'pt-4'
-                  } flex flex-col transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  } flex flex-col transition-[transform,opacity,visibility] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                     isDiceArenaDocked
                       ? 'translate-x-[102%] scale-[0.96] opacity-0 invisible pointer-events-none'
                       : 'translate-x-0 scale-100 opacity-100 visible pointer-events-auto'
@@ -1771,23 +1798,11 @@ export function GameBoard({ state }: Props) {
                     sealTimerPausedExternally={privacyShieldForPlayerId !== null}
                     canMinimize={canMinimizeDiceArena}
                     isMinimized={isDiceArenaDocked}
-                    onMinimize={() => setIsDiceArenaMinimized(true)}
+                    onMinimize={handleMinimizeDiceArena}
                     onSubModalOpenChange={setIsDiceSubModalOpen}
                     onCompletePoolDraw={completePoolDrawRitual}
-                    onRollSeasonDice={() =>
-                      sendCommand({
-                        playerId: viewerPlayer.id,
-                        type: 'ROLL_SEASON_DICE',
-                      })
-                    }
-                    onPickDie={(dieId) => {
-                      captureTrayDieRect(dieId);
-                      sendCommand({
-                        playerId: viewerPlayer.id,
-                        type: 'PICK_DIE',
-                        dieId,
-                      });
-                    }}
+                    onRollSeasonDice={handleRollSeasonDice}
+                    onPickDie={handlePickDieFromArena}
                     onSkipSealBeat={skipTimeDieSealBeat}
                   />
                 </div>
@@ -1825,10 +1840,10 @@ export function GameBoard({ state }: Props) {
 
           {/* ==================== 4. 底部玩家控制台 (~260px) ==================== */}
           <section
-            className={`h-[260px] shrink-0 border-t backdrop-blur-md grid grid-cols-12 gap-3 px-4 py-3 z-10 transition-[border-color,background-color,box-shadow] duration-300 ${
+            className={`h-[260px] shrink-0 border-t grid grid-cols-12 gap-3 px-4 py-3 z-10 transition-[border-color,background-color,box-shadow] duration-300 ${
               isViewerFreeTurn
-                ? 'border-amber-400/75 bg-slate-950/90 shadow-[0_-8px_28px_rgba(251,191,36,0.14)] action-console-active-glow'
-                : 'border-slate-700/80 bg-slate-950/85'
+                ? 'border-amber-400/75 bg-slate-950/96 shadow-[0_-8px_28px_rgba(251,191,36,0.14)] action-console-active-glow'
+                : 'border-slate-700/80 bg-slate-950/94'
             }`}
           >
             {/* 左：个人面板（水晶、储备槽、召唤轨、4项奖励） */}
@@ -1844,7 +1859,6 @@ export function GameBoard({ state }: Props) {
                     {isViewerFreeTurn && (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/70 text-[10px] font-black text-amber-200 shrink-0">
                         <span className="relative flex h-1.5 w-1.5">
-                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-85" />
                           <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-amber-300" />
                         </span>
                         你的回合

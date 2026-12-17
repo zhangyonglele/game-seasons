@@ -50,6 +50,8 @@ interface DieSlot {
   hoverCurX: number;
   hoverCurY: number;
   idleSpinMode: DieIdleSpinMode;
+  lastFloatRenderAt: number;
+  lastDieKey: string;
   rollAnim: RollAnimationState | null;
   dirty: boolean;
   lastFrontFace: number;
@@ -76,6 +78,25 @@ class Dice3DRendererManager {
   private nextSlotId = 1;
   private rafId: number | null = null;
   private lastFrameTime = 0;
+  private visibilityBound = false;
+
+  private handleVisibilityChange = () => {
+    if (typeof document === 'undefined') return;
+    if (document.hidden) {
+      if (this.rafId !== null) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = null;
+      }
+      return;
+    }
+    if (this.slots.size > 0) {
+      this.ensureLoopRunning();
+    }
+  };
+
+  private buildDieVisualKey(die: SeasonDie, withHeroTilt: boolean): string {
+    return `${die.id}|${die.season}|${die.currentFaceIndex}|${withHeroTilt ? 1 : 0}`;
+  }
 
   private ensureInitialized(): boolean {
     if (this.webglFailed) return false;
@@ -185,17 +206,29 @@ class Dice3DRendererManager {
       hoverCurX: 0,
       hoverCurY: 0,
       idleSpinMode: 'none',
+      lastFloatRenderAt: 0,
+      lastDieKey: this.buildDieVisualKey(options.die, options.withHeroTilt),
       rollAnim: null,
       dirty: true,
       lastFrontFace: options.die.currentFaceIndex,
       onFrontFaceChange: options.onFrontFaceChange,
     };
 
+    if (!this.visibilityBound && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+      this.visibilityBound = true;
+    }
+
     this.slots.set(id, slot);
     this.ensureLoopRunning();
 
     return {
       updateDie: (die, withHeroTilt, animateToFace = false) => {
+        const nextKey = this.buildDieVisualKey(die, withHeroTilt);
+        if (nextKey === slot.lastDieKey) {
+          return;
+        }
+        slot.lastDieKey = nextKey;
         slot.mesh.material = this.buildMaterialsForDie(die);
         slot.targetQuat.copy(getTargetQuaternionForFace(die.currentFaceIndex, withHeroTilt));
         if (!slot.isDragging && !slot.rollAnim) {
@@ -302,6 +335,10 @@ class Dice3DRendererManager {
 
       dispose: () => {
         this.slots.delete(id);
+        if (this.slots.size === 0 && this.rafId !== null) {
+          cancelAnimationFrame(this.rafId);
+          this.rafId = null;
+        }
       },
     };
   }
@@ -317,6 +354,7 @@ class Dice3DRendererManager {
 
   private ensureLoopRunning() {
     if (this.rafId !== null) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
     this.lastFrameTime = performance.now();
     this.rafId = requestAnimationFrame(this.tick);
   }
@@ -366,20 +404,32 @@ class Dice3DRendererManager {
           }
         }
       } else if (slot.idleSpinMode !== 'none' && !slot.isDragging) {
-        // 待掷骰盅悬浮慢转 / 摇骰蓄力高频翻滚
+        // 待掷骰盅悬浮慢转（限频 ~30fps 省电，直降 50%–75% GPU→2D 拷贝开销）/ 摇骰蓄力全帧率翻滚
         const isShake = slot.idleSpinMode === 'shake';
-        const rx = (isShake ? 9.5 : 0.75) * dt;
-        const ry = (isShake ? 12.2 : 1.05) * dt;
-        _tmpQ1.setFromAxisAngle(WORLD_Y, ry);
-        _tmpQ2.setFromAxisAngle(WORLD_X, rx);
-        slot.currentQuat.premultiply(_tmpQ1).premultiply(_tmpQ2).normalize();
-        const phase = now * (isShake ? 0.032 : 0.0026) + slot.id * 1.3;
-        const bobY = isShake ? Math.sin(phase) * 0.13 : Math.sin(phase) * 0.055;
-        const jitterX = isShake ? Math.cos(phase * 1.4) * 0.08 : 0;
-        slot.mesh.position.set(jitterX, bobY, 0);
-        slot.mesh.scale.setScalar(isShake ? 1.04 : 1);
-        slot.dirty = true;
-        animating = true;
+        if (!isShake && slot.lastFloatRenderAt > 0 && now - slot.lastFloatRenderAt < 33) {
+          animating = true;
+        } else {
+          const stepDt = isShake
+            ? dt
+            : slot.lastFloatRenderAt > 0
+              ? Math.min(0.08, Math.max(0.001, (now - slot.lastFloatRenderAt) / 1000))
+              : dt;
+          if (!isShake) {
+            slot.lastFloatRenderAt = now;
+          }
+          const rx = (isShake ? 9.5 : 0.75) * stepDt;
+          const ry = (isShake ? 12.2 : 1.05) * stepDt;
+          _tmpQ1.setFromAxisAngle(WORLD_Y, ry);
+          _tmpQ2.setFromAxisAngle(WORLD_X, rx);
+          slot.currentQuat.premultiply(_tmpQ1).premultiply(_tmpQ2).normalize();
+          const phase = now * (isShake ? 0.032 : 0.0026) + slot.id * 1.3;
+          const bobY = isShake ? Math.sin(phase) * 0.13 : Math.sin(phase) * 0.055;
+          const jitterX = isShake ? Math.cos(phase * 1.4) * 0.08 : 0;
+          slot.mesh.position.set(jitterX, bobY, 0);
+          slot.mesh.scale.setScalar(isShake ? 1.04 : 1);
+          slot.dirty = true;
+          animating = true;
+        }
       } else {
         slot.mesh.position.set(0, 0, 0);
         slot.mesh.scale.setScalar(1);
