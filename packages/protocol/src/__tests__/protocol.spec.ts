@@ -26,8 +26,45 @@ describe('packages/protocol Zod schemas', () => {
     });
   });
 
-  it('defines all 21 InterruptTypes (13 base + 8 Enchanted Kingdom)', () => {
-    expect(InterruptTypeSchema.options).toHaveLength(21);
+  it('defines all 27 InterruptTypes (13 base + 8 Enchanted Kingdom + 6 Path of Destiny)', () => {
+    expect(InterruptTypeSchema.options).toHaveLength(27);
+  });
+
+  it('validates Expansion 2 commands and events', () => {
+    expect(
+      PlayerCommandSchema.safeParse({
+        playerId: 'p1',
+        type: 'SUMMON_CARD',
+        cardInstanceId: 'card_71_1',
+        fromZone: 'OTUS',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      PlayerCommandSchema.safeParse({
+        playerId: 'p1',
+        type: 'PICK_SPECIAL_ABILITY_TOKEN',
+        tokenId: 'SAT_18',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      DomainEventSchema.safeParse({
+        type: 'DESTINY_DIE_ROLLED',
+        playerId: 'p1',
+        faceIndex: 5,
+        destinyPointsGained: 3,
+        newDestinyPoints: 3,
+        source: 'DESTINY_DIE_REPLACE',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      DomainEventSchema.safeParse({
+        type: 'ENCHANTMENT_REVEALED',
+        enchantmentId: 'POD_01_DIVINE_DESTINY',
+      }).success,
+    ).toBe(true);
   });
 
   it('validates Expansion 1 commands and events', () => {

@@ -3,16 +3,21 @@ import {
   computeSummonCost,
   createRuleContext,
   getCardActivatability,
+  getCardSummonability,
+  getEffectiveBaseTransmutationRate,
   getEffectiveCardId,
   getExpectedActorId,
   getReserveCapacity,
   getSpecialAbilityTokenUsability,
+  isCardSilenced,
+  isDieOfDestinyEnabled,
   isSpendableEnergyContainerCard,
   type CardInstance,
   type GameState,
 } from '@seasons/engine';
 import {
   BONUS_ACTION_PENALTIES,
+  DIE_OF_DESTINY_FACES,
   ELEMENTS_ORDER,
   MAX_BONUSES_PER_GAME,
   MAX_SUMMONING_GAUGE,
@@ -21,7 +26,6 @@ import {
   getEnchantmentDefinition,
   getEnergyStockpilePerElement,
   getSeasonFromMonth,
-  getSeasonTransmutationChart,
   getSpecialAbilityTokenDefinition,
   type BonusActionType,
   type ElementType,
@@ -47,7 +51,7 @@ import {
   X,
 } from 'lucide-react';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ELEMENT_LABELS, SEASON_LABELS } from '../data/cardTexts';
+import { ELEMENT_LABELS, SEASON_LABELS, formatDestinyFace } from '../data/cardTexts';
 import { useGameStore } from '../store/gameStore';
 import { useCardDrawAnimations } from '../hooks/useCardDrawAnimations';
 import { useGameVfxAnimations } from '../hooks/useGameVfxAnimations';
@@ -68,6 +72,12 @@ import { CardDeckPouch } from './CardDeckPouch';
 import { CardDrawFlightLayer } from './CardDrawFlightLayer';
 import { CardHoverInspector } from './CardHoverInspector';
 import { CardSummonFlightLayer } from './CardSummonFlightLayer';
+import { DestinyDieInspectModal } from './DestinyDieInspectModal';
+import {
+  DestinyDieReplaceVfxLayer,
+  type DestinyDieReplaceVfxItem,
+} from './DestinyDieReplaceVfxLayer';
+import { DestinyDieView } from './DestinyDieView';
 import { DiceArenaDock } from './DiceArenaDock';
 import { DiceArenaStage } from './DiceArenaStage';
 import { DiceResourceVfxLayer } from './DiceResourceVfxLayer';
@@ -160,6 +170,11 @@ export function GameBoard({ state }: Props) {
     useState<ConfirmableBonusActionType | null>(null);
   const [elementalAmuletCard, setElementalAmuletCard] = useState<CardInstance | null>(null);
   const [summonDiscountCard, setSummonDiscountCard] = useState<CardInstance | null>(null);
+  const [summonModalFromZone, setSummonModalFromZone] = useState<'HAND' | 'OTUS' | 'DISCARD'>(
+    'HAND',
+  );
+  const [showFertileGraveModal, setShowFertileGraveModal] = useState(false);
+  const [isFertileGraveMinimized, setIsFertileGraveMinimized] = useState(false);
   const [peekLibrary, setPeekLibrary] = useState<2 | 3 | null>(null);
   const [endTurnWarnings, setEndTurnWarnings] = useState<string[] | null>(null);
   const [inspectingTokenElement, setInspectingTokenElement] = useState<ElementType | null>(null);
@@ -167,6 +182,21 @@ export function GameBoard({ state }: Props) {
   const [bonusBanner, setBonusBanner] = useState<(BonusActivationFeedback & { id: number }) | null>(
     null,
   );
+  const [destinyRollBanner, setDestinyRollBanner] = useState<{
+    id: number;
+    headline: string;
+    detail: string;
+  } | null>(null);
+  const [destinyReplaceVfxItems, setDestinyReplaceVfxItems] = useState<DestinyDieReplaceVfxItem[]>(
+    [],
+  );
+  const [hiddenDestinyDiePlayerIds, setHiddenDestinyDiePlayerIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [arrivedDestinyDiePlayers, setArrivedDestinyDiePlayers] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [inspectDestinyDieOpen, setInspectDestinyDieOpen] = useState(false);
   const [recentBonusFlash, setRecentBonusFlash] = useState<{
     bonusType: BonusActionType;
     id: number;
@@ -244,7 +274,8 @@ export function GameBoard({ state }: Props) {
     const delayMs =
       state.phase === 'PRELUDE_DRAFT' ||
       state.phase === 'PRELUDE_SPLIT' ||
-      state.phase === 'PRELUDE_TOKEN_PICK'
+      state.phase === 'PRELUDE_TOKEN_PICK' ||
+      state.phase === 'PRELUDE_TWIST_OF_FATE'
         ? 220
         : state.phase === 'ROUND_ROLL_DICE'
           ? 780
@@ -297,19 +328,53 @@ export function GameBoard({ state }: Props) {
 
   const opponents = state.players.filter((p) => p.id !== viewerPlayer.id);
   const opponentArcanoLeechTax = opponents.reduce(
-    (sum, opp) => sum + opp.inPlay.filter((c) => getEffectiveCardId(c) === 33).length,
+    (sum, opp) =>
+      sum + opp.inPlay.filter((c) => !isCardSilenced(state, c) && getEffectiveCardId(c) === 33).length,
     0,
   );
   const isPreludePhase =
     state.phase === 'PRELUDE_DRAFT' ||
     state.phase === 'PRELUDE_SPLIT' ||
-    state.phase === 'PRELUDE_TOKEN_PICK';
+    state.phase === 'PRELUDE_TOKEN_PICK' ||
+    state.phase === 'PRELUDE_TWIST_OF_FATE';
   const seasonMeta = SEASON_LABELS[state.board.season];
-  const chart = getSeasonTransmutationChart(state.board.season);
   const reserveCap = getReserveCapacity(createRuleContext(state), viewerPlayer);
   const handOfFortuneCount = viewerPlayer.inPlay.filter(
-    (c) => getEffectiveCardId(c) === 20,
+    (c) => !isCardSilenced(state, c) && getEffectiveCardId(c) === 20,
   ).length;
+  const destinyDieActive = isDieOfDestinyEnabled(state.board.activeEnchantmentId);
+  const isForceOfDestinyActive = state.board.activeEnchantmentId === 'POD_06_FORCE_OF_DESTINY';
+  const lastDestinyFace = state.board.lastDestinyDieRoll
+    ? DIE_OF_DESTINY_FACES[state.board.lastDestinyDieRoll.faceIndex] ?? null
+    : null;
+  // 本轮每位玩家投掷命运之骰的记录（供左右骰位实时替换成 3D 命运之骰模型）
+  const destinyRollByPlayerThisRound = useMemo(() => {
+    const map = new Map<string, { faceIndex: number; source: string }>();
+    for (const entry of logs) {
+      if (entry.round === state.board.round && entry.event.type === 'DESTINY_DIE_ROLLED') {
+        map.set(entry.event.playerId, {
+          faceIndex: entry.event.faceIndex,
+          source: entry.event.source,
+        });
+      }
+    }
+    const last = state.board.lastDestinyDieRoll;
+    if (last && !map.has(last.playerId)) {
+      const p = state.players.find((pl) => pl.id === last.playerId);
+      if (p?.turnFlags.destinyDieUsed) {
+        map.set(last.playerId, {
+          faceIndex: last.faceIndex,
+          source: 'REPLACE_SEASON_DIE',
+        });
+      }
+    }
+    return map;
+  }, [logs, state.board.round, state.board.lastDestinyDieRoll, state.players]);
+  const showReplicaBadge =
+    state.board.replicaStockpileRemaining < 10 ||
+    state.players.some((p) =>
+      p.inPlay.some((c) => getEffectiveCardId(c) === 80 || c.cardId === 999),
+    );
   const activeEnchantment = state.board.activeEnchantmentId
     ? getEnchantmentDefinition(state.board.activeEnchantmentId)
     : null;
@@ -466,6 +531,8 @@ export function GameBoard({ state }: Props) {
     setIsElementalAmuletMinimized(false);
     setEndTurnWarnings(null);
     setIsEndTurnWarningsMinimized(false);
+    setShowFertileGraveModal(false);
+    setIsFertileGraveMinimized(false);
     setConfirmingTokenUse(false);
   }, [state.version]);
 
@@ -478,6 +545,10 @@ export function GameBoard({ state }: Props) {
       // 撤销或新对局导致日志回退，重置游标并清理旧提示
       lastProcessedBonusLogIdRef.current = latestId;
       setBonusBanner(null);
+      setDestinyRollBanner(null);
+      setDestinyReplaceVfxItems([]);
+      setHiddenDestinyDiePlayerIds(new Set());
+      setArrivedDestinyDiePlayers(new Set());
       setRecentBonusFlash(null);
       return;
     }
@@ -485,14 +556,78 @@ export function GameBoard({ state }: Props) {
     if (latestId === prevId) return;
 
     let latestViewerBonus: { id: number; bonusType: BonusActionType } | null = null;
+    const newDestinyRolls: Array<{
+      id: number;
+      playerId: string;
+      faceIndex: number;
+      destinyPointsGained: number;
+      source: string;
+    }> = [];
     for (const entry of logs) {
       if (entry.id <= prevId) continue;
       if (entry.event.type === 'BONUS_ACTION_USED' && entry.event.playerId === viewerPlayer.id) {
         latestViewerBonus = { id: entry.id, bonusType: entry.event.bonusType };
       }
+      if (entry.event.type === 'DESTINY_DIE_ROLLED') {
+        newDestinyRolls.push({
+          id: entry.id,
+          playerId: entry.event.playerId,
+          faceIndex: entry.event.faceIndex,
+          destinyPointsGained: entry.event.destinyPointsGained,
+          source: entry.event.source,
+        });
+      }
     }
 
     lastProcessedBonusLogIdRef.current = latestId;
+
+    if (newDestinyRolls.length > 0) {
+      const latestDestinyRoll = newDestinyRolls[newDestinyRolls.length - 1]!;
+      const face = DIE_OF_DESTINY_FACES[latestDestinyRoll.faceIndex];
+      const fmt = face ? formatDestinyFace(face) : null;
+      const rollerName =
+        latestDestinyRoll.playerId === viewerPlayer.id
+          ? '你'
+          : (state.players.find((p) => p.id === latestDestinyRoll.playerId)?.name ?? '对手');
+      const forceBonusText =
+        state.board.activeEnchantmentId === 'POD_06_FORCE_OF_DESTINY'
+          ? '（命运之力额外 +3 水晶）'
+          : '';
+      const skipNote =
+        latestDestinyRoll.source === 'REPLACE_SEASON_DIE'
+          ? '已跳过本轮季节骰行动'
+          : '与本轮季节骰效果叠加生效';
+      setDestinyRollBanner({
+        id: latestDestinyRoll.id,
+        headline: `✦ ${rollerName}投掷命运之骰：【${fmt?.labelZh ?? `面#${latestDestinyRoll.faceIndex}`}】${forceBonusText}`,
+        detail: `${fmt?.descriptionZh ?? ''}${skipNote}。`,
+      });
+
+      // 启动 3D 命运之骰替换原季节骰的过场特效
+      const spawnedVfx: DestinyDieReplaceVfxItem[] = newDestinyRolls.map((roll) => {
+        const roller = state.players.find((p) => p.id === roll.playerId);
+        const replacedDie = roller?.selectedDieId
+          ? state.board.currentRoundDice.find((d) => d.id === roller.selectedDieId)
+          : undefined;
+        return {
+          id: `destiny-vfx-${roll.id}`,
+          playerId: roll.playerId,
+          playerName: roller?.name ?? roll.playerId,
+          isOpponent: roll.playerId !== viewerPlayer.id,
+          faceIndex: roll.faceIndex,
+          destinyPointsGained: roll.destinyPointsGained,
+          isReplacement: roll.source === 'REPLACE_SEASON_DIE',
+          forceOfDestinyBonus: state.board.activeEnchantmentId === 'POD_06_FORCE_OF_DESTINY',
+          replacedSeasonDie: replacedDie,
+        };
+      });
+      setHiddenDestinyDiePlayerIds((prev) => {
+        const next = new Set(prev);
+        for (const item of spawnedVfx) next.add(item.playerId);
+        return next;
+      });
+      setDestinyReplaceVfxItems((prev) => [...prev, ...spawnedVfx]);
+    }
 
     if (latestViewerBonus) {
       const feedback = buildBonusActivationFeedback(latestViewerBonus.bonusType, viewerPlayer);
@@ -502,7 +637,20 @@ export function GameBoard({ state }: Props) {
         id: latestViewerBonus.id,
       });
     }
-  }, [logs, viewerPlayer]);
+  }, [
+    logs,
+    viewerPlayer,
+    state.players,
+    state.board.activeEnchantmentId,
+    state.board.currentRoundDice,
+  ]);
+
+  // 自动清除命运之骰结果提示条
+  useEffect(() => {
+    if (!destinyRollBanner) return;
+    const timer = window.setTimeout(() => setDestinyRollBanner(null), 4600);
+    return () => window.clearTimeout(timer);
+  }, [destinyRollBanner]);
 
   // 自动清除奖励激活顶部反馈条
   useEffect(() => {
@@ -552,6 +700,7 @@ export function GameBoard({ state }: Props) {
       elementalAmuletCard !== null ||
       summonDiscountCard !== null ||
       peekLibrary !== null ||
+      showFertileGraveModal ||
       endTurnWarnings !== null ||
       confirmingTokenUse ||
       showPrivatePeekModal ||
@@ -567,6 +716,7 @@ export function GameBoard({ state }: Props) {
       (elementalAmuletCard !== null && !isElementalAmuletMinimized) ||
       (summonDiscountCard !== null && !isSummonDiscountMinimized) ||
       (peekLibrary !== null && !isPeekLibraryMinimized) ||
+      (showFertileGraveModal && !isFertileGraveMinimized) ||
       (endTurnWarnings !== null && !isEndTurnWarningsMinimized) ||
       confirmingTokenUse ||
       showPrivatePeekModal ||
@@ -582,6 +732,7 @@ export function GameBoard({ state }: Props) {
       (pendingBonusConfirm !== null && isBonusConfirmMinimized) ||
       (elementalAmuletCard !== null && isElementalAmuletMinimized) ||
       (summonDiscountCard !== null && isSummonDiscountMinimized) ||
+      (showFertileGraveModal && isFertileGraveMinimized) ||
       (endTurnWarnings !== null && isEndTurnWarningsMinimized),
   );
 
@@ -661,6 +812,7 @@ export function GameBoard({ state }: Props) {
     pulsingReservePlayers,
     pulsingReserveLossPlayers,
     pulsingGaugePlayers,
+    pulsingDestinyPlayers,
     captureSummonCardRect,
     captureTrayDieRect,
     captureTransmuteSourceRects,
@@ -673,6 +825,8 @@ export function GameBoard({ state }: Props) {
     handleDiePickComplete,
     handleDiceEnergySlotLand,
     handleDiceGaugeImpact,
+    handleDiceDestinyPointImpact,
+    handleDestinyDieLanded,
     handleDiceResourceComplete,
     handleConversionSlotLand,
     handleConversionComplete,
@@ -687,19 +841,52 @@ export function GameBoard({ state }: Props) {
     isPreludePhase,
     deferDiceVfx,
     privacyShieldForPlayerId !== null,
+    hiddenDestinyDiePlayerIds,
   );
+
+  const handleDestinyVfxLand = useCallback(
+    (item: DestinyDieReplaceVfxItem) => {
+      setHiddenDestinyDiePlayerIds((prev) => {
+        if (!prev.has(item.playerId)) return prev;
+        const next = new Set(prev);
+        next.delete(item.playerId);
+        return next;
+      });
+      setArrivedDestinyDiePlayers((prev) => {
+        const next = new Set(prev);
+        next.add(item.playerId);
+        return next;
+      });
+      handleDestinyDieLanded(item.playerId);
+      window.setTimeout(() => {
+        setArrivedDestinyDiePlayers((prev) => {
+          if (!prev.has(item.playerId)) return prev;
+          const next = new Set(prev);
+          next.delete(item.playerId);
+          return next;
+        });
+      }, 520);
+    },
+    [handleDestinyDieLanded],
+  );
+
+  const handleDestinyVfxComplete = useCallback((item: DestinyDieReplaceVfxItem) => {
+    setDestinyReplaceVfxItems((prev) => prev.filter((x) => x.id !== item.id));
+  }, []);
 
   const canDieStarNow = Boolean(
     isViewerFreeTurn &&
       selectedDieFace?.summonGauge &&
       !viewerPlayer.turnFlags.dieStarUsed &&
-      !viewerPlayer.turnFlags.steadfastDieUsed,
+      !viewerPlayer.turnFlags.steadfastDieUsed &&
+      !viewerPlayer.turnFlags.destinyDieUsed,
   );
   const canDieDrawNow = Boolean(
     isViewerFreeTurn &&
       selectedDieFace?.drawCard &&
       !viewerPlayer.turnFlags.dieDrawUsed &&
-      !viewerPlayer.turnFlags.steadfastDieUsed,
+      !viewerPlayer.turnFlags.steadfastDieUsed &&
+      !viewerPlayer.turnFlags.destinyDieUsed,
   );
   const canEnhancedDrawNow = Boolean(
     canDieDrawNow && viewerPlayer.bonusesUsed < MAX_BONUSES_PER_GAME,
@@ -708,7 +895,7 @@ export function GameBoard({ state }: Props) {
   const spendableEnergyTotal =
     viewerPlayer.reserve.length +
     viewerPlayer.inPlay
-      .filter((c) => isSpendableEnergyContainerCard(c))
+      .filter((c) => isSpendableEnergyContainerCard(c, state))
       .reduce((sum, c) => sum + c.storedEnergies.length, 0);
 
   const turnBonusCounts = useMemo(
@@ -793,8 +980,8 @@ export function GameBoard({ state }: Props) {
     [captureTrayDieRect, sendCommand, viewerPlayer.id],
   );
 
-  const handleSummonHandCard = useCallback(
-    (card: CardInstance) => {
+  const handleSummonFromZone = useCallback(
+    (card: CardInstance, fromZone: 'HAND' | 'OTUS' | 'DISCARD') => {
       if (
         card.cardId === 31 &&
         elementalAmuletCard?.instanceId === card.instanceId &&
@@ -811,14 +998,22 @@ export function GameBoard({ state }: Props) {
         return;
       }
       if (guardMinimizedAction()) return;
-      captureSummonCardRect(card.instanceId);
+      if (fromZone === 'HAND') {
+        captureSummonCardRect(card.instanceId);
+      }
+      if (fromZone === 'DISCARD') {
+        setShowFertileGraveModal(false);
+        setIsFertileGraveMinimized(false);
+      }
       if (card.cardId === 31) {
+        setSummonModalFromZone(fromZone);
         setElementalAmuletCard(card);
         setIsElementalAmuletMinimized(false);
         return;
       }
       const computed = computeSummonCost(createRuleContext(state), viewerPlayer, card, 'HAND');
       if (needsManualDiscountChoice(viewerPlayer, computed)) {
+        setSummonModalFromZone(fromZone);
         setSummonDiscountCard(card);
         setIsSummonDiscountMinimized(false);
         return;
@@ -827,6 +1022,7 @@ export function GameBoard({ state }: Props) {
         playerId: viewerPlayer.id,
         type: 'SUMMON_CARD',
         cardInstanceId: card.instanceId,
+        ...(fromZone !== 'HAND' ? { fromZone } : {}),
       });
     },
     [
@@ -842,6 +1038,11 @@ export function GameBoard({ state }: Props) {
     ],
   );
 
+  const handleSummonHandCard = useCallback(
+    (card: CardInstance) => handleSummonFromZone(card, 'HAND'),
+    [handleSummonFromZone],
+  );
+
   const handleRequestEndTurn = () => {
     if (endTurnWarnings !== null && isEndTurnWarningsMinimized) {
       setIsEndTurnWarningsMinimized(false);
@@ -853,7 +1054,8 @@ export function GameBoard({ state }: Props) {
       selectedDieFace &&
       selectedDieFace.summonGauge > 0 &&
       !viewerPlayer.turnFlags.dieStarUsed &&
-      !viewerPlayer.turnFlags.steadfastDieUsed
+      !viewerPlayer.turnFlags.steadfastDieUsed &&
+      !viewerPlayer.turnFlags.destinyDieUsed
     ) {
       warnings.push('本轮季节骰上的【★ 召唤等级 +1】尚未使用');
     }
@@ -861,7 +1063,8 @@ export function GameBoard({ state }: Props) {
       selectedDieFace &&
       selectedDieFace.drawCard &&
       !viewerPlayer.turnFlags.dieDrawUsed &&
-      !viewerPlayer.turnFlags.steadfastDieUsed
+      !viewerPlayer.turnFlags.steadfastDieUsed &&
+      !viewerPlayer.turnFlags.destinyDieUsed
     ) {
       warnings.push('本轮季节骰上的【🃏 抽 1 张牌】尚未使用');
     }
@@ -1052,7 +1255,11 @@ export function GameBoard({ state }: Props) {
             <span className="text-slate-400 hidden xl:inline">汇率:</span>
             {ELEMENTS_ORDER.map((el) => {
               const ek07Bonus = state.board.activeEnchantmentId === 'EK_07_IOS_BOUNTY' ? 1 : 0;
-              const rate = chart[el] + enhancedTransmuteStacks + ek07Bonus;
+              const baseRate = getEffectiveBaseTransmutationRate(state, viewerPlayer, {
+                source: 'RESERVE',
+                element: el,
+              });
+              const rate = baseRate + enhancedTransmuteStacks + ek07Bonus;
               return (
                 <button
                   key={el}
@@ -1066,9 +1273,9 @@ export function GameBoard({ state }: Props) {
                     className={`font-bold ${
                       isEnhancedTransmuteActive
                         ? 'text-fuchsia-200'
-                        : chart[el] === 3
+                        : baseRate === 3
                           ? 'text-amber-300'
-                          : chart[el] === 2
+                          : baseRate === 2
                             ? 'text-fuchsia-200'
                             : 'text-slate-400'
                     }`}
@@ -1235,17 +1442,24 @@ export function GameBoard({ state }: Props) {
           </div>
         )}
 
-      {/* 扩展 1 全局结界与命运视野常驻信息条 */}
-      {!isPreludePhase && activeEnchantment && (
+      {/* 扩展全局结界、命运骰与复制体常驻信息条 */}
+      {!isPreludePhase && (activeEnchantment || lastDestinyFace || showReplicaBadge) && (
         <div className="relative z-[1] px-4 py-1.5 bg-violet-950/55 border-b border-violet-500/35 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="px-2 py-0.5 rounded-md bg-violet-500/25 border border-violet-400/50 text-[11px] font-extrabold text-violet-200 shrink-0">
-              全局结界 #{activeEnchantment.numberInSet} · {activeEnchantment.nameZh}
-            </span>
-            <span className="text-[11px] text-violet-100/90 truncate" title={activeEnchantment.summaryZh}>
-              {activeEnchantment.summaryZh}
-            </span>
-          </div>
+          {activeEnchantment ? (
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="px-2 py-0.5 rounded-md bg-violet-500/25 border border-violet-400/50 text-[11px] font-extrabold text-violet-200 shrink-0">
+                全局结界 #{activeEnchantment.numberInSet} · {activeEnchantment.nameZh}
+              </span>
+              <span
+                className="text-[11px] text-violet-100/90 truncate"
+                title={activeEnchantment.summaryZh}
+              >
+                {activeEnchantment.summaryZh}
+              </span>
+            </div>
+          ) : (
+            <div />
+          )}
 
           {state.board.activeEnchantmentId === 'EK_10_VISION_OF_DESTINY' && (() => {
             const topCard = state.drawPile[state.drawPile.length - 1];
@@ -1298,6 +1512,63 @@ export function GameBoard({ state }: Props) {
               </div>
             );
           })()}
+
+          {state.board.activeEnchantmentId === 'POD_07_FERTILE_GRAVE' && (
+            <div className="flex items-center gap-2 shrink-0">
+              {viewerPlayer.usedFertileGrave ? (
+                <span className="px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-slate-800/80 border border-slate-600/70 text-slate-400">
+                  沃土坟场（本局已用）
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={state.discardPile.filter((c) => c.cardId > 0).length === 0}
+                  onClick={() => {
+                    if (showFertileGraveModal && isFertileGraveMinimized) {
+                      setIsFertileGraveMinimized(false);
+                      return;
+                    }
+                    if (guardMinimizedAction()) return;
+                    setShowFertileGraveModal(true);
+                    setIsFertileGraveMinimized(false);
+                  }}
+                  className="px-2.5 py-0.5 rounded-md text-[11px] font-extrabold bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/60 text-amber-100 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  沃土坟场：翻看并从弃牌堆召唤 ({state.discardPile.length} 张)
+                </button>
+              )}
+            </div>
+          )}
+
+          {(destinyDieActive || lastDestinyFace || showReplicaBadge) && (
+            <div className="flex items-center gap-2 shrink-0">
+              {(destinyDieActive || lastDestinyFace) && (() => {
+                const fmt = lastDestinyFace ? formatDestinyFace(lastDestinyFace) : null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => setInspectDestinyDieOpen(true)}
+                    className="px-2.5 py-0.5 rounded-md bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/55 text-[11px] font-bold text-amber-200 cursor-pointer transition-colors"
+                    title={
+                      fmt
+                        ? `${fmt.descriptionZh}（点击打开 3D 命运之骰全景检视）`
+                        : '点击打开 3D 命运之骰全景检视全部 6 面'
+                    }
+                  >
+                    {fmt ? `✦ 命运骰：${fmt.labelZh}` : '✦ 3D 检视命运骰'}
+                  </button>
+                );
+              })()}
+              {showReplicaBadge && (
+                <span
+                  className="px-2 py-0.5 rounded-md bg-cyan-500/15 border border-cyan-400/45 text-[11px] font-bold text-cyan-200"
+                  title="全局复制体牌库剩余数量（离场直接移出游戏，不回池）"
+                >
+                  复制体余量 {state.board.replicaStockpileRemaining}/10
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1424,6 +1695,17 @@ export function GameBoard({ state }: Props) {
                       >
                         <CrystalBadge value={opp.crystals} size="sm" />
                       </span>
+                      {destinyDieActive && (
+                        <span
+                          data-destiny-anchor={opp.id}
+                          title="命运点（终局最高者 +20 分，并列第一各 +10 分）"
+                          className={`px-1.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-[10px] font-extrabold text-amber-200 transition-all ${
+                            pulsingDestinyPlayers.has(opp.id) ? 'destiny-gain-pulse' : ''
+                          }`}
+                        >
+                          ✦{opp.destinyPoints}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1487,24 +1769,65 @@ export function GameBoard({ state }: Props) {
                       })
                     )}
                   </div>
-                  {oppDie && (
-                    <div
-                      data-player-die-anchor={opp.id}
-                      className={`shrink-0 rounded-xl transition-opacity duration-150 ${
-                        hiddenPickedDiePlayerIds.has(opp.id)
-                          ? 'opacity-0 pointer-events-none'
-                          : 'opacity-100'
-                      } ${
-                        arrivedPickedDiePlayers.has(opp.id)
-                          ? 'die-pick-land'
-                          : pulsingDiePlayers.has(opp.id)
-                            ? 'die-resource-emit'
-                            : ''
-                      }`}
-                    >
-                      <SeasonDieView die={oppDie} size="sm" />
-                    </div>
-                  )}
+                  {(oppDie || destinyRollByPlayerThisRound.has(opp.id)) && (() => {
+                    const oppDestinyRoll = destinyRollByPlayerThisRound.get(opp.id);
+                    const oppReplacedWithDestiny = Boolean(
+                      opp.turnFlags.destinyDieUsed ||
+                        oppDestinyRoll?.source === 'REPLACE_SEASON_DIE',
+                    );
+                    const oppStackedDestiny = Boolean(
+                      !oppReplacedWithDestiny && oppDestinyRoll,
+                    );
+                    const oppDieHidden =
+                      hiddenPickedDiePlayerIds.has(opp.id) ||
+                      hiddenDestinyDiePlayerIds.has(opp.id);
+                    const oppDieArrived =
+                      arrivedPickedDiePlayers.has(opp.id) ||
+                      arrivedDestinyDiePlayers.has(opp.id);
+                    return (
+                      <div
+                        data-player-die-anchor={opp.id}
+                        className={`shrink-0 flex items-center gap-1 rounded-xl transition-opacity duration-150 ${
+                          oppDieHidden
+                            ? 'opacity-0 pointer-events-none'
+                            : 'opacity-100'
+                        } ${
+                          oppDieArrived
+                            ? 'die-pick-land'
+                            : pulsingDiePlayers.has(opp.id)
+                              ? 'die-resource-emit'
+                              : ''
+                        }`}
+                      >
+                        {oppReplacedWithDestiny ? (
+                          <div data-destiny-die-anchor={opp.id} className="inline-flex">
+                            <DestinyDieView
+                              faceIndex={oppDestinyRoll?.faceIndex ?? 5}
+                              size="sm"
+                              badgeText="命运骰"
+                              rolledByName={opp.name}
+                              forceOfDestinyBonus={isForceOfDestinyActive}
+                            />
+                          </div>
+                        ) : (
+                          <>
+                            {oppDie && <SeasonDieView die={oppDie} size="sm" />}
+                            {oppStackedDestiny && oppDestinyRoll && (
+                              <div data-destiny-die-anchor={opp.id} className="inline-flex">
+                                <DestinyDieView
+                                  faceIndex={oppDestinyRoll.faceIndex}
+                                  size="sm"
+                                  badgeText="命运+"
+                                  rolledByName={opp.name}
+                                  forceOfDestinyBonus={isForceOfDestinyActive}
+                                />
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* 对手场上缩略卡牌阵列 */}
@@ -1536,6 +1859,7 @@ export function GameBoard({ state }: Props) {
                               instance={card}
                               playerCount={state.config.playerCount}
                               useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                              isSilenced={isCardSilenced(state, card)}
                               compact
                             />
                           </div>
@@ -1739,6 +2063,7 @@ export function GameBoard({ state }: Props) {
                               instance={card}
                               playerCount={state.config.playerCount}
                               useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                              isSilenced={isCardSilenced(state, card)}
                               actionable={isViewerFreeTurn && actCheck.canActivate}
                               disabledReason={actCheck.canActivate ? undefined : actCheck.reason}
                               onClick={
@@ -1759,6 +2084,58 @@ export function GameBoard({ state }: Props) {
                       })}
                     </div>
                   )}
+
+                  {/* #89 预言家奥图斯：公共明置召唤区 */}
+                  {(() => {
+                    const otusCards = state.board.otusZone.flatMap((entry) => entry.cards);
+                    if (otusCards.length === 0) return null;
+                    return (
+                      <div className="mt-3 rounded-2xl border border-amber-400/45 bg-amber-950/20 p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-extrabold text-amber-200 flex items-center gap-1.5">
+                            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                            奥图斯公共召唤区（{otusCards.length} 张明置）
+                          </span>
+                          <span className="text-[11px] text-amber-200/80">
+                            {viewerPlayer.turnFlags.summonedFromOtusThisTurn
+                              ? '本回合已从奥图斯区召唤 1 张'
+                              : '任何玩家每回合限从此处召唤 1 张'}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-2.5">
+                          {otusCards.map((card) => {
+                            const summonCheck = getCardSummonability(
+                              state,
+                              viewerPlayer.id,
+                              card.instanceId,
+                              undefined,
+                              'OTUS',
+                            );
+                            const canSummonOtus = isViewerFreeTurn && summonCheck.canSummon;
+                            return (
+                              <PowerCard
+                                key={card.instanceId}
+                                cardId={card.cardId}
+                                instance={card}
+                                playerCount={state.config.playerCount}
+                                useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                                energyDiscount={handOfFortuneCount}
+                                actionable={canSummonOtus}
+                                disabledReason={
+                                  summonCheck.canSummon ? undefined : summonCheck.reason
+                                }
+                                onClick={
+                                  canSummonOtus
+                                    ? () => handleSummonFromZone(card, 'OTUS')
+                                    : undefined
+                                }
+                              />
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -1887,18 +2264,31 @@ export function GameBoard({ state }: Props) {
                     );
                   })()}
                 </div>
-                <span
-                  data-crystal-anchor={viewerPlayer.id}
-                  className={`relative inline-flex rounded-full shrink-0 ${
-                    pulsingCrystalPlayers.has(viewerPlayer.id)
-                      ? (pulsingCrystalPlayers.get(viewerPlayer.id)?.delta ?? 0) < 0
-                        ? 'crystal-loss-pulse'
-                        : 'crystal-gain-pulse'
-                      : ''
-                  }`}
-                >
-                  <CrystalBadge value={viewerPlayer.crystals} size="md" />
-                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {destinyDieActive && (
+                    <span
+                      data-destiny-anchor={viewerPlayer.id}
+                      title="你的命运点（终局最高者 +20 分，并列第一各 +10 分）"
+                      className={`px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/55 text-xs font-extrabold text-amber-200 transition-all ${
+                        pulsingDestinyPlayers.has(viewerPlayer.id) ? 'destiny-gain-pulse' : ''
+                      }`}
+                    >
+                      ✦ {viewerPlayer.destinyPoints} 命运
+                    </span>
+                  )}
+                  <span
+                    data-crystal-anchor={viewerPlayer.id}
+                    className={`relative inline-flex rounded-full shrink-0 ${
+                      pulsingCrystalPlayers.has(viewerPlayer.id)
+                        ? (pulsingCrystalPlayers.get(viewerPlayer.id)?.delta ?? 0) < 0
+                          ? 'crystal-loss-pulse'
+                          : 'crystal-gain-pulse'
+                        : ''
+                    }`}
+                  >
+                    <CrystalBadge value={viewerPlayer.crystals} size="md" />
+                  </span>
+                </div>
               </div>
 
               {/* 能量储备槽 (7 或 10 格) */}
@@ -2126,7 +2516,8 @@ export function GameBoard({ state }: Props) {
                       viewerPlayer.bonusesUsed >= 3 ||
                       !selectedDieFace?.drawCard ||
                       viewerPlayer.turnFlags.dieDrawUsed ||
-                      viewerPlayer.turnFlags.steadfastDieUsed
+                      viewerPlayer.turnFlags.steadfastDieUsed ||
+                      viewerPlayer.turnFlags.destinyDieUsed
                     }
                     onClick={() => {
                       openBonusConfirm('ENHANCED_DRAW');
@@ -2292,40 +2683,122 @@ export function GameBoard({ state }: Props) {
               }`}
             >
               <div data-tutorial-target="die-actions" className="flex items-start gap-2.5">
-                {selectedDie ? (
-                  <div
-                    data-player-die-anchor={viewerPlayer.id}
-                    className={`shrink-0 rounded-2xl transition-opacity duration-150 ${
-                      hiddenPickedDiePlayerIds.has(viewerPlayer.id)
-                        ? 'opacity-0 pointer-events-none'
-                        : 'opacity-100'
-                    } ${
-                      arrivedPickedDiePlayers.has(viewerPlayer.id)
-                        ? 'die-pick-land'
-                        : pulsingDiePlayers.has(viewerPlayer.id)
-                          ? 'die-resource-emit'
-                          : ''
-                    }`}
-                  >
-                    <SeasonDieView die={selectedDie} size="sm" />
-                  </div>
-                ) : (
-                  <div
-                    data-player-die-anchor={viewerPlayer.id}
-                    className="w-16 h-16 rounded-2xl border border-dashed border-slate-700 flex items-center justify-center text-[10px] text-slate-500 text-center p-1 shrink-0"
-                  >
-                    未选骰
-                  </div>
-                )}
+                {(() => {
+                  const viewerDestinyRoll = destinyRollByPlayerThisRound.get(viewerPlayer.id);
+                  const viewerReplacedWithDestiny = Boolean(viewerPlayer.turnFlags.destinyDieUsed);
+                  const viewerStackedDestiny = Boolean(
+                    !viewerReplacedWithDestiny && viewerDestinyRoll,
+                  );
+                  const viewerDieHidden =
+                    hiddenPickedDiePlayerIds.has(viewerPlayer.id) ||
+                    hiddenDestinyDiePlayerIds.has(viewerPlayer.id);
+                  const viewerDieArrived =
+                    arrivedPickedDiePlayers.has(viewerPlayer.id) ||
+                    arrivedDestinyDiePlayers.has(viewerPlayer.id);
 
-                <div className="flex-1 flex flex-col gap-1.5">
+                  if (viewerReplacedWithDestiny) {
+                    const destinyFaceIdx =
+                      viewerDestinyRoll?.faceIndex ??
+                      (state.board.lastDestinyDieRoll?.playerId === viewerPlayer.id
+                        ? state.board.lastDestinyDieRoll.faceIndex
+                        : 5);
+                    return (
+                      <div
+                        data-player-die-anchor={viewerPlayer.id}
+                        data-destiny-die-anchor={viewerPlayer.id}
+                        className={`relative shrink-0 rounded-2xl transition-opacity duration-150 ${
+                          viewerDieHidden ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                        } ${
+                          viewerDieArrived
+                            ? 'die-pick-land'
+                            : pulsingDiePlayers.has(viewerPlayer.id)
+                              ? 'die-resource-emit'
+                              : ''
+                        }`}
+                      >
+                        <DestinyDieView
+                          faceIndex={destinyFaceIdx}
+                          size="sm"
+                          badgeText="命运骰"
+                          rolledByName={viewerPlayer.name}
+                          forceOfDestinyBonus={isForceOfDestinyActive}
+                        />
+                      </div>
+                    );
+                  }
+
+                  if (selectedDie) {
+                    return (
+                      <div
+                        data-player-die-anchor={viewerPlayer.id}
+                        className={`relative shrink-0 flex items-center gap-1 rounded-2xl transition-opacity duration-150 ${
+                          viewerDieHidden
+                            ? 'opacity-0 pointer-events-none'
+                            : viewerPlayer.turnFlags.steadfastDieUsed
+                              ? 'opacity-45 grayscale'
+                              : 'opacity-100'
+                        } ${
+                          viewerDieArrived
+                            ? 'die-pick-land'
+                            : pulsingDiePlayers.has(viewerPlayer.id)
+                              ? 'die-resource-emit'
+                              : ''
+                        }`}
+                        title={
+                          viewerPlayer.turnFlags.steadfastDieUsed
+                            ? '本回合已启用坚定之骰，季节骰全部行动已跳过'
+                            : undefined
+                        }
+                      >
+                        <SeasonDieView die={selectedDie} size="sm" />
+                        {viewerStackedDestiny && viewerDestinyRoll && (
+                          <div data-destiny-die-anchor={viewerPlayer.id} className="inline-flex">
+                            <DestinyDieView
+                              faceIndex={viewerDestinyRoll.faceIndex}
+                              size="sm"
+                              badgeText="命运+"
+                              rolledByName={viewerPlayer.name}
+                              forceOfDestinyBonus={isForceOfDestinyActive}
+                            />
+                          </div>
+                        )}
+                        {viewerPlayer.turnFlags.steadfastDieUsed && (
+                          <span className="absolute inset-x-0 bottom-0.5 mx-auto w-fit px-1 py-0.2 rounded bg-slate-950/90 border border-amber-400/50 text-[9px] font-extrabold text-amber-200">
+                            已跳过
+                          </span>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div
+                      data-player-die-anchor={viewerPlayer.id}
+                      className="w-16 h-16 rounded-2xl border border-dashed border-slate-700 flex items-center justify-center text-[10px] text-slate-500 text-center p-1 shrink-0"
+                    >
+                      未选骰
+                    </div>
+                  );
+                })()}
+
+                <div className="flex-1 flex flex-col gap-1.5 min-w-0">
+                  {viewerPlayer.turnFlags.destinyDieUsed && (
+                    <div className="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-400/50 text-[10px] font-bold text-amber-200 truncate">
+                      ✦ 已改掷命运骰
+                      {lastDestinyFace &&
+                      state.board.lastDestinyDieRoll?.playerId === viewerPlayer.id
+                        ? `：${formatDestinyFace(lastDestinyFace).labelZh}`
+                        : '（季节骰已跳过）'}
+                    </div>
+                  )}
                   <button
                     type="button"
                     disabled={
                       !isViewerFreeTurn ||
                       !selectedDieFace?.summonGauge ||
                       viewerPlayer.turnFlags.dieStarUsed ||
-                      viewerPlayer.turnFlags.steadfastDieUsed
+                      viewerPlayer.turnFlags.steadfastDieUsed ||
+                      viewerPlayer.turnFlags.destinyDieUsed
                     }
                     onClick={() => {
                       if (guardMinimizedAction()) return;
@@ -2335,7 +2808,8 @@ export function GameBoard({ state }: Props) {
                       isViewerFreeTurn &&
                       selectedDieFace?.summonGauge &&
                       !viewerPlayer.turnFlags.dieStarUsed &&
-                      !viewerPlayer.turnFlags.steadfastDieUsed
+                      !viewerPlayer.turnFlags.steadfastDieUsed &&
+                      !viewerPlayer.turnFlags.destinyDieUsed
                         ? 'bg-yellow-500/20 border-yellow-400 text-yellow-200 hover:bg-yellow-500/30'
                         : 'bg-slate-800/70 border-slate-700 text-slate-500 opacity-50'
                     }`}
@@ -2349,7 +2823,8 @@ export function GameBoard({ state }: Props) {
                       !isViewerFreeTurn ||
                       !selectedDieFace?.drawCard ||
                       viewerPlayer.turnFlags.dieDrawUsed ||
-                      viewerPlayer.turnFlags.steadfastDieUsed
+                      viewerPlayer.turnFlags.steadfastDieUsed ||
+                      viewerPlayer.turnFlags.destinyDieUsed
                     }
                     onClick={() => {
                       if (guardMinimizedAction()) return;
@@ -2359,7 +2834,8 @@ export function GameBoard({ state }: Props) {
                       isViewerFreeTurn &&
                       selectedDieFace?.drawCard &&
                       !viewerPlayer.turnFlags.dieDrawUsed &&
-                      !viewerPlayer.turnFlags.steadfastDieUsed
+                      !viewerPlayer.turnFlags.steadfastDieUsed &&
+                      !viewerPlayer.turnFlags.destinyDieUsed
                         ? 'bg-violet-500/20 border-violet-400 text-violet-200 hover:bg-violet-500/30'
                         : 'bg-slate-800/70 border-slate-700 text-slate-500 opacity-50'
                     }`}
@@ -2443,9 +2919,30 @@ export function GameBoard({ state }: Props) {
         hasBlockingModal={hasAnyModalOpen}
       />
 
-      {/* 顶部错误/奖励激活反馈浮层 */}
-      {(toastMessage || bonusBanner) && (
+      {/* 顶部错误/奖励激活/命运之骰反馈浮层 */}
+      {(toastMessage || bonusBanner || destinyRollBanner) && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 max-w-[92vw]">
+          {destinyRollBanner && (
+            <div
+              key={destinyRollBanner.id}
+              role="status"
+              className="bonus-banner-enter flex items-center gap-2.5 px-4 py-2.5 rounded-2xl border backdrop-blur-md shadow-2xl bg-amber-950/95 border-amber-400/80 text-amber-100 shadow-amber-500/20"
+            >
+              <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold">{destinyRollBanner.headline}</div>
+                <div className="text-[11px] opacity-90">{destinyRollBanner.detail}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDestinyRollBanner(null)}
+                aria-label="关闭命运之骰提示"
+                className="p-1 rounded-lg hover:bg-white/10 opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
           {bonusBanner && (
             <div
               key={bonusBanner.id}
@@ -2605,10 +3102,12 @@ export function GameBoard({ state }: Props) {
               playerId: viewerPlayer.id,
               type: 'SUMMON_CARD',
               cardInstanceId: elementalAmuletCard.instanceId,
+              ...(summonModalFromZone !== 'HAND' ? { fromZone: summonModalFromZone } : {}),
               payment,
             });
             setElementalAmuletCard(null);
             setIsElementalAmuletMinimized(false);
+            setSummonModalFromZone('HAND');
           }}
         />
       )}
@@ -2630,17 +3129,110 @@ export function GameBoard({ state }: Props) {
             setIsSummonDiscountMinimized(false);
           }}
           onConfirm={(payment) => {
-            captureSummonCardRect(summonDiscountCard.instanceId);
+            if (summonModalFromZone === 'HAND') {
+              captureSummonCardRect(summonDiscountCard.instanceId);
+            }
             sendCommand({
               playerId: viewerPlayer.id,
               type: 'SUMMON_CARD',
               cardInstanceId: summonDiscountCard.instanceId,
+              ...(summonModalFromZone !== 'HAND' ? { fromZone: summonModalFromZone } : {}),
               payment,
             });
             setSummonDiscountCard(null);
             setIsSummonDiscountMinimized(false);
+            setSummonModalFromZone('HAND');
           }}
         />
+      )}
+
+      {/* POD_07 沃土坟场：翻看弃牌堆并限 1 次直接召唤 */}
+      {showFertileGraveModal && (
+        <PeekableModal
+          minimized={isFertileGraveMinimized}
+          onMinimizedChange={setIsFertileGraveMinimized}
+          dockTitle="沃土坟场（弃牌堆召唤）"
+          dockBadge="观察战局中"
+          dockSubtitle={`弃牌堆共 ${state.discardPile.length} 张牌`}
+          accent="amber"
+          onClose={() => {
+            setShowFertileGraveModal(false);
+            setIsFertileGraveMinimized(false);
+          }}
+          enableShortcut={shortcutAllowedBase && !visibleInterrupt && peekLibrary === null}
+          backdropClassName="z-40 bg-slate-950/75 backdrop-blur-sm"
+          panelClassName="w-full max-w-4xl max-h-[85vh] flex flex-col rounded-2xl border border-amber-400/50 bg-slate-900 shadow-2xl p-5 space-y-4"
+        >
+          {({ peekButton, dragHeaderProps }) => {
+            const discardCards = state.discardPile.filter((c) => c.cardId > 0);
+            return (
+              <>
+                <div
+                  onPointerDown={dragHeaderProps.onPointerDown}
+                  title={dragHeaderProps.title}
+                  className={`flex items-center justify-between gap-2 border-b border-slate-700 pb-3 ${dragHeaderProps.className}`}
+                >
+                  <div>
+                    <h3 className="text-base font-extrabold text-amber-200">
+                      全局结界 · 沃土坟场（从弃牌堆直接召唤）
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      每位玩家每局游戏限 1 次：支付正常召唤费用，从弃牌堆直接召唤 1 张力量卡牌（仅本人行动阶段可点击召唤）。
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {peekButton}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowFertileGraveModal(false);
+                        setIsFertileGraveMinimized(false);
+                      }}
+                      className="text-slate-400 hover:text-white text-sm px-2 py-1 cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
+                <div className="flex-1 overflow-y-auto flex flex-wrap gap-3 py-1">
+                  {discardCards.length === 0 ? (
+                    <div className="w-full text-center text-sm text-slate-500 py-8">
+                      当前弃牌堆暂无可召唤卡牌
+                    </div>
+                  ) : (
+                    discardCards.map((card) => {
+                      const check = getCardSummonability(
+                        state,
+                        viewerPlayer.id,
+                        card.instanceId,
+                        undefined,
+                        'DISCARD',
+                      );
+                      const canSummonNow = isViewerFreeTurn && check.canSummon;
+                      return (
+                        <PowerCard
+                          key={card.instanceId}
+                          cardId={card.cardId}
+                          instance={card}
+                          playerCount={state.config.playerCount}
+                          useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                          energyDiscount={handOfFortuneCount}
+                          actionable={canSummonNow}
+                          disabledReason={check.canSummon ? undefined : check.reason}
+                          onClick={
+                            canSummonNow
+                              ? () => handleSummonFromZone(card, 'DISCARD')
+                              : undefined
+                          }
+                        />
+                      );
+                    })
+                  )}
+                </div>
+              </>
+            );
+          }}
+        </PeekableModal>
       )}
 
       {/* 奖励行动确认弹窗（强化晶化 / 召唤等级 +1 / 强化抽牌） */}
@@ -2858,14 +3450,22 @@ export function GameBoard({ state }: Props) {
             onFlightLand={handleDiePickLand}
             onFlightComplete={handleDiePickComplete}
           />
+          <DestinyDieReplaceVfxLayer
+            items={destinyReplaceVfxItems}
+            soundEnabled={diceSoundEnabled}
+            onLand={handleDestinyVfxLand}
+            onComplete={handleDestinyVfxComplete}
+          />
           <DiceResourceVfxLayer
             effects={diceResourceEffects}
             reservePulses={pulsingReservePlayers}
             gaugePulses={pulsingGaugePlayers}
+            destinyPointPulses={pulsingDestinyPlayers}
             soundEnabled={diceSoundEnabled}
             onEnergySlotLand={handleDiceEnergySlotLand}
             onCrystalImpact={handleCrystalImpact}
             onGaugeImpact={handleDiceGaugeImpact}
+            onDestinyPointImpact={handleDiceDestinyPointImpact}
             onComplete={handleDiceResourceComplete}
           />
           <CardSummonFlightLayer
@@ -2876,6 +3476,20 @@ export function GameBoard({ state }: Props) {
             onFlightComplete={handleSummonFlightComplete}
           />
         </>
+      )}
+
+      {/* 扩展 2：顶栏点击打开的 3D 命运之骰全景检视窗 */}
+      {inspectDestinyDieOpen && (
+        <DestinyDieInspectModal
+          faceIndex={state.board.lastDestinyDieRoll?.faceIndex ?? 5}
+          rolledByName={
+            state.board.lastDestinyDieRoll
+              ? state.players.find((p) => p.id === state.board.lastDestinyDieRoll?.playerId)?.name
+              : undefined
+          }
+          forceOfDestinyBonus={isForceOfDestinyActive}
+          onClose={() => setInspectDestinyDieOpen(false)}
+        />
       )}
 
       {/* 热座传机防偷看隐私遮罩 */}
@@ -2900,8 +3514,12 @@ export function GameBoard({ state }: Props) {
                 : state.phase === 'PRELUDE_DRAFT'
                   ? `序章轮抽第 ${state.prelude?.draftRound ?? 1} 轮：请私密挑选 1 张力量卡牌`
                   : state.phase === 'PRELUDE_SPLIT'
-                    ? '序章藏书分堆：请私密将 9 张牌分为第 1/2/3 年（3+3+3）'
-                    : '轮到你的操作阶段'}
+                    ? '序章藏书分堆：请私密将牌分为第 1/2/3 年藏书'
+                    : state.phase === 'PRELUDE_TOKEN_PICK'
+                      ? '序章能力标记：请私密从 3 枚特殊能力标记中挑选 1 枚'
+                      : state.phase === 'PRELUDE_TWIST_OF_FATE'
+                        ? '序章《命运捉弄》：请从 2 张额外力量牌中挑选 1 张进入藏书'
+                        : '轮到你的操作阶段'}
             </p>
           </div>
           <button

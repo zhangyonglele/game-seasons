@@ -1,5 +1,7 @@
 import {
+  ALL_ENCHANTMENT_DEFINITIONS,
   EK_ENCHANTMENT_DEFINITIONS,
+  POD_ENCHANTMENT_DEFINITIONS,
   type EnchantmentId,
   type PlayerCount,
 } from '@seasons/game-data';
@@ -40,6 +42,7 @@ export function CreateRoomModal({
   const [finiteEnergyPool, setFiniteEnergyPool] = useState(true);
   const [manualDiceRoll, setManualDiceRoll] = useState(true);
   const [enableEK, setEnableEK] = useState(false);
+  const [enablePOD, setEnablePOD] = useState(false);
   const [enchantmentMode, setEnchantmentMode] = useState<EnchantmentMode>('RANDOM');
   const [specifiedEnchantmentId, setSpecifiedEnchantmentId] = useState<EnchantmentId>(
     EK_ENCHANTMENT_DEFINITIONS[0]!.id,
@@ -49,9 +52,26 @@ export function CreateRoomModal({
 
   if (!open) return null;
 
+  const ekActive = enableEK && difficulty !== 'APPRENTICE';
+  const podActive = enablePOD && difficulty !== 'APPRENTICE';
+  const anyExpansionActive = ekActive || podActive;
+  const availableEnchantments =
+    ekActive && podActive
+      ? ALL_ENCHANTMENT_DEFINITIONS
+      : ekActive
+        ? EK_ENCHANTMENT_DEFINITIONS
+        : podActive
+          ? POD_ENCHANTMENT_DEFINITIONS
+          : [];
+  const effectiveSpecifiedEnchantmentId =
+    availableEnchantments.find((e) => e.id === specifiedEnchantmentId)?.id ??
+    availableEnchantments[0]?.id;
+
   const handleSubmit = () => {
     const preset = CLOCK_PRESETS[clockPresetIdx]!;
-    const ekActive = enableEK && difficulty !== 'APPRENTICE';
+    const expansions: Array<'ENCHANTED_KINGDOM' | 'PATH_OF_DESTINY'> = [];
+    if (ekActive) expansions.push('ENCHANTED_KINGDOM');
+    if (podActive) expansions.push('PATH_OF_DESTINY');
     onCreate({
       roomName: roomName.trim() || `${defaultNickname || '大法师'}的牌桌`,
       config: createDefaultGameConfig({
@@ -60,11 +80,13 @@ export function CreateRoomModal({
         useBgaBalanceErrata,
         finiteEnergyPool,
         manualDiceRoll,
-        expansions: ekActive ? ['ENCHANTED_KINGDOM'] : [],
-        enchantmentMode: ekActive ? enchantmentMode : 'NONE',
+        expansions,
+        enchantmentMode: anyExpansionActive ? enchantmentMode : 'NONE',
         specifiedEnchantmentId:
-          ekActive && enchantmentMode === 'SPECIFIED' ? specifiedEnchantmentId : undefined,
-        enableSpecialAbilityTokens: ekActive ? enableSpecialAbilityTokens : false,
+          anyExpansionActive && enchantmentMode === 'SPECIFIED'
+            ? effectiveSpecifiedEnchantmentId
+            : undefined,
+        enableSpecialAbilityTokens: anyExpansionActive ? enableSpecialAbilityTokens : false,
       }),
       password: password.trim() || undefined,
       turnClockInitialSec: preset.initial,
@@ -181,7 +203,7 @@ export function CreateRoomModal({
             </div>
           </div>
 
-          {/* 扩展 1：魔法王国 */}
+          {/* 扩展配置：魔法王国 & 命运之路 */}
           <div className="rounded-2xl border border-violet-500/30 bg-violet-950/20 p-3.5 space-y-2.5">
             <label
               className={`flex items-start gap-2.5 ${
@@ -208,7 +230,32 @@ export function CreateRoomModal({
               </div>
             </label>
 
-            {enableEK && difficulty !== 'APPRENTICE' && (
+            <label
+              className={`flex items-start gap-2.5 pt-2 border-t border-violet-500/15 ${
+                difficulty === 'APPRENTICE' ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+              }`}
+            >
+              <input
+                type="checkbox"
+                disabled={difficulty === 'APPRENTICE'}
+                checked={enablePOD && difficulty !== 'APPRENTICE'}
+                onChange={(e) => setEnablePOD(e.target.checked)}
+                className="mt-0.5 accent-amber-400"
+              />
+              <div>
+                <div className="text-xs font-extrabold text-amber-200 flex items-center gap-1.5">
+                  <Dices className="w-3.5 h-3.5 text-amber-300" />
+                  启用扩展 2：命运之路（+42 牌 · 10 结界 · 6 标记 · 命运骰）
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  {difficulty === 'APPRENTICE'
+                    ? '切换至魔法师或大法师模式即可启用'
+                    : '混入 #71–#91 力量牌（含放逐者伊格拉穆尔）、命运骰、陷阱、锁死与复制体机制'}
+                </div>
+              </div>
+            </label>
+
+            {anyExpansionActive && (
               <div className="pt-2 border-t border-violet-500/20 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <div className="text-[11px] font-bold text-violet-200 mb-1">全局结界</div>
@@ -230,13 +277,14 @@ export function CreateRoomModal({
                   </div>
                   {enchantmentMode === 'SPECIFIED' && (
                     <select
-                      value={specifiedEnchantmentId}
+                      value={effectiveSpecifiedEnchantmentId ?? ''}
                       onChange={(e) => setSpecifiedEnchantmentId(e.target.value as EnchantmentId)}
                       className="mt-1.5 w-full rounded-lg bg-slate-950 border border-violet-500/40 px-2 py-1 text-[11px] text-violet-100"
                     >
-                      {EK_ENCHANTMENT_DEFINITIONS.map((ench) => (
+                      {availableEnchantments.map((ench) => (
                         <option key={ench.id} value={ench.id}>
-                          #{ench.numberInSet} {ench.nameZh}
+                          [{ench.expansionSet === 'PATH_OF_DESTINY' ? '命运之路' : '魔法王国'}] #
+                          {ench.numberInSet} {ench.nameZh}
                         </option>
                       ))}
                     </select>

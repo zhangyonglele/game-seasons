@@ -103,6 +103,11 @@ export function RoomTableCard({
                   ✦ 魔法王国
                 </span>
               )}
+              {room.config.expansions?.includes('PATH_OF_DESTINY') && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full border bg-amber-500/20 border-amber-400/50 text-amber-200 whitespace-nowrap">
+                  ✦ 命运之路
+                </span>
+              )}
               <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-slate-800/90 text-slate-300 border border-slate-700/80 whitespace-nowrap">
                 <Users className="w-2.5 h-2.5 text-slate-400" />
                 {room.seats.length}/{room.config.playerCount} 席

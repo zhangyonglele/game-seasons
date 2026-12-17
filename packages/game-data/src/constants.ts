@@ -25,6 +25,11 @@ export const EK_FINITE_ENERGY_STOCKPILE_PER_ELEMENT =
 export const HAND_PENALTY_PER_CARD = 5;
 export const SAT_05_HAND_BONUS_PER_CARD = 3;
 
+export const REPLICA_CARD_ID = 999;
+export const REPLICA_STOCKPILE_INITIAL = 10;
+export const DESTINY_POINTS_FIRST_BONUS = 20;
+export const DESTINY_POINTS_TIED_FIRST_BONUS = 10;
+
 export function getEnergyStockpilePerElement(expansions?: readonly string[]): number {
   return expansions?.includes('ENCHANTED_KINGDOM')
     ? EK_FINITE_ENERGY_STOCKPILE_PER_ELEMENT

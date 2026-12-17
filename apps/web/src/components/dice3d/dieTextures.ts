@@ -1,4 +1,4 @@
-import type { DieFace, ElementType, Season } from '@seasons/game-data';
+import type { DestinyDieFace, DieFace, ElementType, Season } from '@seasons/game-data';
 import * as THREE from 'three';
 
 const TEX_SIZE = 512;
@@ -791,6 +791,395 @@ export function getOrCreateFaceMaterial(
     clearcoatRoughness: 0.16,
     reflectivity: 0.85,
     envMapIntensity: 0.52,
+  });
+
+  faceMaterialCache.set(key, { material, colorMap, bumpMap, roughnessMap });
+  return material;
+}
+
+// ==================== 扩展 2：命运之骰（Die of Destiny）3D 程序化 PBR 贴图 ====================
+
+function traceFourPointStar(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  outerR: number,
+  innerR: number,
+) {
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const r = i % 2 === 0 ? outerR : innerR;
+    const angle = -Math.PI / 2 + (i * Math.PI) / 4;
+    const px = cx + Math.cos(angle) * r;
+    const py = cy + Math.sin(angle) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+}
+
+function drawAnyEnergyPrism(
+  cCtx: CanvasRenderingContext2D,
+  bCtx: CanvasRenderingContext2D,
+  rCtx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+) {
+  // Bump: 四象限浮雕徽章
+  bCtx.save();
+  bCtx.beginPath();
+  bCtx.arc(cx, cy, radius + 4, 0, Math.PI * 2);
+  bCtx.fillStyle = '#8d8d8d';
+  bCtx.fill();
+  bCtx.beginPath();
+  bCtx.arc(cx, cy, radius, 0, Math.PI * 2);
+  bCtx.strokeStyle = '#f4f4f4';
+  bCtx.lineWidth = 6;
+  bCtx.stroke();
+  bCtx.restore();
+
+  rCtx.save();
+  rCtx.beginPath();
+  rCtx.arc(cx, cy, radius, 0, Math.PI * 2);
+  rCtx.fillStyle = '#484848';
+  rCtx.fill();
+  rCtx.strokeStyle = '#242424';
+  rCtx.lineWidth = 6;
+  rCtx.stroke();
+  rCtx.restore();
+
+  // Color: 四色元素象限（水蓝/土褐/火红/风青）+ 鎏金十字与星心
+  const quadrants: Array<{ start: number; end: number; fill: string }> = [
+    { start: -Math.PI, end: -Math.PI / 2, fill: '#0284c7' }, // 水
+    { start: -Math.PI / 2, end: 0, fill: '#b45309' }, // 土
+    { start: 0, end: Math.PI / 2, fill: '#dc2626' }, // 火
+    { start: Math.PI / 2, end: Math.PI, fill: '#0d9488' }, // 风
+  ];
+
+  cCtx.save();
+  cCtx.shadowColor = 'rgba(0, 0, 0, 0.6)';
+  cCtx.shadowBlur = 14;
+  cCtx.shadowOffsetY = 5;
+  cCtx.beginPath();
+  cCtx.arc(cx, cy, radius, 0, Math.PI * 2);
+  cCtx.fillStyle = '#0f172a';
+  cCtx.fill();
+  cCtx.shadowColor = 'transparent';
+
+  for (const q of quadrants) {
+    cCtx.beginPath();
+    cCtx.moveTo(cx, cy);
+    cCtx.arc(cx, cy, radius - 4, q.start, q.end);
+    cCtx.closePath();
+    cCtx.fillStyle = q.fill;
+    cCtx.fill();
+  }
+
+  // 顶部玻璃高光
+  const sheen = cCtx.createRadialGradient(
+    cx - radius * 0.3,
+    cy - radius * 0.3,
+    4,
+    cx,
+    cy,
+    radius,
+  );
+  sheen.addColorStop(0, 'rgba(255,255,255,0.42)');
+  sheen.addColorStop(0.55, 'rgba(255,255,255,0.06)');
+  sheen.addColorStop(1, 'rgba(15,23,42,0.32)');
+  cCtx.beginPath();
+  cCtx.arc(cx, cy, radius - 4, 0, Math.PI * 2);
+  cCtx.fillStyle = sheen;
+  cCtx.fill();
+
+  // 鎏金十字分割与外环
+  cCtx.strokeStyle = '#fde68a';
+  cCtx.lineWidth = 4;
+  cCtx.beginPath();
+  cCtx.moveTo(cx - radius + 5, cy);
+  cCtx.lineTo(cx + radius - 5, cy);
+  cCtx.moveTo(cx, cy - radius + 5);
+  cCtx.lineTo(cx, cy + radius - 5);
+  cCtx.stroke();
+
+  cCtx.beginPath();
+  cCtx.arc(cx, cy, radius, 0, Math.PI * 2);
+  cCtx.lineWidth = 5.5;
+  cCtx.strokeStyle = '#fbbf24';
+  cCtx.stroke();
+
+  // 中央四角金星
+  traceFourPointStar(cCtx, cx, cy, radius * 0.34, radius * 0.13);
+  cCtx.fillStyle = '#fffbeb';
+  cCtx.fill();
+  cCtx.lineWidth = 2;
+  cCtx.strokeStyle = '#92400e';
+  cCtx.stroke();
+  cCtx.restore();
+}
+
+function drawDestinyStarCrest(
+  cCtx: CanvasRenderingContext2D,
+  bCtx: CanvasRenderingContext2D,
+  rCtx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+) {
+  // 纯 +3 命运点面：中央双层星盘罗盘徽记
+  bCtx.save();
+  bCtx.beginPath();
+  bCtx.arc(cx, cy, radius, 0, Math.PI * 2);
+  bCtx.strokeStyle = '#efefef';
+  bCtx.lineWidth = 8;
+  bCtx.stroke();
+  traceFourPointStar(bCtx, cx, cy, radius * 0.96, radius * 0.28);
+  bCtx.fillStyle = '#f2f2f2';
+  bCtx.fill();
+  bCtx.restore();
+
+  rCtx.save();
+  traceFourPointStar(rCtx, cx, cy, radius * 0.96, radius * 0.28);
+  rCtx.fillStyle = '#262626';
+  rCtx.fill();
+  rCtx.restore();
+
+  cCtx.save();
+  // 外圈星辉光环
+  cCtx.shadowColor = 'rgba(251, 191, 36, 0.8)';
+  cCtx.shadowBlur = 22;
+  cCtx.beginPath();
+  cCtx.arc(cx, cy, radius * 0.82, 0, Math.PI * 2);
+  cCtx.strokeStyle = '#fde68a';
+  cCtx.lineWidth = 6;
+  cCtx.stroke();
+
+  // 斜向辅助光芒
+  cCtx.save();
+  cCtx.translate(cx, cy);
+  cCtx.rotate(Math.PI / 4);
+  traceFourPointStar(cCtx, 0, 0, radius * 0.68, radius * 0.18);
+  cCtx.fillStyle = '#f59e0b';
+  cCtx.fill();
+  cCtx.restore();
+
+  // 主体鎏金星芒
+  traceFourPointStar(cCtx, cx, cy, radius, radius * 0.28);
+  const grad = cCtx.createLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius);
+  grad.addColorStop(0, '#fffbeb');
+  grad.addColorStop(0.45, '#fbbf24');
+  grad.addColorStop(1, '#b45309');
+  cCtx.fillStyle = grad;
+  cCtx.fill();
+  cCtx.shadowBlur = 0;
+  cCtx.lineWidth = 4;
+  cCtx.strokeStyle = '#451a03';
+  cCtx.stroke();
+
+  // 中心数字 3
+  cCtx.font = '900 54px "Inter", system-ui, -apple-system, sans-serif';
+  cCtx.textAlign = 'center';
+  cCtx.textBaseline = 'middle';
+  cCtx.lineWidth = 7;
+  cCtx.strokeStyle = 'rgba(45, 16, 4, 0.9)';
+  cCtx.strokeText('3', cx, cy + 2);
+  cCtx.fillStyle = '#fffbeb';
+  cCtx.fillText('3', cx, cy + 2);
+  cCtx.restore();
+}
+
+function drawDestinyPointsBar(
+  cCtx: CanvasRenderingContext2D,
+  bCtx: CanvasRenderingContext2D,
+  rCtx: CanvasRenderingContext2D,
+  destinyPoints: number,
+) {
+  const count = Math.max(1, Math.min(3, destinyPoints));
+  const y = 398;
+  const spacing = 52;
+  const startX = TEX_SIZE / 2 - ((count - 1) * spacing) / 2;
+  const barW = count * spacing + 54;
+  const barH = 48;
+  const bx = TEX_SIZE / 2 - barW / 2;
+  const by = y - barH / 2;
+
+  cCtx.save();
+  drawRoundedRectPath(cCtx, bx, by, barW, barH, barH / 2);
+  cCtx.fillStyle = 'rgba(15, 6, 36, 0.55)';
+  cCtx.fill();
+  cCtx.lineWidth = 2.5;
+  cCtx.strokeStyle = 'rgba(251, 191, 36, 0.72)';
+  cCtx.stroke();
+  cCtx.restore();
+
+  for (let i = 0; i < count; i++) {
+    const px = startX + i * spacing;
+
+    bCtx.save();
+    traceFourPointStar(bCtx, px, y, 19, 6.5);
+    bCtx.fillStyle = '#f2f2f2';
+    bCtx.fill();
+    bCtx.restore();
+
+    rCtx.save();
+    traceFourPointStar(rCtx, px, y, 19, 6.5);
+    rCtx.fillStyle = '#242424';
+    rCtx.fill();
+    rCtx.restore();
+
+    cCtx.save();
+    cCtx.shadowColor = 'rgba(251, 191, 36, 0.85)';
+    cCtx.shadowBlur = 10;
+    traceFourPointStar(cCtx, px, y, 18, 6.2);
+    const starGrad = cCtx.createRadialGradient(px - 3, y - 3, 2, px, y, 18);
+    starGrad.addColorStop(0, '#fffbeb');
+    starGrad.addColorStop(0.55, '#fbbf24');
+    starGrad.addColorStop(1, '#d97706');
+    cCtx.fillStyle = starGrad;
+    cCtx.fill();
+    cCtx.shadowBlur = 0;
+    cCtx.lineWidth = 2;
+    cCtx.strokeStyle = '#78350f';
+    cCtx.stroke();
+    cCtx.restore();
+  }
+}
+
+export function getOrCreateDestinyFaceMaterial(
+  face: DestinyDieFace,
+  maxAnisotropy = 8,
+): THREE.MeshPhysicalMaterial {
+  const key = `DESTINY|${face.faceIndex}|${face.destinyPoints}|${face.anyEnergies ?? 0}|${face.summonGauge ?? 0}|${face.crystals ?? 0}`;
+  const cached = faceMaterialCache.get(key);
+  if (cached) {
+    return cached.material;
+  }
+
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = TEX_SIZE;
+  colorCanvas.height = TEX_SIZE;
+  const cCtx = colorCanvas.getContext('2d')!;
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = TEX_SIZE;
+  bumpCanvas.height = TEX_SIZE;
+  const bCtx = bumpCanvas.getContext('2d')!;
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = TEX_SIZE;
+  roughCanvas.height = TEX_SIZE;
+  const rCtx = roughCanvas.getContext('2d')!;
+
+  // 1. 皇家星夜紫曜石树脂基底（与四季骰截然不同的高贵星曜质感）
+  cCtx.fillStyle = '#27124d';
+  cCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+
+  const resinGrad = cCtx.createRadialGradient(
+    TEX_SIZE * 0.44,
+    TEX_SIZE * 0.36,
+    24,
+    TEX_SIZE * 0.5,
+    TEX_SIZE * 0.5,
+    TEX_SIZE * 0.58,
+  );
+  resinGrad.addColorStop(0, '#5b2ba6');
+  resinGrad.addColorStop(0.55, '#311663');
+  resinGrad.addColorStop(1, '#14082b');
+  cCtx.fillStyle = resinGrad;
+  cCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+
+  // 细微金粉星尘点缀（确定性分布）
+  cCtx.save();
+  for (let i = 0; i < 24; i++) {
+    const sx = ((i * 73 + face.faceIndex * 41) % 410) + 50;
+    const sy = ((i * 119 + face.faceIndex * 67) % 410) + 50;
+    const sr = 1.4 + (i % 3) * 0.9;
+    cCtx.beginPath();
+    cCtx.arc(sx, sy, sr, 0, Math.PI * 2);
+    cCtx.fillStyle = i % 2 === 0 ? 'rgba(253, 230, 138, 0.35)' : 'rgba(216, 180, 254, 0.28)';
+    cCtx.fill();
+  }
+  cCtx.restore();
+
+  bCtx.fillStyle = '#c8c8c8';
+  bCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+  rCtx.fillStyle = '#262626';
+  rCtx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+
+  // 2. 双层古金雕刻边框 + 四角小星点
+  const pad = 70;
+  const frameSize = TEX_SIZE - pad * 2;
+  cCtx.save();
+  drawRoundedRectPath(cCtx, pad, pad, frameSize, frameSize, 42);
+  cCtx.fillStyle = 'rgba(251, 191, 36, 0.055)';
+  cCtx.fill();
+  cCtx.lineWidth = 5;
+  cCtx.strokeStyle = 'rgba(245, 197, 66, 0.85)';
+  cCtx.stroke();
+
+  drawRoundedRectPath(cCtx, pad + 8, pad + 8, frameSize - 16, frameSize - 16, 35);
+  cCtx.lineWidth = 2;
+  cCtx.strokeStyle = 'rgba(254, 243, 199, 0.42)';
+  cCtx.stroke();
+  cCtx.restore();
+
+  bCtx.save();
+  drawRoundedRectPath(bCtx, pad, pad, frameSize, frameSize, 42);
+  bCtx.lineWidth = 8;
+  bCtx.strokeStyle = '#efefef';
+  bCtx.stroke();
+  bCtx.restore();
+
+  rCtx.save();
+  drawRoundedRectPath(rCtx, pad, pad, frameSize, frameSize, 42);
+  rCtx.lineWidth = 8;
+  rCtx.strokeStyle = '#202020';
+  rCtx.stroke();
+  rCtx.restore();
+
+  // 3. 中央核心命运骰面符号
+  const symbolCenterY = 220;
+  if (face.anyEnergies === 2) {
+    drawAnyEnergyPrism(cCtx, bCtx, rCtx, 186, symbolCenterY, 60);
+    drawAnyEnergyPrism(cCtx, bCtx, rCtx, 326, symbolCenterY, 60);
+  } else if (face.anyEnergies === 1) {
+    drawAnyEnergyPrism(cCtx, bCtx, rCtx, TEX_SIZE / 2, symbolCenterY, 74);
+  } else if (face.summonGauge && face.summonGauge > 0) {
+    drawSummonStar(cCtx, bCtx, rCtx, TEX_SIZE / 2, symbolCenterY, 74);
+  } else if (face.crystals && face.crystals > 0) {
+    drawBigSixCrystal(cCtx, bCtx, rCtx, face.crystals, TEX_SIZE / 2, symbolCenterY);
+  } else {
+    drawDestinyStarCrest(cCtx, bCtx, rCtx, TEX_SIZE / 2, symbolCenterY, 88);
+  }
+
+  // 4. 底部金色命运星点槽（1 / 2 / 3 点）
+  drawDestinyPointsBar(cCtx, bCtx, rCtx, face.destinyPoints);
+
+  const colorMap = new THREE.CanvasTexture(colorCanvas);
+  colorMap.colorSpace = THREE.SRGBColorSpace;
+  colorMap.anisotropy = maxAnisotropy;
+  colorMap.needsUpdate = true;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.anisotropy = maxAnisotropy;
+  bumpMap.needsUpdate = true;
+
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.anisotropy = maxAnisotropy;
+  roughnessMap.needsUpdate = true;
+
+  const material = new THREE.MeshPhysicalMaterial({
+    map: colorMap,
+    bumpMap,
+    bumpScale: 0.028,
+    roughnessMap,
+    roughness: 0.56,
+    metalness: 0.16,
+    clearcoat: 0.78,
+    clearcoatRoughness: 0.12,
+    reflectivity: 0.92,
+    envMapIntensity: 0.72,
   });
 
   faceMaterialCache.set(key, { material, colorMap, bumpMap, roughnessMap });

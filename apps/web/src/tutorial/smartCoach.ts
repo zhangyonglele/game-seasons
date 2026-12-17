@@ -150,6 +150,56 @@ function describeInterruptAdvice(state: GameState, task: InterruptTask, viewer: 
         suggestions: [],
         tone: 'violet',
       };
+    case 'CHOOSE_ROLL_DESTINY_DIE':
+      return {
+        phaseTag: '回合前抉择 · 季节骰 / 命运之骰',
+        headline: '决定执行当前季节骰，还是改掷命运之骰',
+        detail:
+          '选择「投掷命运之骰」会放弃本轮季节骰的全部动作（含能量、★ 升等级、抽牌与晶化），改为投掷命运之骰并累积命运点（终局最高 +20 声望）。若当前季节骰很关键，点「执行当前季节骰」即可。',
+        suggestions: [],
+        tone: 'amber',
+      };
+    case 'RESOLVE_URMIAN_TRAP':
+      return {
+        phaseTag: '中断处理 · 乌尔姆心灵牢笼',
+        headline: '陷阱触发：放弃刚召唤的卡牌，或献祭己方另 1 张场上牌',
+        detail:
+          '注意已支付的召唤费用不会退还；如果场上有一张已生效完的低分入场牌，献祭它来保住高价值新卡通常更划算。',
+        suggestions: [],
+        tone: 'rose',
+      };
+    case 'ARRANGE_SEPULCHRAL_THREE':
+      return {
+        phaseTag: '中断处理 · 墓穴护符',
+        headline: '为弃牌堆顶翻出的卡牌分别指定去向',
+        detail: '最想要立刻使用的牌放入手牌，下轮想抽到的放牌库顶，最不需要的沉入牌库底。',
+        suggestions: [],
+        tone: 'violet',
+      };
+    case 'CHOOSE_ANCIENTS_POTION_TWO_MODES':
+      return {
+        phaseTag: '中断处理 · 远古药剂',
+        headline: '按先后顺序选择 2 项效果依次结算',
+        detail: '顺序非常关键！例如先选「获取 4 能量」再选「储备全部晶化」，可将刚拿的 4 能量一并变现为大量水晶。',
+        suggestions: [],
+        tone: 'emerald',
+      };
+    case 'DECLARE_IGRAMUL_CARD_NAME':
+      return {
+        phaseTag: '中断处理 · 放逐者伊格拉穆尔',
+        headline: '宣告 1 张力量牌名称，令对手展示手牌并弃置全部同名牌',
+        detail: '优先猜测对手序章轮抽过或留在手中的高费关键牌；若至少弃掉 1 张，你会获得该牌召唤费用中的全部能量。',
+        suggestions: [],
+        tone: 'amber',
+      };
+    case 'RESOLVE_TWIST_OF_FATE':
+      return {
+        phaseTag: '序章 · 命运捉弄',
+        headline: '从额外翻开的 2 张力量牌中挑选 1 张进入藏书',
+        detail: '另 1 张将暗置弃置；全部结算完成后进入三年藏书分堆。',
+        suggestions: [],
+        tone: 'amber',
+      };
     default:
       return {
         phaseTag: '中断处理 · 卡牌结算',
@@ -347,12 +397,14 @@ export function getLiveCoachAdvice(
   const unusedStar = Boolean(
     selectedFace?.summonGauge &&
       !viewer.turnFlags.dieStarUsed &&
-      !viewer.turnFlags.steadfastDieUsed,
+      !viewer.turnFlags.steadfastDieUsed &&
+      !viewer.turnFlags.destinyDieUsed,
   );
   const unusedDraw = Boolean(
     selectedFace?.drawCard &&
       !viewer.turnFlags.dieDrawUsed &&
-      !viewer.turnFlags.steadfastDieUsed,
+      !viewer.turnFlags.steadfastDieUsed &&
+      !viewer.turnFlags.destinyDieUsed,
   );
 
   const summonableCards = viewer.hand.filter(

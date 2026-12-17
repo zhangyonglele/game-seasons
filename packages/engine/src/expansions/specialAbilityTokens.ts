@@ -2,13 +2,16 @@ import {
   MONTHS_PER_YEAR,
   TOTAL_YEARS,
   getSpecialAbilityTokenDefinition,
+  type ElementType,
 } from '@seasons/game-data';
 import { EnergySourceSlotSchema, type EnergySourceSlot } from '@seasons/protocol';
 import type { ActionContext, EngineErrorCode, InterruptHandlerRegistry } from '../core/context';
 import { defaultInterruptRegistry } from '../core/context';
 import { drainPendingTriggers } from '../core/eventBus';
+import { rollAndApplyDestinyDie } from '../core/interrupt';
 import { moveSeasonTrack } from '../core/reducer';
 import {
+  addCardToHand,
   canSpendEnergySlots,
   changeCrystals,
   changeSummoningGauge,
@@ -18,25 +21,33 @@ import {
 } from '../core/resources';
 import {
   getPlayerById,
+  isDieOfDestinyEnabled,
   isSpendableEnergyContainerCard,
   type CardInstance,
   type GameState,
   type PlayerState,
 } from '../core/state';
-import { checkAndTriggerDroughtEnchantment } from './enchantments';
+import {
+  checkAndTriggerDroughtEnchantment,
+  triggerArusCunningSchemes,
+} from './enchantments';
 
-function getSpendableWaterSlots(player: PlayerState): EnergySourceSlot[] {
+function getSpendableSlotsForElement(
+  player: PlayerState,
+  element: ElementType,
+  state?: GameState,
+): EnergySourceSlot[] {
   const slots: EnergySourceSlot[] = [];
   for (const el of player.reserve) {
-    if (el === 'water') {
-      slots.push({ source: 'RESERVE', element: 'water' });
+    if (el === element) {
+      slots.push({ source: 'RESERVE', element });
     }
   }
   for (const card of player.inPlay) {
-    if (isSpendableEnergyContainerCard(card)) {
+    if (isSpendableEnergyContainerCard(card, state)) {
       for (const el of card.storedEnergies) {
-        if (el === 'water') {
-          slots.push({ source: 'CARD', cardInstanceId: card.instanceId, element: 'water' });
+        if (el === element) {
+          slots.push({ source: 'CARD', cardInstanceId: card.instanceId, element });
         }
       }
     }
@@ -97,7 +108,7 @@ export function getSpecialAbilityTokenUsability(
       return { canUse: true };
 
     case 'SAT_08': {
-      const waterSlots = getSpendableWaterSlots(active);
+      const waterSlots = getSpendableSlotsForElement(active, 'water', state);
       if (waterSlots.length < 4) {
         return { canUse: false, reason: `需要至少 4 枚可用水能量（当前 ${waterSlots.length} 枚）` };
       }
@@ -109,6 +120,52 @@ export function getSpecialAbilityTokenUsability(
       const valid = [-2, 2].filter((d) => absMonth + d >= 0);
       if (valid.length === 0) {
         return { canUse: false, reason: '当前季节轨道无法移动 2 格' };
+      }
+      return { canUse: true };
+    }
+
+    case 'SAT_13': {
+      if (state.discardPile.length < 1) {
+        return { canUse: false, reason: '弃牌堆为空，无法取回弃牌堆顶牌' };
+      }
+      return { canUse: true };
+    }
+
+    case 'SAT_14': {
+      if (active.bonusesUsed < 1) {
+        return { canUse: false, reason: '尚未消耗过任何奖励行动，无法后退奖励轨' };
+      }
+      return { canUse: true };
+    }
+
+    case 'SAT_15': {
+      const fireSlots = getSpendableSlotsForElement(active, 'fire', state);
+      if (fireSlots.length < 5) {
+        return { canUse: false, reason: `需要至少 5 枚可用火能量（当前 ${fireSlots.length} 枚）` };
+      }
+      return { canUse: true };
+    }
+
+    case 'SAT_16': {
+      if (!isDieOfDestinyEnabled(state.board.activeEnchantmentId)) {
+        return { canUse: false, reason: '本局未启用命运骰子结界' };
+      }
+      if (active.turnFlags.destinyDieUsed || active.turnFlags.steadfastDieUsed) {
+        return { canUse: false, reason: '本回合已放弃季节骰，无法叠加执行季节骰与命运骰' };
+      }
+      return { canUse: true };
+    }
+
+    case 'SAT_17': {
+      return { canUse: false, reason: '该标记仅可在回合开始结算季节骰前的决策窗口中使用' };
+    }
+
+    case 'SAT_18': {
+      if (state.board.year >= 3) {
+        return { canUse: false, reason: '第 3 年禁止使用该个人特殊能力标记' };
+      }
+      if (active.libraryYear2.length + active.libraryYear3.length === 0) {
+        return { canUse: false, reason: '尚未解锁的藏书 II 与藏书 III 均已为空' };
       }
       return { canUse: true };
     }
@@ -246,7 +303,7 @@ export function executeSpecialAbilityToken(
     }
 
     case 'SAT_08': {
-      const allWater = getSpendableWaterSlots(player);
+      const allWater = getSpendableSlotsForElement(player, 'water', ctx.state);
       const rawSlots = payload?.energySources;
       let chosenSlots: EnergySourceSlot[];
       if (Array.isArray(rawSlots) && rawSlots.length === 4) {
@@ -262,7 +319,7 @@ export function executeSpecialAbilityToken(
           }
           chosenSlots.push(parsed.data);
         }
-        const checkSpend = canSpendEnergySlots(player, chosenSlots);
+        const checkSpend = canSpendEnergySlots(player, chosenSlots, ctx.state);
         if (!checkSpend.ok) {
           return {
             ok: false,
@@ -330,6 +387,81 @@ export function executeSpecialAbilityToken(
 
     case 'SAT_12': {
       pushReorderTopThreeDeckInterrupt(ctx, playerId, 'SAT_12_REORDER_TOP_DECK');
+      return { ok: true };
+    }
+
+    case 'SAT_13': {
+      const topCard = ctx.state.discardPile.pop();
+      if (topCard) {
+        ctx.markUndoUnsafe();
+        addCardToHand(ctx, playerId, topCard, 'SAT_13_TAKE_DISCARD_TOP', {
+          emitDrawEvent: true,
+          kept: true,
+        });
+      }
+      return { ok: true };
+    }
+
+    case 'SAT_14': {
+      player.bonusesUsed = Math.max(0, player.bonusesUsed - 1);
+      return { ok: true };
+    }
+
+    case 'SAT_15': {
+      const allFire = getSpendableSlotsForElement(player, 'fire', ctx.state);
+      const rawSlots = payload?.energySources;
+      let chosenSlots: EnergySourceSlot[];
+      if (Array.isArray(rawSlots) && rawSlots.length === 5) {
+        chosenSlots = [];
+        for (const item of rawSlots) {
+          const parsed = EnergySourceSlotSchema.safeParse(item);
+          if (!parsed.success || parsed.data.element !== 'fire') {
+            return {
+              ok: false,
+              errorCode: 'INVALID_PAYMENT',
+              message: 'SAT_15 requires 5 valid fire EnergySourceSlots',
+            };
+          }
+          chosenSlots.push(parsed.data);
+        }
+        const checkSpend = canSpendEnergySlots(player, chosenSlots, ctx.state);
+        if (!checkSpend.ok) {
+          return {
+            ok: false,
+            errorCode: 'INSUFFICIENT_RESOURCES',
+            message: checkSpend.message,
+          };
+        }
+      } else {
+        chosenSlots = allFire.slice(0, 5);
+      }
+      spendEnergySlotsToPool(ctx, playerId, chosenSlots, 'SAT_15_DISCARD_5_FIRE');
+      const drawn = drawCardFromDeck(ctx);
+      if (drawn) {
+        addCardToHand(ctx, playerId, drawn, 'SAT_15_DRAW_CARD', {
+          emitDrawEvent: true,
+          kept: true,
+        });
+      }
+      return { ok: true };
+    }
+
+    case 'SAT_16': {
+      rollAndApplyDestinyDie(ctx, playerId, 'SAT_16_STACK_WITH_SEASON_DIE');
+      return { ok: true };
+    }
+
+    case 'SAT_18': {
+      ctx.pushInterrupt({
+        type: 'CHOOSE_CARD_MODE_OR_OPTION',
+        targetPlayerId: playerId,
+        payload: {
+          tokenId: 'SAT_18',
+          libraryYear2: player.libraryYear2.map((c) => ({ ...c })),
+          libraryYear3: player.libraryYear3.map((c) => ({ ...c })),
+        },
+        onResolveEffectId: 'SAT_18_EARLY_LIBRARY_PICK',
+      });
       return { ok: true };
     }
 
@@ -402,6 +534,9 @@ export function registerSpecialAbilityInterruptHandlers(
     const move = moveSeasonTrack(ctx, delta, 'SAT_10_SHIFT_SEASON');
     const toMonth = ctx.state.board.month;
 
+    // 累计本轮非轮末阶段净前进格数（服务 #82 时计指环）
+    ctx.state.board.roundPendingForwardSteps += delta;
+
     if (move.crossedSeasonBoundary) {
       ctx.state.board.season = move.newSeason;
       ctx.events.push({
@@ -433,10 +568,45 @@ export function registerSpecialAbilityInterruptHandlers(
           }
         }
         ctx.events.push({ type: 'YEAR_CHANGED', fromYear, toYear });
+        triggerArusCunningSchemes(ctx, `YEAR_${fromYear}_TO_${toYear}_SAT_10`);
       }
     }
 
     drainPendingTriggers(ctx);
+    return { ok: true };
+  });
+
+  // SAT_18 从尚未解锁的藏书 II / III 提前任选 1 张加入手牌
+  registry.register('SAT_18_EARLY_LIBRARY_PICK', (ctx, task, choice) => {
+    const player = getPlayerById(ctx.state, task.targetPlayerId);
+    const sourceLibrary = choice.sourceLibrary;
+    const cardInstanceId = choice.cardInstanceId;
+
+    if ((sourceLibrary !== 2 && sourceLibrary !== 3) || typeof cardInstanceId !== 'string') {
+      return {
+        ok: false,
+        errorCode: 'INVALID_INTERRUPT_CHOICE',
+        message: 'SAT_18 requires sourceLibrary (2 or 3) and cardInstanceId: string',
+      };
+    }
+
+    const pile = sourceLibrary === 2 ? player.libraryYear2 : player.libraryYear3;
+    const idx = pile.findIndex((c) => c.instanceId === cardInstanceId);
+    if (idx === -1) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_INTERRUPT_CHOICE',
+        message: `Card ${cardInstanceId} is not in libraryYear${sourceLibrary}`,
+      };
+    }
+
+    const [card] = pile.splice(idx, 1);
+    if (card) {
+      addCardToHand(ctx, player.id, card, 'SAT_18_EARLY_LIBRARY', {
+        emitDrawEvent: true,
+        kept: true,
+      });
+    }
     return { ok: true };
   });
 }

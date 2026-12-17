@@ -1,14 +1,12 @@
 import {
   createRuleContext,
   getCardTransmuteYieldBonus,
+  getEffectiveBaseTransmutationRate,
+  hasActiveStaffOfWinterInWinter,
   type GameState,
   type PlayerState,
 } from '@seasons/engine';
-import {
-  ELEMENTS_ORDER,
-  MAX_BONUSES_PER_GAME,
-  getSeasonTransmutationChart,
-} from '@seasons/game-data';
+import { ELEMENTS_ORDER, MAX_BONUSES_PER_GAME } from '@seasons/game-data';
 import { AlertTriangle, ArrowRight, Sparkles, Star, Layers } from 'lucide-react';
 import { SEASON_LABELS } from '../data/cardTexts';
 import {
@@ -44,7 +42,8 @@ export function BonusActionConfirmModal({
 }: Props) {
   const meta = BONUS_ACTION_META[bonusType];
   const penalty = getBonusActionPenaltyPreview(player.bonusesUsed);
-  const seasonChart = getSeasonTransmutationChart(state.board.season);
+  const staffWinterActive = hasActiveStaffOfWinterInWinter(state, player);
+  const naturalBalanceActive = state.board.activeEnchantmentId === 'POD_09_NATURAL_BALANCE';
   const cardTransmuteBonus = getCardTransmuteYieldBonus(
     createRuleContext(state),
     player,
@@ -196,6 +195,12 @@ export function BonusActionConfirmModal({
                   <div className="text-[11px] text-slate-400 flex items-center justify-between gap-2">
                     <span>当季（{SEASON_LABELS[state.board.season].zh}）每枚晶化收益预览</span>
                     <div className="flex items-center gap-2">
+                      {naturalBalanceActive && (
+                        <span className="text-violet-300">自然平衡(基础2)</span>
+                      )}
+                      {staffWinterActive && !naturalBalanceActive && (
+                        <span className="text-cyan-300">凛冬法杖(储备=土3)</span>
+                      )}
                       {state.board.activeEnchantmentId === 'EK_07_IOS_BOUNTY' && (
                         <span className="text-indigo-300">含伊奥恩赐 +1</span>
                       )}
@@ -208,8 +213,12 @@ export function BonusActionConfirmModal({
                     {ELEMENTS_ORDER.map((el) => {
                       const ek07Bonus =
                         state.board.activeEnchantmentId === 'EK_07_IOS_BOUNTY' ? 1 : 0;
+                      const baseRate = getEffectiveBaseTransmutationRate(state, player, {
+                        source: 'RESERVE',
+                        element: el,
+                      });
                       const beforeRate =
-                        seasonChart[el] + cardTransmuteBonus + currentActionBonus + ek07Bonus;
+                        baseRate + cardTransmuteBonus + currentActionBonus + ek07Bonus;
                       const afterRate = beforeRate + 1;
                       return (
                         <div

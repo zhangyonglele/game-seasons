@@ -1915,7 +1915,39 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
       </div>
     ) : null;
 
-  // ==================== 阶段 3（扩展 1）：个人特殊能力标记秘密 3 选 1 ====================
+  // ==================== 阶段 0（命运之路 POD_06）：命运逆转（2 选 1 保留） ====================
+  if (state.phase === 'PRELUDE_TWIST_OF_FATE') {
+    const activeTask = state.interruptStack[state.interruptStack.length - 1];
+    const decidingPlayer = activeTask
+      ? state.players.find((p) => p.id === activeTask.targetPlayerId)
+      : null;
+    return (
+      <div
+        ref={scrollContainerRef}
+        className="flex-1 min-h-0 flex flex-col gap-4 p-4 overflow-y-auto"
+      >
+        {ekContextStrip}
+        <div className="rounded-2xl border border-amber-400/40 bg-slate-900/90 px-6 py-8 max-w-2xl w-full mx-auto my-6 text-center space-y-3 shadow-xl">
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold bg-amber-500/20 text-amber-200 border border-amber-400/40">
+            <Sparkles className="w-3.5 h-3.5" />
+            序章 · 《命运捉弄》结算（2 选 1 保留）
+          </div>
+          <h3 className="text-lg font-extrabold text-white">
+            {decidingPlayer
+              ? decidingPlayer.id === viewerPlayerId
+                ? '请在弹窗中从 2 张额外力量牌中选择 1 张加入你的已选牌库'
+                : `正在等待 ${decidingPlayer.name} 结算《命运捉弄》…`
+              : '正在结算《命运捉弄》…'}
+          </h3>
+          <p className="text-xs text-slate-400">
+            持有《命运捉弄》的玩家依次将其移出游戏，并从牌库翻开 2 张牌选留 1 张进入藏书（另 1 张弃置），全部完成后进入三年藏书分堆。
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== 阶段 3（扩展）：个人特殊能力标记秘密 3 选 1 ====================
   if (state.phase === 'PRELUDE_TOKEN_PICK') {
     const myLockedToken = prelude.pendingTokenPicks?.[viewerPlayerId] ?? null;
     const candidates = viewerPlayer.specialAbilityCandidates;
@@ -1946,7 +1978,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
             <div className="flex items-center gap-2">
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-violet-500/25 text-violet-200 border border-violet-400/50">
                 <Sparkles className="w-3.5 h-3.5" />
-                扩展 1 · 个人特殊能力标记（秘密 3 选 1）
+                扩展 · 个人特殊能力标记（秘密 3 选 1）
               </span>
             </div>
             <p className="text-xs text-slate-300">
@@ -2321,7 +2353,9 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
                       : '自然选择 · 终轮选 1 张已选牌弃置（10 → 9）'
                     : prelude.mode === 'EK_02_DRAFT_12'
                       ? '进阶体验 · 12 选 12 力量卡牌轮抽'
-                      : '序章 · 力量卡牌轮抽'}
+                      : prelude.mode === 'POD_10_CROSSED_PATHS' && prelude.draftRound === 1
+                        ? '交叉之路 · 第 1 轮（所选牌交给左手边！）'
+                        : '序章 · 力量卡牌轮抽'}
               </span>
               {isMultiSelectMode ? (
                 <span
@@ -2355,6 +2389,12 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
               ) : isDiscardStep ? (
                 <span className="text-rose-200 font-semibold">
                   注意：本步选中的卡牌将被<strong>暗置弃入弃牌堆</strong>，请挑选你不想要的那 1 张！
+                </span>
+              ) : prelude.mode === 'POD_10_CROSSED_PATHS' && prelude.draftRound === 1 ? (
+                <span className="text-amber-200 font-semibold">
+                  注意（交叉之路第 1 轮）：你选中的 1 张卡牌将直接交给左手边玩家{' '}
+                  <strong className="text-rose-300">{nextClockwisePlayer.name}</strong>，其余牌包正常顺时针传给{' '}
+                  <strong className="text-sky-300">{nextClockwisePlayer.name}</strong>！
                 </span>
               ) : (
                 <>

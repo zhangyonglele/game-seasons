@@ -1,4 +1,4 @@
-import type { GameState } from '@seasons/engine';
+import { isDieOfDestinyEnabled, type GameState } from '@seasons/engine';
 import { Crown, RotateCcw, Home } from 'lucide-react';
 import { useGameStore } from '../store/gameStore';
 import { PeekableModal } from './PeekableModal';
@@ -34,6 +34,9 @@ export function GameOverScreen({
   });
 
   const winnerSet = new Set(state.winnerIds ?? []);
+  const showDestinyColumn =
+    isDieOfDestinyEnabled(state.board.activeEnchantmentId) ||
+    scores.some((s) => (s.destinyPoints ?? 0) > 0 || (s.destinyBonus ?? 0) > 0);
   const winnerNames = scores
     .filter((s) => winnerSet.has(s.playerId))
     .map((s) => state.players.find((p) => p.id === s.playerId)?.name ?? s.playerId);
@@ -83,6 +86,9 @@ export function GameOverScreen({
                 <th className="px-4 py-3 text-right">场上牌分</th>
                 <th className="px-4 py-3 text-right">终局牌加分</th>
                 <th className="px-4 py-3 text-right">能力标记</th>
+                {showDestinyColumn && (
+                  <th className="px-4 py-3 text-right text-amber-200">命运点奖励</th>
+                )}
                 <th className="px-4 py-3 text-right">手牌罚分</th>
                 <th className="px-4 py-3 text-right">奖励扣分</th>
                 <th className="px-4 py-3 text-right">场上牌数</th>
@@ -118,6 +124,12 @@ export function GameOverScreen({
                         ? `+${sc.specialAbilityBonus ?? 0}`
                         : sc.specialAbilityBonus}
                     </td>
+                    {showDestinyColumn && (
+                      <td className="px-4 py-3 text-right text-amber-300">
+                        ✦{sc.destinyPoints ?? 0}
+                        {(sc.destinyBonus ?? 0) > 0 ? ` (+${sc.destinyBonus})` : ''}
+                      </td>
+                    )}
                     <td className="px-4 py-3 text-right text-rose-300">-{sc.handPenalty}</td>
                     <td className="px-4 py-3 text-right text-rose-300">-{sc.bonusPenalty}</td>
                     <td className="px-4 py-3 text-right text-slate-300">{sc.cardsInPlayCount} 张</td>

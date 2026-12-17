@@ -6,6 +6,7 @@ import type { StructuredLogEntry } from '../adapters/GameClientAdapter';
 import type { SimpleRect } from '../components/CardDrawFlightLayer';
 import type { CardSummonFlightItem } from '../components/CardSummonFlightLayer';
 import type {
+  DestinyPointPulseInfo,
   DiceResourceVfxItem,
   GaugePulseInfo,
   ReservePulseInfo,
@@ -68,6 +69,8 @@ export interface UseGameVfxAnimationsResult {
   pulsingReserveLossPlayers: ReadonlyMap<string, number>;
   /** 正在接收骰面星辰的玩家召唤等级脉冲信息（用于进度条发光与 ★ +1 浮字） */
   pulsingGaugePlayers: ReadonlyMap<string, GaugePulseInfo>;
+  /** 正在接收命运之骰命运点的玩家脉冲信息（用于命运点徽章发光与 ✦ +N 浮字） */
+  pulsingDestinyPlayers: ReadonlyMap<string, DestinyPointPulseInfo>;
   /** 点击手牌/确认护符费用前捕获卡牌与储备槽屏幕坐标 */
   captureSummonCardRect: (cardInstanceId: string) => void;
   /** 点击丝绒盘内季节骰前捕获骰子屏幕坐标 */
@@ -93,6 +96,8 @@ export interface UseGameVfxAnimationsResult {
     allEnergies: readonly ElementType[],
   ) => void;
   handleDiceGaugeImpact: (effectId: string, playerId: string, delta: number) => void;
+  handleDiceDestinyPointImpact: (effectId: string, playerId: string, delta: number) => void;
+  handleDestinyDieLanded: (playerId: string) => void;
   handleDiceResourceComplete: (effect: DiceResourceVfxItem) => void;
   handleConversionSlotLand: (
     effectId: string,
@@ -173,6 +178,37 @@ function resolveTailReserveSlotIndices(
   return gained.map((_, i) => startIdx + i);
 }
 
+function mergeDestinyResourceEvents(
+  events: readonly ParsedDiceResourceVfxEvent[],
+): ParsedDiceResourceVfxEvent[] {
+  if (events.length <= 1) return [...events];
+  const merged = new Map<string, ParsedDiceResourceVfxEvent>();
+  const result: ParsedDiceResourceVfxEvent[] = [];
+  for (const ev of events) {
+    if (ev.kind !== 'DESTINY') {
+      result.push(ev);
+      continue;
+    }
+    const existing = merged.get(ev.playerId);
+    if (existing) {
+      existing.logId = Math.max(existing.logId, ev.logId);
+      existing.energies = [...existing.energies, ...ev.energies];
+      existing.crystals += ev.crystals;
+      existing.summonGauge += ev.summonGauge;
+      existing.destinyPoints = (existing.destinyPoints ?? 0) + (ev.destinyPoints ?? 0);
+    } else {
+      const copy: ParsedDiceResourceVfxEvent = {
+        ...ev,
+        energies: [...ev.energies],
+        destinyPoints: ev.destinyPoints ?? 0,
+      };
+      merged.set(ev.playerId, copy);
+      result.push(copy);
+    }
+  }
+  return result;
+}
+
 export function useGameVfxAnimations(
   state: GameState,
   logs: readonly StructuredLogEntry[],
@@ -180,6 +216,7 @@ export function useGameVfxAnimations(
   isPreludePhase: boolean,
   deferDiceVfx = false,
   isPrivacyShieldOpen = false,
+  inFlightDestinyDiePlayerIds?: ReadonlySet<string>,
 ): UseGameVfxAnimationsResult {
   const [transmuteEffects, setTransmuteEffects] = useState<TransmuteVfxItem[]>([]);
   const [summonFlights, setSummonFlights] = useState<CardSummonFlightItem[]>([]);
@@ -222,14 +259,33 @@ export function useGameVfxAnimations(
   const [pulsingGaugePlayers, setPulsingGaugePlayers] = useState<Map<string, GaugePulseInfo>>(
     () => new Map(),
   );
+  const [pulsingDestinyPlayers, setPulsingDestinyPlayers] = useState<
+    Map<string, DestinyPointPulseInfo>
+  >(() => new Map());
 
   const lastLogIdRef = useRef<number>(logs.length > 0 ? logs[logs.length - 1]!.id : 0);
   const prevViewerIdRef = useRef<string>(viewerPlayer.id);
   const seqRef = useRef<number>(0);
   const timersRef = useRef<number[]>([]);
+  const latestStateRef = useRef<GameState>(state);
+  latestStateRef.current = state;
+  const latestViewerIdRef = useRef<string>(viewerPlayer.id);
+  latestViewerIdRef.current = viewerPlayer.id;
+  const latestDeferDiceVfxRef = useRef<boolean>(deferDiceVfx);
+  latestDeferDiceVfxRef.current = deferDiceVfx;
+  const latestIsPreludeRef = useRef<boolean>(isPreludePhase);
+  latestIsPreludeRef.current = isPreludePhase;
+  const inFlightDestinyDiePlayerIdsRef = useRef<ReadonlySet<string> | undefined>(
+    inFlightDestinyDiePlayerIds,
+  );
+  inFlightDestinyDiePlayerIdsRef.current = inFlightDestinyDiePlayerIds;
 
   // 当时间骰封存仪式或热座隐私遮罩开启时暂存骰子资源动效，待桌面显现后再瞬间播放
   const pendingDiceResourcesRef = useRef<ParsedDiceResourceVfxEvent[]>([]);
+  // 3D 命运之骰正在飞向玩家骰槽期间暂存该玩家的命运骰资源，落地瞬间再从骰位爆发
+  const pendingDestinyResourcesByPlayerRef = useRef<
+    Map<string, { events: ParsedDiceResourceVfxEvent[]; fallbackTimer: number }>
+  >(new Map());
   // 热座隐私遮罩开启期间暂存换季/跨年特效，待玩家揭开遮罩后再播放
   const pendingSeasonTransitionRef = useRef<ParsedSeasonTransitionVfxEvent | null>(null);
   // 热座隐私遮罩开启期间暂存能量转化/移除/水晶消耗特效
@@ -253,6 +309,10 @@ export function useGameVfxAnimations(
         window.clearTimeout(t);
       }
       timersRef.current = [];
+      for (const entry of pendingDestinyResourcesByPlayerRef.current.values()) {
+        window.clearTimeout(entry.fallbackTimer);
+      }
+      pendingDestinyResourcesByPlayerRef.current.clear();
     };
   }, []);
 
@@ -277,6 +337,7 @@ export function useGameVfxAnimations(
     setPulsingReservePlayers(new Map());
     setPulsingReserveLossPlayers(new Map());
     setPulsingGaugePlayers(new Map());
+    setPulsingDestinyPlayers(new Map());
     capturedSummonRectsRef.current.clear();
     capturedTrayDieRectsRef.current.clear();
     capturedRevealRectsRef.current.clear();
@@ -285,6 +346,10 @@ export function useGameVfxAnimations(
     capturedExchangePointsRef.current = null;
     if (clearPendingDice) {
       pendingDiceResourcesRef.current = [];
+      for (const entry of pendingDestinyResourcesByPlayerRef.current.values()) {
+        window.clearTimeout(entry.fallbackTimer);
+      }
+      pendingDestinyResourcesByPlayerRef.current.clear();
       pendingSeasonTransitionRef.current = null;
       pendingResourceEffectsRef.current = { conversions: [], removals: [], crystalFlows: [] };
     }
@@ -319,14 +384,25 @@ export function useGameVfxAnimations(
   }, []);
 
   const launchDiceResources = useCallback(
-    (events: readonly ParsedDiceResourceVfxEvent[], currentState: GameState, viewerId: string) => {
+    (
+      events: readonly ParsedDiceResourceVfxEvent[],
+      currentState: GameState,
+      viewerId: string,
+      baseDelayMs = 0,
+    ) => {
       if (events.length === 0) return;
 
       const newItems: DiceResourceVfxItem[] = [];
       const newHiddenSlots = new Map<string, number[]>();
 
       events.forEach((ev, idx) => {
-        if (ev.energies.length === 0 && ev.crystals <= 0 && ev.summonGauge <= 0) {
+        const destinyPoints = ev.destinyPoints ?? 0;
+        if (
+          ev.energies.length === 0 &&
+          ev.crystals <= 0 &&
+          ev.summonGauge <= 0 &&
+          destinyPoints <= 0
+        ) {
           return;
         }
         const actor = currentState.players.find((p) => p.id === ev.playerId);
@@ -336,7 +412,7 @@ export function useGameVfxAnimations(
             ? resolveTailReserveSlotIndices(actor.reserve, ev.energies)
             : [];
 
-        const delayMs = idx * 140;
+        const delayMs = baseDelayMs + idx * 140;
         seqRef.current += 1;
         newItems.push({
           id: `dr-${seqRef.current}`,
@@ -348,6 +424,7 @@ export function useGameVfxAnimations(
           targetReserveSlotIndices,
           crystals: ev.crystals,
           summonGauge: ev.summonGauge,
+          destinyPoints,
           delayMs,
         });
 
@@ -378,6 +455,38 @@ export function useGameVfxAnimations(
       }
     },
     [triggerDieEmitPulse],
+  );
+
+  const flushPendingDestinyResources = useCallback(
+    (playerId: string, postLandDelayMs: number) => {
+      const pending = pendingDestinyResourcesByPlayerRef.current.get(playerId);
+      if (!pending) return;
+      window.clearTimeout(pending.fallbackTimer);
+      pendingDestinyResourcesByPlayerRef.current.delete(playerId);
+
+      if (latestIsPreludeRef.current) return;
+      const merged = mergeDestinyResourceEvents(pending.events);
+      if (merged.length === 0) return;
+
+      if (latestDeferDiceVfxRef.current) {
+        pendingDiceResourcesRef.current = [...pendingDiceResourcesRef.current, ...merged];
+      } else {
+        launchDiceResources(
+          merged,
+          latestStateRef.current,
+          latestViewerIdRef.current,
+          postLandDelayMs,
+        );
+      }
+    },
+    [launchDiceResources],
+  );
+
+  const handleDestinyDieLanded = useCallback(
+    (playerId: string) => {
+      flushPendingDestinyResources(playerId, 80);
+    },
+    [flushPendingDestinyResources],
   );
 
   const captureSummonCardRect = useCallback(
@@ -696,6 +805,39 @@ export function useGameVfxAnimations(
 
       const timer = window.setTimeout(() => {
         setPulsingGaugePlayers((prev) => {
+          const curr = prev.get(playerId);
+          if (!curr || curr.key !== pulseKey) return prev;
+          const next = new Map(prev);
+          next.delete(playerId);
+          return next;
+        });
+      }, 1220);
+      timersRef.current.push(timer);
+    },
+    [],
+  );
+
+  const handleDiceDestinyPointImpact = useCallback(
+    (_effectId: string, playerId: string, delta: number) => {
+      if (delta <= 0) return;
+      seqRef.current += 1;
+      const pulseKey = seqRef.current;
+
+      const rect =
+        queryRect(`[data-destiny-anchor="${playerId}"]`) ??
+        queryRect(`[data-crystal-anchor="${playerId}"]`);
+      const anchorPoint = rect
+        ? { x: rect.left + rect.width / 2, y: rect.top }
+        : undefined;
+
+      setPulsingDestinyPlayers((prev) => {
+        const next = new Map(prev);
+        next.set(playerId, { playerId, delta, key: pulseKey, anchorPoint });
+        return next;
+      });
+
+      const timer = window.setTimeout(() => {
+        setPulsingDestinyPlayers((prev) => {
           const curr = prev.get(playerId);
           if (!curr || curr.key !== pulseKey) return prev;
           const next = new Map(prev);
@@ -1042,7 +1184,9 @@ export function useGameVfxAnimations(
       }
     }
 
-    // 1. 季节骰资源获取：若处于时间骰封存仪式或热座隐私遮罩中，先入队暂存，待画面切回桌面再播放
+    // 1. 季节骰 / 命运之骰资源获取：
+    // 若处于时间骰封存仪式或热座隐私遮罩中，先入队暂存，待画面切回桌面再播放；
+    // 若 3D 命运之骰正在飞向玩家骰位，则暂存至落地瞬间再从骰位爆发资源动效。
     if (batch.diceResources.length > 0) {
       if (deferDiceVfx) {
         pendingDiceResourcesRef.current = [
@@ -1050,7 +1194,33 @@ export function useGameVfxAnimations(
           ...batch.diceResources,
         ];
       } else {
-        launchDiceResources(batch.diceResources, state, viewerPlayer.id);
+        const immediateEvents: ParsedDiceResourceVfxEvent[] = [];
+        for (const ev of batch.diceResources) {
+          const waitForDestinyLand =
+            ev.kind === 'DESTINY' &&
+            (Boolean(ev.afterDestinyRoll) ||
+              Boolean(inFlightDestinyDiePlayerIdsRef.current?.has(ev.playerId)) ||
+              pendingDestinyResourcesByPlayerRef.current.has(ev.playerId));
+          if (waitForDestinyLand) {
+            const existing = pendingDestinyResourcesByPlayerRef.current.get(ev.playerId);
+            if (existing) {
+              existing.events.push(ev);
+            } else {
+              const fallbackTimer = window.setTimeout(() => {
+                flushPendingDestinyResources(ev.playerId, 0);
+              }, 2100);
+              pendingDestinyResourcesByPlayerRef.current.set(ev.playerId, {
+                events: [ev],
+                fallbackTimer,
+              });
+            }
+          } else {
+            immediateEvents.push(ev);
+          }
+        }
+        if (immediateEvents.length > 0) {
+          launchDiceResources(immediateEvents, state, viewerPlayer.id);
+        }
       }
     }
 
@@ -1233,6 +1403,7 @@ export function useGameVfxAnimations(
     deferDiceVfx,
     isPrivacyShieldOpen,
     clearAllVfx,
+    flushPendingDestinyResources,
     launchDiceResources,
     launchResourceEffects,
     launchSeasonTransition,
@@ -1309,6 +1480,7 @@ export function useGameVfxAnimations(
     pulsingReservePlayers,
     pulsingReserveLossPlayers,
     pulsingGaugePlayers,
+    pulsingDestinyPlayers,
     captureSummonCardRect,
     captureTrayDieRect,
     captureTransmuteSourceRects,
@@ -1321,6 +1493,8 @@ export function useGameVfxAnimations(
     handleDiePickComplete,
     handleDiceEnergySlotLand,
     handleDiceGaugeImpact,
+    handleDiceDestinyPointImpact,
+    handleDestinyDieLanded,
     handleDiceResourceComplete,
     handleConversionSlotLand,
     handleConversionComplete,

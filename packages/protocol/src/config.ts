@@ -26,6 +26,16 @@ export const EnchantmentIdSchema = z.enum([
   'EK_08_OLAFS_KNOWLEDGE',
   'EK_09_DROUGHT',
   'EK_10_VISION_OF_DESTINY',
+  'POD_01_DIVINE_DESTINY',
+  'POD_02_ARUS_CUNNING_SCHEMES',
+  'POD_03_IOS_MASTERY',
+  'POD_04_SEASONS_TURN',
+  'POD_05_INTO_THE_VOID',
+  'POD_06_FORCE_OF_DESTINY',
+  'POD_07_FERTILE_GRAVE',
+  'POD_08_TAILWIND',
+  'POD_09_NATURAL_BALANCE',
+  'POD_10_CROSSED_PATHS',
 ]);
 export type ProtocolEnchantmentId = z.infer<typeof EnchantmentIdSchema>;
 
@@ -42,6 +52,12 @@ export const SpecialAbilityTokenIdSchema = z.enum([
   'SAT_10',
   'SAT_11',
   'SAT_12',
+  'SAT_13',
+  'SAT_14',
+  'SAT_15',
+  'SAT_16',
+  'SAT_17',
+  'SAT_18',
 ]);
 export type ProtocolSpecialAbilityTokenId = z.infer<typeof SpecialAbilityTokenIdSchema>;
 

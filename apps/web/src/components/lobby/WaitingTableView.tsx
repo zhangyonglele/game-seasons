@@ -196,6 +196,11 @@ export function WaitingTableView({
                     ✦ 魔法王国
                   </span>
                 )}
+                {(room.config.expansions ?? []).includes('PATH_OF_DESTINY') && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-bold bg-amber-500/20 text-amber-200 border border-amber-400/40">
+                    ✦ 命运之路
+                  </span>
+                )}
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-900/90 text-slate-300 border border-slate-700/80">
                   <Clock className="w-3 h-3 text-violet-300" />
                   {formatClockLabel(room.turnClockInitialSec, room.turnClockIncrementSec)}
@@ -228,29 +233,68 @@ export function WaitingTableView({
                     <option value="ARCHMAGE">大法师全卡</option>
                   </select>
                   {room.config.difficulty !== 'APPRENTICE' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const hasEk = (room.config.expansions ?? []).includes('ENCHANTED_KINGDOM');
-                        onUpdateConfig({
-                          ...room.config,
-                          expansions: hasEk ? [] : ['ENCHANTED_KINGDOM'],
-                          enchantmentMode: hasEk
-                            ? 'NONE'
-                            : room.config.enchantmentMode === 'NONE'
-                              ? 'RANDOM'
-                              : (room.config.enchantmentMode ?? 'RANDOM'),
-                          enableSpecialAbilityTokens: !hasEk,
-                        });
-                      }}
-                      className={`rounded-lg px-2.5 py-1 text-xs font-bold border cursor-pointer transition-all ${
-                        (room.config.expansions ?? []).includes('ENCHANTED_KINGDOM')
-                          ? 'bg-indigo-500/25 border-indigo-400 text-indigo-100'
-                          : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'
-                      }`}
-                    >
-                      ✦ 魔法王国
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const curr = room.config.expansions ?? [];
+                          const hasEk = curr.includes('ENCHANTED_KINGDOM');
+                          const nextExpansions = hasEk
+                            ? curr.filter((e) => e !== 'ENCHANTED_KINGDOM')
+                            : [...curr, 'ENCHANTED_KINGDOM' as const];
+                          const anyExp = nextExpansions.length > 0;
+                          onUpdateConfig({
+                            ...room.config,
+                            expansions: nextExpansions,
+                            enchantmentMode: !anyExp
+                              ? 'NONE'
+                              : room.config.enchantmentMode === 'NONE'
+                                ? 'RANDOM'
+                                : (room.config.enchantmentMode ?? 'RANDOM'),
+                            enableSpecialAbilityTokens: anyExp
+                              ? (room.config.enableSpecialAbilityTokens ?? true)
+                              : false,
+                          });
+                        }}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-bold border cursor-pointer transition-all ${
+                          (room.config.expansions ?? []).includes('ENCHANTED_KINGDOM')
+                            ? 'bg-indigo-500/25 border-indigo-400 text-indigo-100'
+                            : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'
+                        }`}
+                      >
+                        ✦ 魔法王国
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const curr = room.config.expansions ?? [];
+                          const hasPod = curr.includes('PATH_OF_DESTINY');
+                          const nextExpansions = hasPod
+                            ? curr.filter((e) => e !== 'PATH_OF_DESTINY')
+                            : [...curr, 'PATH_OF_DESTINY' as const];
+                          const anyExp = nextExpansions.length > 0;
+                          onUpdateConfig({
+                            ...room.config,
+                            expansions: nextExpansions,
+                            enchantmentMode: !anyExp
+                              ? 'NONE'
+                              : room.config.enchantmentMode === 'NONE'
+                                ? 'RANDOM'
+                                : (room.config.enchantmentMode ?? 'RANDOM'),
+                            enableSpecialAbilityTokens: anyExp
+                              ? (room.config.enableSpecialAbilityTokens ?? true)
+                              : false,
+                          });
+                        }}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-bold border cursor-pointer transition-all ${
+                          (room.config.expansions ?? []).includes('PATH_OF_DESTINY')
+                            ? 'bg-amber-500/25 border-amber-400 text-amber-100'
+                            : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'
+                        }`}
+                      >
+                        ✦ 命运之路
+                      </button>
+                    </>
                   )}
                   <select
                     value={room.config.playerCount}

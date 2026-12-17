@@ -18,7 +18,7 @@ describe('Expansion 1: Enchanted Kingdom static data', () => {
   it('defines 20 unique cards (#51-#70) with 2 copies each (40 cards total) while preserving base 50', () => {
     expect(CARD_DEFINITIONS).toHaveLength(50);
     expect(EK_CARD_DEFINITIONS).toHaveLength(20);
-    expect(ALL_CARD_DEFINITIONS).toHaveLength(70);
+    expect(ALL_CARD_DEFINITIONS).toHaveLength(91);
 
     const ids = EK_CARD_DEFINITIONS.map((c) => c.id);
     expect(new Set(ids).size).toBe(20);

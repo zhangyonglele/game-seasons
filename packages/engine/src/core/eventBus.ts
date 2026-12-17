@@ -8,13 +8,14 @@ import {
   getClockwisePlayerOrder,
   getEffectiveCardId,
   getPlayerById,
+  isCardSilenced,
   type CardInstance,
   type PendingTriggerEntry,
   type TriggerEventType,
 } from './state';
 
 /**
- * 判断某张场上常时牌是否匹配指定事件（具备对应监听器，非自身入场，且通过可选前置过滤）。
+ * 判断某张场上常时牌是否匹配指定事件（具备对应监听器，未被锁死沉默，非自身入场，且通过可选前置过滤）。
  */
 function matchesEventListener(
   ctx: ActionContext,
@@ -22,6 +23,7 @@ function matchesEventListener(
   eventType: TriggerEventType,
   eventPayload: Record<string, unknown>,
 ): boolean {
+  if (isCardSilenced(ctx.state, card)) return false;
   const script = ctx.getCardScript(getEffectiveCardId(card));
   if (!script.onEvent?.[eventType]) return false;
 
@@ -118,8 +120,8 @@ export function executeSingleCardEventListener(
   const card: CardInstance | undefined = player.inPlay.find(
     (c) => c.instanceId === cardInstanceId,
   );
-  // 若该牌在前面结算过程中已离场（被献祭/弹回），跳过
-  if (!card) return;
+  // 若该牌在前面结算过程中已离场（被献祭/弹回）或被锁死沉默，跳过
+  if (!card || isCardSilenced(ctx.state, card)) return;
 
   const script = ctx.getCardScript(getEffectiveCardId(card));
   switch (eventType) {

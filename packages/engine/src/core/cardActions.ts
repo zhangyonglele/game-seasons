@@ -16,6 +16,7 @@ import {
   getPlayerById,
   type CardInstance,
 } from './state';
+import { enterPlayWithUrmianTrapCheck } from './urmianTrap';
 
 interface DependentRavenEntry {
   ownerId: string;
@@ -58,6 +59,20 @@ export function notifyCardLeftPlay(ctx: ActionContext, departedCardInstanceId: s
         card.metadata?.mimickedInstanceId === departedCardInstanceId
       ) {
         dependentRavens.push({ ownerId: player.id, ravenInstanceId: card.instanceId });
+      }
+      // #87 阿戈斯缠绕草：若被锁死的目标神仆离场，清理锁死指向
+      if (
+        card.cardId === 87 &&
+        card.metadata?.deadboltedTargetInstanceId === departedCardInstanceId
+      ) {
+        delete card.metadata.deadboltedTargetInstanceId;
+        delete card.metadata.deadboltedTargetOwnerId;
+        ctx.events.push({
+          type: 'DEADBOLT_CLEARED',
+          sourceCardInstanceId: card.instanceId,
+          targetCardInstanceId: departedCardInstanceId,
+          reason: 'TARGET_LEFT_PLAY',
+        });
       }
     }
   }
@@ -156,11 +171,14 @@ export function sacrificeCardInPlay(
     reason,
   });
 
-  // 清除渡鸦拟态与当轮转换器元数据，避免重新抽到/复活时残留
+  // 清除渡鸦拟态、当轮转换器、陷阱与锁死元数据，避免重新抽到/复活时残留
   if (card.metadata) {
     delete card.metadata.mimickedInstanceId;
     delete card.metadata.mimickedCardId;
     delete card.metadata.ioTriggeredThisRound;
+    delete card.metadata.hasTrapToken;
+    delete card.metadata.deadboltedTargetInstanceId;
+    delete card.metadata.deadboltedTargetOwnerId;
   }
 
   moveCardToDiscard(ctx, card, playerId, true, reason);
@@ -215,6 +233,25 @@ export function bounceCardToHand(
     delete card.metadata.mimickedInstanceId;
     delete card.metadata.mimickedCardId;
     delete card.metadata.ioTriggeredThisRound;
+    delete card.metadata.hasTrapToken;
+    delete card.metadata.deadboltedTargetInstanceId;
+    delete card.metadata.deadboltedTargetOwnerId;
+  }
+
+  // 扩展 2 #999 复制体铁律：永不可回手、永不进弃牌堆，被弹回时直接移出游戏
+  if (getCardDefinition(card.cardId).flags?.isReplicaTokenCard) {
+    card.ownerId = null;
+    card.isTapped = false;
+    ctx.events.push({
+      type: 'CARD_REMOVED_FROM_GAME',
+      playerId,
+      cardInstanceId: card.instanceId,
+      cardId: card.cardId,
+      reason: `REPLICA_BOUNCED_${source}`,
+    });
+    checkAndPushReserveOverflow(ctx, playerId);
+    notifyCardLeftPlay(ctx, card.instanceId);
+    return card;
   }
 
   ctx.events.push({
@@ -232,11 +269,12 @@ export function bounceCardToHand(
 }
 
 /**
- * 通过卡牌效果免费召唤入场（source = 'FREE_EFFECT'，如 #09 圣杯 / #24 梦境药水 / #34 水晶球）：
+ * 通过卡牌效果免费召唤入场（source = 'FREE_EFFECT'，如 #09 圣杯 / #24 梦境药水 / #34 水晶球 / #77 永恒圣杯）：
  * - 拦截 #56 梅索迪的魔灯（flags.cannotEnterPlayViaOtherCards === true）
  * - 仍须满足 inPlay.length < summoningGauge（否则暗置弃置）
+ * - 经过 #85 乌尔姆心灵牢笼陷阱拦截检查
  * - 跳过基础费用与对手奥术水蛭税
- * - 不触发 #06 春神权杖、#30 杨格的遗忘花瓶
+ * - 不触发 #06 春神权杖、#30 杨格的遗忘花瓶、#72 熔岩之核
  * - 正常触发目标卡自身的 onSummon（支持 #09 套娃拉出 #09）
  */
 export function summonCardByFreeEffect(
@@ -257,33 +295,9 @@ export function summonCardByFreeEffect(
     return false;
   }
 
-  card.ownerId = playerId;
-  card.isTapped = false;
-  player.inPlay.push(card);
-
-  ctx.events.push({
-    type: 'CARD_SUMMONED',
-    playerId,
-    cardInstanceId: card.instanceId,
-    cardId: card.cardId,
+  return enterPlayWithUrmianTrapCheck(ctx, playerId, card, {
     source: 'FREE_EFFECT',
+    summonPayload: { freeEffect: true },
+    reason,
   });
-
-  const playerIdx = ctx.state.players.findIndex((p) => p.id === playerId);
-  ctx.enqueueEvent(
-    'CARD_SUMMONED',
-    {
-      playerId,
-      cardInstanceId: card.instanceId,
-      cardId: card.cardId,
-      source: 'FREE_EFFECT',
-    },
-    playerIdx,
-  );
-
-  ctx.getCardScript(card.cardId).onSummon?.(ctx, card, { freeEffect: true });
-  // 入场若为 #56/#57 降低储备上限，立即检查溢出
-  checkAndPushReserveOverflow(ctx, playerId);
-  drainPendingTriggers(ctx);
-  return true;
 }

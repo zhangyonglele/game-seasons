@@ -1,9 +1,11 @@
 import {
+  ALL_ENCHANTMENT_DEFINITIONS,
   EK_ENCHANTMENT_DEFINITIONS,
+  POD_ENCHANTMENT_DEFINITIONS,
   type EnchantmentId,
   type PlayerCount,
 } from '@seasons/game-data';
-import type { EnchantmentMode, GameDifficulty } from '@seasons/protocol';
+import type { EnchantmentMode, ExpansionId, GameDifficulty } from '@seasons/protocol';
 import {
   Bot,
   ChevronDown,
@@ -74,12 +76,25 @@ export function LocalMatchSetupModal({
   const [hotseatPrivacyShield, setHotseatPrivacyShield] = useState(false);
   const [manualDiceRoll, setManualDiceRoll] = useState(true);
   const [enableEK, setEnableEK] = useState(false);
+  const [enablePOD, setEnablePOD] = useState(false);
   const [enchantmentMode, setEnchantmentMode] = useState<EnchantmentMode>('RANDOM');
   const [specifiedEnchantmentId, setSpecifiedEnchantmentId] = useState<EnchantmentId>(
     EK_ENCHANTMENT_DEFINITIONS[0]!.id,
   );
   const [enableSpecialAbilityTokens, setEnableSpecialAbilityTokens] = useState(true);
   const [showAdvancedRules, setShowAdvancedRules] = useState(false);
+
+  const availableEnchantments =
+    enableEK && enablePOD
+      ? ALL_ENCHANTMENT_DEFINITIONS
+      : enablePOD
+        ? POD_ENCHANTMENT_DEFINITIONS
+        : EK_ENCHANTMENT_DEFINITIONS;
+  const effectiveSpecifiedEnchantmentId: EnchantmentId = availableEnchantments.some(
+    (e) => e.id === specifiedEnchantmentId,
+  )
+    ? specifiedEnchantmentId
+    : availableEnchantments[0]!.id;
 
   useEffect(() => {
     if (open) {
@@ -127,6 +142,12 @@ export function LocalMatchSetupModal({
 
   const handleStart = () => {
     const ekActive = enableEK && difficulty !== 'APPRENTICE';
+    const podActive = enablePOD && difficulty !== 'APPRENTICE';
+    const anyExpActive = ekActive || podActive;
+    const expansions: ExpansionId[] = [
+      ...(ekActive ? (['ENCHANTED_KINGDOM'] as const) : []),
+      ...(podActive ? (['PATH_OF_DESTINY'] as const) : []),
+    ];
     onStartMatch({
       playerCount,
       difficulty,
@@ -135,11 +156,13 @@ export function LocalMatchSetupModal({
       finiteEnergyPool,
       hotseatPrivacyShield,
       manualDiceRoll,
-      expansions: ekActive ? ['ENCHANTED_KINGDOM'] : [],
-      enchantmentMode: ekActive ? enchantmentMode : 'NONE',
+      expansions,
+      enchantmentMode: anyExpActive ? enchantmentMode : 'NONE',
       specifiedEnchantmentId:
-        ekActive && enchantmentMode === 'SPECIFIED' ? specifiedEnchantmentId : undefined,
-      enableSpecialAbilityTokens: ekActive ? enableSpecialAbilityTokens : false,
+        anyExpActive && enchantmentMode === 'SPECIFIED'
+          ? effectiveSpecifiedEnchantmentId
+          : undefined,
+      enableSpecialAbilityTokens: anyExpActive ? enableSpecialAbilityTokens : false,
     });
   };
 
@@ -286,7 +309,7 @@ export function LocalMatchSetupModal({
             </div>
           </div>
 
-          {/* 扩展包 1：魔法王国 */}
+          {/* 扩展包选择：扩展 1 魔法王国 + 扩展 2 命运之路 */}
           <div className="rounded-2xl border border-violet-500/30 bg-violet-950/20 p-4 space-y-3">
             <label
               className={`flex items-start justify-between gap-3 ${
@@ -302,7 +325,7 @@ export function LocalMatchSetupModal({
                   className="mt-1 accent-violet-500"
                 />
                 <div>
-                  <div className="text-xs font-extrabold text-violet-200 flex items-center gap-1.5">
+                  <div className="text-xs font-extrabold text-violet-200 flex flex-wrap items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 text-violet-300" />
                     扩展 1：魔法王国（Enchanted Kingdom）
                     <span className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/30 text-[10px] text-violet-200">
@@ -311,14 +334,44 @@ export function LocalMatchSetupModal({
                   </div>
                   <div className="text-[11px] text-slate-400 mt-0.5">
                     {difficulty === 'APPRENTICE'
-                      ? '学徒预设模式仅使用固定基础牌组；切换至「魔法师」或「大法师」即可启用魔法王国。'
+                      ? '学徒预设模式仅使用固定基础牌组；切换至「魔法师」或「大法师」即可启用扩展包。'
                       : '混入 #51–#70 力量牌、公共能量池扩容至 20/色，并启用全局结界与个人特殊能力标记。'}
                   </div>
                 </div>
               </div>
             </label>
 
-            {enableEK && difficulty !== 'APPRENTICE' && (
+            <label
+              className={`flex items-start justify-between gap-3 pt-2.5 border-t border-violet-500/20 ${
+                difficulty === 'APPRENTICE' ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  disabled={difficulty === 'APPRENTICE'}
+                  checked={enablePOD && difficulty !== 'APPRENTICE'}
+                  onChange={(e) => setEnablePOD(e.target.checked)}
+                  className="mt-1 accent-rose-500"
+                />
+                <div>
+                  <div className="text-xs font-extrabold text-rose-200 flex flex-wrap items-center gap-1.5">
+                    <Dices className="w-3.5 h-3.5 text-rose-300" />
+                    扩展 2：命运之路（Path of Destiny）
+                    <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/30 text-[10px] text-rose-200">
+                      +42 牌 · 10 结界 · 6 能力标记 · 命运骰
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">
+                    {difficulty === 'APPRENTICE'
+                      ? '切换至「魔法师」或「大法师」即可启用命运之路（支持单开或与魔法王国混玩）。'
+                      : '混入 #71–#91 力量牌（含放逐者伊格拉穆尔）、命运骰子、复制体牌池、陷阱与锁死机制。'}
+                  </div>
+                </div>
+              </div>
+            </label>
+
+            {(enableEK || enablePOD) && difficulty !== 'APPRENTICE' && (
               <div className="pt-2 border-t border-violet-500/20 grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <div className="text-[11px] font-bold text-violet-200 mb-1.5">全局结界牌</div>
@@ -340,13 +393,13 @@ export function LocalMatchSetupModal({
                   </div>
                   {enchantmentMode === 'SPECIFIED' && (
                     <select
-                      value={specifiedEnchantmentId}
+                      value={effectiveSpecifiedEnchantmentId}
                       onChange={(e) => setSpecifiedEnchantmentId(e.target.value as EnchantmentId)}
                       className="mt-2 w-full rounded-lg bg-slate-950 border border-violet-500/40 px-2.5 py-1.5 text-xs text-violet-100 focus:outline-none focus:border-violet-400"
                     >
-                      {EK_ENCHANTMENT_DEFINITIONS.map((ench) => (
+                      {availableEnchantments.map((ench) => (
                         <option key={ench.id} value={ench.id}>
-                          #{ench.numberInSet} {ench.nameZh} ({ench.affectsPhase === 'PRELUDE' ? '序章' : '锦标赛'})
+                          [{ench.expansionSet === 'PATH_OF_DESTINY' ? '二扩' : '一扩'} #{ench.numberInSet}] {ench.nameZh} ({ench.affectsPhase === 'PRELUDE' ? '序章' : '锦标赛'})
                         </option>
                       ))}
                     </select>

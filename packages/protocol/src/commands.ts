@@ -36,6 +36,13 @@ export const InterruptTypeSchema = z.enum([
   'CHOOSE_MULTI_DISCARD_FOR_REDRAW',
   'CHOOSE_DISCARD_HAND_CARD',
   'CHOOSE_STEAL_ENERGY',
+  // ---- Expansion 2: Path of Destiny ----
+  'CHOOSE_ROLL_DESTINY_DIE',
+  'RESOLVE_TWIST_OF_FATE',
+  'RESOLVE_URMIAN_TRAP',
+  'ARRANGE_SEPULCHRAL_THREE',
+  'CHOOSE_ANCIENTS_POTION_TWO_MODES',
+  'DECLARE_IGRAMUL_CARD_NAME',
 ]);
 export type InterruptType = z.infer<typeof InterruptTypeSchema>;
 
@@ -128,6 +135,7 @@ export const PlayerCommandSchema = z.discriminatedUnion('type', [
     ...BaseCommandFields,
     type: z.literal('SUMMON_CARD'),
     cardInstanceId: z.string().min(1),
+    fromZone: z.enum(['HAND', 'OTUS', 'DISCARD']).optional(),
     payment: SummonPaymentPlanSchema.optional(),
   }),
   z.object({

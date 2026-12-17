@@ -11,6 +11,7 @@ import {
   type InterruptTask,
 } from '@seasons/engine';
 import {
+  DIE_OF_DESTINY_FACES,
   ELEMENTS_ORDER,
   MONTHS_PER_YEAR,
   getCardDefinition,
@@ -19,7 +20,7 @@ import {
 } from '@seasons/game-data';
 import type { EnergySourceSlot } from '@seasons/protocol';
 import { useEffect, useState } from 'react';
-import { ELEMENT_LABELS, SEASON_LABELS } from '../data/cardTexts';
+import { ELEMENT_LABELS, SEASON_LABELS, formatDestinyFace } from '../data/cardTexts';
 import { useGameStore } from '../store/gameStore';
 import {
   buildSummonPaymentFromDiscountOption,
@@ -27,6 +28,7 @@ import {
   expandElementCounts,
   needsManualDiscountChoice,
 } from '../utils/summonDiscount';
+import { DestinyDieView } from './DestinyDieView';
 import { ElementIcon } from './ElementIcon';
 import { PeekableModal } from './PeekableModal';
 import { PowerCard } from './PowerCard';
@@ -106,6 +108,17 @@ export function InterruptModalRouter({
   const [ravenChosenTargetId, setRavenChosenTargetId] = useState<string | null>(null);
   const [ravenDynamicEls, setRavenDynamicEls] = useState<ElementType[]>([]);
   const [ravenDiscountKey, setRavenDiscountKey] = useState<string>('');
+  // Expansion 2 interrupt states
+  const [sepulchralAssign, setSepulchralAssign] = useState<{
+    toHandId: string | null;
+    toTopDeckId: string | null;
+    toBottomDeckId: string | null;
+  }>({ toHandId: null, toTopDeckId: null, toBottomDeckId: null });
+  const [potionModes, setPotionModes] = useState<
+    Array<'GAIN_4_ENERGY' | 'GAIN_GAUGE_2' | 'DRAW_2_KEEP_1' | 'TRANSMUTE_RESERVE'>
+  >([]);
+  const [igramulSearch, setIgramulSearch] = useState('');
+  const [nightshadeTargetId, setNightshadeTargetId] = useState<string | null>(null);
 
   useEffect(() => {
     setSelectedIndices([]);
@@ -117,6 +130,10 @@ export function InterruptModalRouter({
     setMirrorCount(1);
     setOrbSelectedSlots([]);
     setReorderIds(getInitialReorderIds(task));
+    setSepulchralAssign({ toHandId: null, toTopDeckId: null, toBottomDeckId: null });
+    setPotionModes([]);
+    setIgramulSearch('');
+    setNightshadeTargetId(null);
     if (task.type === 'RESOLVE_DECK_SEARCH_KEEP_OR_RETRY') {
       const te = task.payload.targetElement as ElementType | undefined;
       setRetryElement(te ?? 'water');
@@ -543,11 +560,22 @@ export function InterruptModalRouter({
           );
         })()}
 
-        {/* 6. 虔诚的西拉斯：对手献祭 1 张场上牌 */}
+        {/* 6. 虔诚的西拉斯 / POD_05 坠入虚空：献祭 1 张场上牌 */}
         {task.type === 'OPPONENT_SACRIFICE_CARD' && (
           <div className="space-y-4">
             <p className="text-sm text-slate-300">
-              对手召唤了《虔诚的西拉斯》，请点击你场上的 <strong className="text-rose-300">1 张卡牌</strong> 将其献祭：
+              {task.onResolveEffectId === 'POD_05_INTO_THE_VOID_SACRIFICE' ? (
+                <>
+                  全局结界【坠入虚空】：你的水晶未达到{' '}
+                  <strong className="text-amber-300">{String(task.payload.threshold ?? 10)}</strong>{' '}
+                  门槛，请点击你场上的 <strong className="text-rose-300">1 张卡牌</strong> 将其献祭：
+                </>
+              ) : (
+                <>
+                  对手召唤了《虔诚的西拉斯》，请点击你场上的{' '}
+                  <strong className="text-rose-300">1 张卡牌</strong> 将其献祭：
+                </>
+              )}
             </p>
             <div className="flex flex-wrap justify-center gap-3">
               {targetPlayer.inPlay.map((card) => (
@@ -1658,6 +1686,467 @@ export function InterruptModalRouter({
             );
           }
 
+          // ---- 扩展 2（命运之路）CHOOSE_CARD_MODE_OR_OPTION 处理器 ----
+          if (task.onResolveEffectId === 'POD_02_ARUS_PASS_CARD') {
+            const recipientId = task.payload.recipientPlayerId as string | undefined;
+            const recipientName = recipientId
+              ? (state.players.find((p) => p.id === recipientId)?.name ?? '左手边玩家')
+              : '左手边玩家';
+            return (
+              <div className="space-y-4">
+                <p className="text-sm text-slate-300">
+                  全局结界【阿鲁斯的诡计】：换年时请选择 <strong className="text-amber-300">1 张手牌</strong> 秘密交给{' '}
+                  <strong className="text-white">{recipientName}</strong>：
+                </p>
+                <div className="flex flex-wrap justify-center gap-3">
+                  {targetPlayer.hand.map((card) => (
+                    <PowerCard
+                      key={card.instanceId}
+                      cardId={card.cardId}
+                      instance={card}
+                      playerCount={state.config.playerCount}
+                      useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                      actionable
+                      onClick={() => submit({ cardInstanceId: card.instanceId })}
+                    />
+                  ))}
+                </div>
+              </div>
+            );
+          }
+
+          if (task.onResolveEffectId === 'POD_08_TAILWIND_DECISION') {
+            return (
+              <div className="space-y-4">
+                <p className="text-sm text-slate-300">
+                  全局结界【顺风】：轮末结算阶段，是否从储备区弃置 <strong className="text-cyan-300">1 枚风能量</strong> 以立即获得{' '}
+                  <strong className="text-amber-300">+4 水晶</strong>？
+                </p>
+                <div className="flex flex-wrap justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => submit({ discardAir: true })}
+                    className="px-5 py-2.5 rounded-xl text-sm font-extrabold bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+                  >
+                    弃置 1 风能量 → 获得 +4 水晶
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => submit({ discardAir: false })}
+                    className="px-5 py-2.5 rounded-xl text-sm font-bold bg-slate-800 border border-slate-600 text-slate-200 hover:bg-slate-700 cursor-pointer"
+                  >
+                    放弃，保留风能量
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          if (task.onResolveEffectId === 'CARD_71_DRAGONSOUL_STRAIGHTEN') {
+            const ids = (task.payload.eligibleCardInstanceIds as string[] | undefined) ?? [];
+            const candidates: Array<{ ownerName: string; card: CardInstance }> = [];
+            for (const p of state.players) {
+              for (const c of p.inPlay) {
+                if (ids.includes(c.instanceId)) {
+                  candidates.push({ ownerName: p.name, card: c });
+                }
+              }
+            }
+            return (
+              <div className="space-y-4">
+                <p className="text-sm text-slate-300">
+                  《龙魂》：请选择场上的 <strong className="text-amber-300">1 张已横置力量牌</strong> 使其重新竖直（并准备激活）：
+                </p>
+                <div className="flex flex-wrap justify-center gap-3">
+                  {candidates.map(({ ownerName, card }) => (
+                    <div key={card.instanceId} className="flex flex-col items-center gap-1">
+                      <span className="text-[11px] font-bold text-slate-400">{ownerName}</span>
+                      <PowerCard
+                        cardId={card.cardId}
+                        instance={card}
+                        playerCount={state.config.playerCount}
+                        useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                        actionable
+                        onClick={() => submit({ cardInstanceId: card.instanceId })}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          }
+
+          if (task.onResolveEffectId === 'CARD_76_COLOF_REROLL') {
+            const unpickedDie = state.board.currentRoundDice.find(
+              (d) => d.id === state.board.unpickedDieId,
+            );
+            return (
+              <div className="space-y-4">
+                <p className="text-sm text-slate-300">
+                  《科洛夫日晷》：轮末时间推进前，是否重掷当前未选中的季节时间骰？（重掷后须接受新点数）
+                </p>
+                {unpickedDie && (
+                  <div className="flex justify-center">
+                    <SeasonDieView die={unpickedDie} isTimeDie size="md" />
+                  </div>
+                )}
+                <div className="flex flex-wrap justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => submit({ reroll: true })}
+                    className="px-5 py-2.5 rounded-xl text-sm font-extrabold bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+                  >
+                    重掷时间骰
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => submit({ reroll: false })}
+                    className="px-5 py-2.5 rounded-xl text-sm font-bold bg-slate-800 border border-slate-600 text-slate-200 hover:bg-slate-700 cursor-pointer"
+                  >
+                    保留当前时间骰
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          if (task.onResolveEffectId === 'CARD_77_CHALICE_STORE') {
+            const uniqueEls = Array.from(new Set(targetPlayer.reserve));
+            return (
+              <div className="space-y-4">
+                <p className="text-sm text-slate-300">
+                  《永恒圣杯》：每回合结束时可选择将储备区的 <strong className="text-sky-300">1 枚能量</strong> 存入圣杯（集齐 4 枚可激活从手牌免费召唤 1 张力量牌）：
+                </p>
+                <div className="flex flex-wrap justify-center gap-2.5">
+                  {uniqueEls.map((el) => (
+                    <button
+                      key={el}
+                      type="button"
+                      onClick={() => submit({ element: el })}
+                      className="flex items-center gap-2 px-4 py-2.5 rounded-xl border border-sky-400/50 bg-sky-500/15 hover:bg-sky-500/25 text-sky-100 text-xs font-bold cursor-pointer"
+                    >
+                      <ElementIcon element={el} size="sm" showLabel />
+                      <span>存入圣杯</span>
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => submit({ element: null })}
+                    className="px-4 py-2.5 rounded-xl border border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
+                  >
+                    本回合不存入
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          if (
+            task.onResolveEffectId === 'CARD_80_REPLICATOR_WATER' ||
+            task.onResolveEffectId === 'CARD_88_IOS_MINION_AIR'
+          ) {
+            const isReplicator = task.onResolveEffectId === 'CARD_80_REPLICATOR_WATER';
+            const slots = (task.payload.availableSlots as EnergySourceSlot[] | undefined) ?? [];
+            return (
+              <div className="space-y-4">
+                <p className="text-sm text-slate-300">
+                  {isReplicator
+                    ? '《艾奥里斯复制器》：请选择支付 1 枚水能量（储备区或水之护符）以生成一个 7 分复制体：'
+                    : '《伊奥的仆从》：请选择支付 1 枚风能量（储备区或水之护符），使其重置并移交给左手边对手：'}
+                </p>
+                <div className="flex flex-wrap justify-center gap-2.5">
+                  {slots.map((slot, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => submit({ energySource: slot })}
+                      className="flex items-center gap-2 px-4 py-2.5 rounded-xl border border-amber-400/50 bg-slate-800 hover:bg-amber-500/20 text-white text-xs font-bold cursor-pointer"
+                    >
+                      <ElementIcon element={slot.element} size="sm" showLabel />
+                      <span className="text-slate-300">
+                        {slot.source === 'RESERVE' ? '储备区' : '水之护符容器'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          }
+
+          if (task.onResolveEffectId === 'CARD_81_ESTORIAN_HARP') {
+            const eligible = (task.payload.eligibleElements as ElementType[] | undefined) ?? [];
+            return (
+              <div className="space-y-4">
+                <p className="text-sm text-slate-300">
+                  《埃斯托利亚竖琴》：请选择要弃置的 <strong className="text-amber-300">2 枚同色能量</strong>，以换取 +3 水晶与召唤等级 +1：
+                </p>
+                <div className="flex flex-wrap justify-center gap-3">
+                  {eligible.map((el) => (
+                    <button
+                      key={el}
+                      type="button"
+                      onClick={() => submit({ element: el })}
+                      className="flex items-center gap-2 px-4 py-2.5 rounded-xl border border-amber-400/50 bg-amber-500/15 hover:bg-amber-500/25 text-amber-100 text-xs font-extrabold cursor-pointer"
+                    >
+                      <ElementIcon element={el} size="sm" />
+                      <ElementIcon element={el} size="sm" />
+                      <span>弃 2 枚{ELEMENT_LABELS[el].zh}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          }
+
+          if (task.onResolveEffectId === 'CARD_82_CHRONO_RING') {
+            return (
+              <div className="space-y-4">
+                <p className="text-sm text-slate-300">
+                  《时空指环》触发（季节指示物前进了至少 3 格）：请选择你的奖励模式：
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => submit({ mode: 'CRYSTALS_4' })}
+                    className="p-4 rounded-xl border border-amber-400/50 bg-amber-500/15 hover:bg-amber-500/25 text-left cursor-pointer"
+                  >
+                    <div className="text-sm font-extrabold text-amber-200">+4 水晶</div>
+                    <div className="text-xs text-slate-300 mt-1">立即获得 4 枚水晶。</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => submit({ mode: 'ENERGY_1' })}
+                    className="p-4 rounded-xl border border-sky-400/50 bg-sky-500/15 hover:bg-sky-500/25 text-left cursor-pointer"
+                  >
+                    <div className="text-sm font-extrabold text-sky-200">+1 任意能量</div>
+                    <div className="text-xs text-slate-300 mt-1">从公共能量池自选 1 枚能量加入储备区。</div>
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          if (task.onResolveEffectId === 'CARD_84_CARNIVORA') {
+            const revealed = (task.payload.revealedCards as CardInstance[] | undefined) ?? [];
+            const topCard = revealed[0];
+            const canDrawToHand = Boolean(task.payload.canDrawToHand);
+            return (
+              <div className="space-y-4">
+                <p className="text-sm text-slate-300">
+                  《食肉魔草》：你私密检视了牌库顶的 1 张力量牌，请选择处理方式：
+                </p>
+                {topCard && (
+                  <div className="flex justify-center">
+                    <PowerCard
+                      cardId={topCard.cardId}
+                      instance={topCard}
+                      playerCount={state.config.playerCount}
+                      useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                    />
+                  </div>
+                )}
+                <div className="flex flex-wrap justify-center gap-3">
+                  <button
+                    type="button"
+                    disabled={!canDrawToHand}
+                    onClick={() => submit({ action: 'TAKE_TO_HAND' })}
+                    className="px-5 py-2.5 rounded-xl text-sm font-extrabold bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    收入手牌（并使召唤等级 -1）
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => submit({ action: 'PUT_BACK' })}
+                    className="px-5 py-2.5 rounded-xl text-sm font-bold bg-slate-800 border border-slate-600 text-slate-200 hover:bg-slate-700 cursor-pointer"
+                  >
+                    原样放回牌库顶
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          if (task.onResolveEffectId === 'CARD_86_SERVANT_DECISION') {
+            const revealed = (task.payload.revealedCards as CardInstance[] | undefined) ?? [];
+            const card = revealed[0];
+            return (
+              <div className="space-y-4">
+                <p className="text-sm text-slate-300">
+                  《拉格菲尔德的仆从》：你抽到了以下力量牌，请选择收入手牌，或将其弃置以使召唤等级 +1：
+                </p>
+                {card && (
+                  <div className="flex justify-center">
+                    <PowerCard
+                      cardId={card.cardId}
+                      instance={card}
+                      playerCount={state.config.playerCount}
+                      useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                    />
+                  </div>
+                )}
+                <div className="flex flex-wrap justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => submit({ action: 'KEEP' })}
+                    className="px-5 py-2.5 rounded-xl text-sm font-extrabold bg-sky-500 text-slate-950 hover:bg-sky-400 cursor-pointer"
+                  >
+                    收入手牌
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => submit({ action: 'DISCARD_FOR_GAUGE' })}
+                    className="px-5 py-2.5 rounded-xl text-sm font-extrabold bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+                  >
+                    弃置此牌 → 召唤等级 +1
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          if (task.onResolveEffectId === 'CARD_87_TANGLEWEED_TARGET') {
+            const candidates =
+              (task.payload.candidates as
+                | Array<{ ownerId: string; cardInstanceId: string; cardId: number }>
+                | undefined) ?? [];
+            return (
+              <div className="space-y-4">
+                <p className="text-sm text-slate-300">
+                  《阿戈斯缠绕藤》：请选择对手场上的 <strong className="text-rose-300">1 张神仆</strong> 将其锁死（所有效果与触发均失效，直至缠绕藤离场）：
+                </p>
+                <div className="flex flex-wrap justify-center gap-3">
+                  {candidates.map((cand) => {
+                    const opp = state.players.find((p) => p.id === cand.ownerId);
+                    const card = opp?.inPlay.find((c) => c.instanceId === cand.cardInstanceId);
+                    return (
+                      <div key={cand.cardInstanceId} className="flex flex-col items-center gap-1">
+                        <span className="text-[11px] font-bold text-slate-400">
+                          {opp?.name ?? cand.ownerId}
+                        </span>
+                        <PowerCard
+                          cardId={cand.cardId}
+                          instance={card}
+                          playerCount={state.config.playerCount}
+                          useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                          actionable
+                          onClick={() => submit({ targetCardInstanceId: cand.cardInstanceId })}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          }
+
+          if (task.onResolveEffectId === 'CARD_90_NIGHTSHADE_GIVE') {
+            const recipients = (task.payload.eligibleRecipientIds as string[] | undefined) ?? [];
+            const effectiveRecipientId =
+              nightshadeTargetId && recipients.includes(nightshadeTargetId)
+                ? nightshadeTargetId
+                : (recipients[0] ?? null);
+            return (
+              <div className="space-y-4">
+                <p className="text-sm text-slate-300">
+                  《狡诈夜影》：你已暗抽 2 张牌入手，现在必须选择 <strong className="text-amber-300">场上牌最少的对手</strong> 并交出你手牌中的 <strong className="text-amber-300">1 张牌</strong>：
+                </p>
+                {recipients.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold text-slate-400">选择接收对手：</span>
+                    {recipients.map((rid) => {
+                      const rp = state.players.find((p) => p.id === rid);
+                      const active = effectiveRecipientId === rid;
+                      return (
+                        <button
+                          key={rid}
+                          type="button"
+                          onClick={() => setNightshadeTargetId(rid)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
+                            active
+                              ? 'bg-amber-500/25 border-amber-400 text-amber-100'
+                              : 'bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-500'
+                          }`}
+                        >
+                          {rp?.name ?? rid}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                <div className="flex flex-wrap justify-center gap-3">
+                  {targetPlayer.hand.map((card) => (
+                    <PowerCard
+                      key={card.instanceId}
+                      cardId={card.cardId}
+                      instance={card}
+                      playerCount={state.config.playerCount}
+                      useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                      actionable={Boolean(effectiveRecipientId)}
+                      onClick={() => {
+                        if (!effectiveRecipientId) return;
+                        submit({
+                          cardInstanceId: card.instanceId,
+                          targetPlayerId: effectiveRecipientId,
+                        });
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+            );
+          }
+
+          if (task.onResolveEffectId === 'SAT_18_EARLY_LIBRARY_PICK') {
+            return (
+              <div className="space-y-4">
+                <p className="text-sm text-slate-300">
+                  能力标记 #18：请从你的 <strong className="text-sky-300">第 2 年</strong> 或{' '}
+                  <strong className="text-violet-300">第 3 年</strong> 藏书堆中提前挑选 1 张力量牌直接加入手牌：
+                </p>
+                {targetPlayer.libraryYear2.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-bold text-sky-300">第 2 年藏书：</div>
+                    <div className="flex flex-wrap justify-center gap-3">
+                      {targetPlayer.libraryYear2.map((card) => (
+                        <PowerCard
+                          key={card.instanceId}
+                          cardId={card.cardId}
+                          instance={card}
+                          playerCount={state.config.playerCount}
+                          useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                          actionable
+                          onClick={() =>
+                            submit({ sourceLibrary: 2, cardInstanceId: card.instanceId })
+                          }
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {targetPlayer.libraryYear3.length > 0 && (
+                  <div className="space-y-2 pt-2 border-t border-slate-800">
+                    <div className="text-xs font-bold text-violet-300">第 3 年藏书：</div>
+                    <div className="flex flex-wrap justify-center gap-3">
+                      {targetPlayer.libraryYear3.map((card) => (
+                        <PowerCard
+                          key={card.instanceId}
+                          cardId={card.cardId}
+                          instance={card}
+                          playerCount={state.config.playerCount}
+                          useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                          actionable
+                          onClick={() =>
+                            submit({ sourceLibrary: 3, cardInstanceId: card.instanceId })
+                          }
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          }
+
           return <p className="text-sm text-rose-300">未知中断处理器：{task.onResolveEffectId}</p>;
         })()}
 
@@ -2231,21 +2720,29 @@ export function InterruptModalRouter({
           );
         })()}
 
-        {/* 18. 扩展 1：弃 1 手牌（或可选献祭 1 场上牌：#60/#69/EK_06/SAT_02） */}
+        {/* 18. 扩展 1/2：弃 1 手牌（或可选献祭 1 场上牌：#60/#69/#78/EK_06/SAT_02） */}
         {task.type === 'CHOOSE_DISCARD_HAND_CARD' && (() => {
           const allowInPlay = Boolean(task.payload.allowSacrificeInPlay);
+          const filterCategory = task.payload.filterCategory as 'ITEM' | 'FAMILIAR' | undefined;
+          const eligibleHand = filterCategory
+            ? targetPlayer.hand.filter((c) => getCardDefinition(c.cardId).category === filterCategory)
+            : targetPlayer.hand;
           return (
             <div className="space-y-4">
               <p className="text-sm text-slate-300">
-                {allowInPlay
-                  ? '请选择弃置 1 张手牌，或献祭场上 1 张力量牌：'
-                  : '请选择弃置 1 张手牌：'}
+                {filterCategory === 'ITEM'
+                  ? '《凛冬法杖》：请选择弃置手牌中的 1 张魔器（ITEM），以获得 3 枚自选能量：'
+                  : filterCategory === 'FAMILIAR'
+                    ? '请选择弃置手牌中的 1 张神仆（FAMILIAR）：'
+                    : allowInPlay
+                      ? '请选择弃置 1 张手牌，或献祭场上 1 张力量牌：'
+                      : '请选择弃置 1 张手牌：'}
               </p>
-              {targetPlayer.hand.length > 0 && (
+              {eligibleHand.length > 0 && (
                 <div className="space-y-2">
                   <div className="text-xs font-bold text-slate-400">手牌（点击弃置）：</div>
                   <div className="flex flex-wrap justify-center gap-3">
-                    {targetPlayer.hand.map((card) => (
+                    {eligibleHand.map((card) => (
                       <PowerCard
                         key={card.instanceId}
                         cardId={card.cardId}
@@ -2330,6 +2827,477 @@ export function InterruptModalRouter({
           );
         })()}
 
+        {/* 20. 扩展 2：回合前统一掷骰窗口（命运骰 / 能力标记#17 / 坚定之骰 / 恶意之骰） */}
+        {task.type === 'CHOOSE_ROLL_DESTINY_DIE' && (() => {
+          const pickedDie = state.board.currentRoundDice.find(
+            (d) => d.id === targetPlayer.selectedDieId,
+          );
+          const canRollDestinyDie = Boolean(task.payload.canRollDestinyDie);
+          const canUseSat17Reroll = Boolean(task.payload.canUseSat17Reroll);
+          const hasSteadfastDie = Boolean(task.payload.hasSteadfastDie);
+          const maliceIds = (task.payload.availableMaliceIds as string[] | undefined) ?? [];
+          const isForceOfDestiny =
+            Boolean(task.payload.forceOfDestinyBonus) ||
+            state.board.activeEnchantmentId === 'POD_06_FORCE_OF_DESTINY';
+          return (
+            <div className="space-y-4">
+              <p className="text-sm text-slate-300">
+                本回合结算所选季节骰之前，你可以选择保留并执行原季节骰，或触发以下替代 / 重掷能力：
+              </p>
+              {pickedDie && (
+                <div className="flex items-center justify-center gap-5 py-2">
+                  <div className="flex flex-col items-center gap-1">
+                    <span className="text-[11px] font-bold text-slate-400">当前所选季节骰</span>
+                    <SeasonDieView die={pickedDie} size="md" />
+                  </div>
+                  {canRollDestinyDie && (
+                    <>
+                      <div className="flex flex-col items-center gap-1 text-amber-300">
+                        <span className="text-xl font-black">⇄</span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40">
+                          可替换为
+                        </span>
+                      </div>
+                      <div className="flex flex-col items-center gap-1">
+                        <span className="text-[11px] font-extrabold text-amber-200">
+                          3D 命运之骰（可点击/拖动预览）
+                        </span>
+                        <DestinyDieView
+                          faceIndex={5}
+                          size="md"
+                          idleSpinMode="float"
+                          forceOfDestinyBonus={isForceOfDestiny}
+                          badgeText="命运骰"
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {canRollDestinyDie && (
+                <div className="rounded-xl border border-amber-400/45 bg-amber-950/25 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-amber-200">
+                      ✦ 命运之骰 6 面一览（放弃季节骰全部行动，改掷命运之骰）
+                    </span>
+                    {isForceOfDestiny && (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-500/25 border border-amber-400/60 text-[10px] font-extrabold text-amber-100">
+                        命运之力生效：额外 +3 水晶
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px]">
+                    {DIE_OF_DESTINY_FACES.map((face) => {
+                      const fmt = formatDestinyFace(face);
+                      return (
+                        <div
+                          key={face.faceIndex}
+                          className="rounded-lg bg-slate-950/70 border border-slate-800 px-2 py-1.5"
+                        >
+                          <div className="font-bold text-amber-200">{fmt.labelZh}</div>
+                          <div className="text-[10px] text-slate-400 mt-0.5 leading-snug">
+                            {fmt.descriptionZh}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => submit({ mode: 'KEEP_DIE' })}
+                  className="px-4 py-2.5 rounded-xl text-xs font-extrabold bg-emerald-500 text-slate-950 hover:bg-emerald-400 cursor-pointer"
+                >
+                  执行当前季节骰
+                </button>
+                {canRollDestinyDie && (
+                  <button
+                    type="button"
+                    onClick={() => submit({ mode: 'ROLL_DESTINY_DIE' })}
+                    className="px-4 py-2.5 rounded-xl text-xs font-extrabold bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 hover:brightness-110 cursor-pointer shadow-md"
+                  >
+                    ✦ 放弃季节骰 → 投掷命运之骰{isForceOfDestiny ? ' (+3水晶)' : ''}
+                  </button>
+                )}
+                {canUseSat17Reroll && (
+                  <button
+                    type="button"
+                    onClick={() => submit({ mode: 'REROLL_SAT_17' })}
+                    className="px-4 py-2.5 rounded-xl text-xs font-bold bg-violet-500/25 border border-violet-400 text-violet-100 hover:bg-violet-500/35 cursor-pointer"
+                  >
+                    标记 #17：重掷当前季节骰
+                  </button>
+                )}
+                {maliceIds.map((mid, idx) => (
+                  <button
+                    key={mid}
+                    type="button"
+                    onClick={() => submit({ mode: 'REROLL_MALICE', maliceCardInstanceId: mid })}
+                    className="px-4 py-2.5 rounded-xl text-xs font-bold bg-rose-500/20 border border-rose-400/60 text-rose-100 hover:bg-rose-500/30 cursor-pointer"
+                  >
+                    恶意之骰{maliceIds.length > 1 ? `#${idx + 1}` : ''}：重掷并 +2 水晶
+                  </button>
+                ))}
+                {hasSteadfastDie && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => submit({ mode: 'STEADFAST_GAUGE' })}
+                      className="px-3.5 py-2 rounded-xl text-xs font-bold bg-sky-500/20 border border-sky-400/50 text-sky-100 hover:bg-sky-500/30 cursor-pointer"
+                    >
+                      坚定之骰：召唤等级 +1
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => submit({ mode: 'STEADFAST_ENERGY' })}
+                      className="px-3.5 py-2 rounded-xl text-xs font-bold bg-sky-500/20 border border-sky-400/50 text-sky-100 hover:bg-sky-500/30 cursor-pointer"
+                    >
+                      坚定之骰：任意 +1 能量
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => submit({ mode: 'STEADFAST_TRANSMUTE' })}
+                      className="px-3.5 py-2 rounded-xl text-xs font-bold bg-sky-500/20 border border-sky-400/50 text-sky-100 hover:bg-sky-500/30 cursor-pointer"
+                    >
+                      坚定之骰：开启晶化权限
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* 21. 扩展 2（#73 命运捉弄）：从 2 张牌中选择 1 张加入藏书 */}
+        {task.type === 'RESOLVE_TWIST_OF_FATE' && (() => {
+          const revealed = (task.payload.revealedCards as CardInstance[] | undefined) ?? [];
+          return (
+            <div className="space-y-4">
+              <p className="text-sm text-slate-300">
+                《命运捉弄》序章结算：请从以下 <strong className="text-amber-300">2 张力量牌</strong> 中挑选 1 张加入你的已选牌库（另 1 张暗置弃置）：
+              </p>
+              <div className="flex flex-wrap justify-center gap-4">
+                {revealed.map((card) => (
+                  <PowerCard
+                    key={card.instanceId}
+                    cardId={card.cardId}
+                    instance={card}
+                    playerCount={state.config.playerCount}
+                    useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                    actionable
+                    onClick={() => submit({ keepCardInstanceId: card.instanceId })}
+                  />
+                ))}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* 22. 扩展 2（#85 乌尔姆心灵牢笼）：陷阱触发二选一 */}
+        {task.type === 'RESOLVE_URMIAN_TRAP' && (() => {
+          const incomingCard = task.payload.incomingCard as CardInstance | undefined;
+          const cageOwnerId = task.payload.cageOwnerId as string | undefined;
+          const cageOwnerName = cageOwnerId
+            ? (state.players.find((p) => p.id === cageOwnerId)?.name ?? '对手')
+            : '对手';
+          return (
+            <div className="space-y-4">
+              <p className="text-sm text-slate-300">
+                <strong className="text-amber-300">{cageOwnerName}</strong> 的《乌尔姆心灵牢笼》陷阱触发！即将进场的卡牌被拦截，你必须二选一：
+              </p>
+              {incomingCard && (
+                <div className="flex flex-col items-center gap-2 rounded-xl border border-amber-400/40 bg-amber-950/20 p-3">
+                  <span className="text-xs font-bold text-amber-200">被拦截的待进场卡牌</span>
+                  <PowerCard
+                    cardId={incomingCard.cardId}
+                    instance={incomingCard}
+                    playerCount={state.config.playerCount}
+                    useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => submit({ action: 'DISCARD_INCOMING' })}
+                    className="mt-1 px-5 py-2 rounded-xl text-xs font-extrabold bg-rose-500 text-white hover:bg-rose-400 cursor-pointer"
+                  >
+                    方案 A：放弃本次召唤并弃置此牌（已付费用不退）
+                  </button>
+                </div>
+              )}
+
+              {targetPlayer.inPlay.length > 0 && (
+                <div className="space-y-2 pt-2 border-t border-slate-800">
+                  <div className="text-xs font-bold text-emerald-300">
+                    方案 B：点击献祭你场上的 1 张力量牌，以放行上述卡牌入场：
+                  </div>
+                  <div className="flex flex-wrap justify-center gap-3">
+                    {targetPlayer.inPlay.map((card) => (
+                      <PowerCard
+                        key={card.instanceId}
+                        cardId={card.cardId}
+                        instance={card}
+                        playerCount={state.config.playerCount}
+                        useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                        actionable
+                        onClick={() =>
+                          submit({
+                            action: 'SACRIFICE_IN_PLAY',
+                            sacrificeCardInstanceId: card.instanceId,
+                          })
+                        }
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* 23. 扩展 2（#79 墓穴护符）：将弃牌堆顶 2/3 张分配至手牌 / 牌库顶 / 牌库底 */}
+        {task.type === 'ARRANGE_SEPULCHRAL_THREE' && (() => {
+          const revealed = (task.payload.revealedCards as CardInstance[] | undefined) ?? [];
+          const needBottom = revealed.length >= 3;
+          const assignSlot = (
+            cardId: string,
+            slot: 'toHandId' | 'toTopDeckId' | 'toBottomDeckId',
+          ) => {
+            setSepulchralAssign((prev) => {
+              const next = { ...prev };
+              if (next.toHandId === cardId) next.toHandId = null;
+              if (next.toTopDeckId === cardId) next.toTopDeckId = null;
+              if (next.toBottomDeckId === cardId) next.toBottomDeckId = null;
+              next[slot] = cardId;
+              return next;
+            });
+          };
+          const canConfirm = Boolean(
+            sepulchralAssign.toHandId &&
+              sepulchralAssign.toTopDeckId &&
+              (!needBottom || sepulchralAssign.toBottomDeckId),
+          );
+          return (
+            <div className="space-y-4">
+              <p className="text-sm text-slate-300">
+                《墓穴护符》：请为弃牌堆顶翻出的 <strong className="text-amber-300">{revealed.length} 张牌</strong> 分别指定去向（每项各 1 张）：
+              </p>
+              <div className="flex flex-wrap justify-center gap-4">
+                {revealed.map((card) => {
+                  const currentRole =
+                    sepulchralAssign.toHandId === card.instanceId
+                      ? 'HAND'
+                      : sepulchralAssign.toTopDeckId === card.instanceId
+                        ? 'TOP'
+                        : sepulchralAssign.toBottomDeckId === card.instanceId
+                          ? 'BOTTOM'
+                          : null;
+                  return (
+                    <div key={card.instanceId} className="flex flex-col items-center gap-2">
+                      <PowerCard
+                        cardId={card.cardId}
+                        instance={card}
+                        playerCount={state.config.playerCount}
+                        useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+                        selected={currentRole !== null}
+                      />
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => assignSlot(card.instanceId, 'toHandId')}
+                          className={`px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                            currentRole === 'HAND'
+                              ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                              : 'bg-slate-800 border-slate-700 text-slate-300 hover:border-emerald-400'
+                          }`}
+                        >
+                          入手牌
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => assignSlot(card.instanceId, 'toTopDeckId')}
+                          className={`px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                            currentRole === 'TOP'
+                              ? 'bg-amber-400 text-slate-950 border-amber-200'
+                              : 'bg-slate-800 border-slate-700 text-slate-300 hover:border-amber-400'
+                          }`}
+                        >
+                          牌库顶
+                        </button>
+                        {needBottom && (
+                          <button
+                            type="button"
+                            onClick={() => assignSlot(card.instanceId, 'toBottomDeckId')}
+                            className={`px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                              currentRole === 'BOTTOM'
+                                ? 'bg-sky-400 text-slate-950 border-sky-200'
+                                : 'bg-slate-800 border-slate-700 text-slate-300 hover:border-sky-400'
+                            }`}
+                          >
+                            牌库底
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={!canConfirm}
+                  onClick={() =>
+                    submit({
+                      toHandId: sepulchralAssign.toHandId!,
+                      toTopDeckId: sepulchralAssign.toTopDeckId!,
+                      ...(needBottom ? { toBottomDeckId: sepulchralAssign.toBottomDeckId! } : {}),
+                    })
+                  }
+                  className="px-5 py-2 rounded-xl text-xs font-extrabold bg-amber-500 text-slate-950 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  确认分配去向
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* 24. 扩展 2（#74 远古药水）：4 选 2 且按先后顺序结算 */}
+        {task.type === 'CHOOSE_ANCIENTS_POTION_TWO_MODES' && (() => {
+          const modes: Array<{
+            id: 'GAIN_4_ENERGY' | 'GAIN_GAUGE_2' | 'DRAW_2_KEEP_1' | 'TRANSMUTE_RESERVE';
+            title: string;
+            desc: string;
+          }> = [
+            {
+              id: 'GAIN_4_ENERGY',
+              title: '① 获取 4 枚任意能量',
+              desc: '从公共能量池自选 4 枚能量加入个人储备区（若满需先弃至上限）。',
+            },
+            {
+              id: 'GAIN_GAUGE_2',
+              title: '② 召唤等级 +2',
+              desc: '立即使你的召唤轨上限提升 2 格。',
+            },
+            {
+              id: 'DRAW_2_KEEP_1',
+              title: '③ 抽 2 选 1 保留',
+              desc: '翻开牌库顶 2 张牌，选择 1 张加入手牌，另 1 张弃置。',
+            },
+            {
+              id: 'TRANSMUTE_RESERVE',
+              title: '④ 晶化全部储备区能量',
+              desc: '将个人储备区全部能量按当季汇率立即晶化为水晶（不含水之护符）。',
+            },
+          ];
+          const toggleMode = (
+            id: 'GAIN_4_ENERGY' | 'GAIN_GAUGE_2' | 'DRAW_2_KEEP_1' | 'TRANSMUTE_RESERVE',
+          ) => {
+            setPotionModes((prev) => {
+              if (prev.includes(id)) return prev.filter((x) => x !== id);
+              if (prev.length >= 2) return prev;
+              return [...prev, id];
+            });
+          };
+          return (
+            <div className="space-y-4">
+              <p className="text-sm text-slate-300">
+                《远古药水》：请按<strong>结算先后顺序</strong>选择 <strong className="text-amber-300">2 项不同效果</strong>（先点选的先执行，例如先拿 4 能再全部晶化）：
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {modes.map((m) => {
+                  const orderIdx = potionModes.indexOf(m.id);
+                  const selected = orderIdx !== -1;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => toggleMode(m.id)}
+                      className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                        selected
+                          ? 'bg-amber-500/20 border-amber-400 ring-1 ring-amber-400/60'
+                          : 'bg-slate-950/70 border-slate-700 hover:border-slate-500'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-extrabold text-white">{m.title}</span>
+                        {selected && (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">
+                            第 {orderIdx + 1} 步执行
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-1 leading-snug">{m.desc}</p>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={potionModes.length !== 2}
+                  onClick={() =>
+                    submit({ firstMode: potionModes[0]!, secondMode: potionModes[1]! })
+                  }
+                  className="px-5 py-2 rounded-xl text-xs font-extrabold bg-amber-500 text-slate-950 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  确认按顺序结算 ({potionModes.length}/2)
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* 25. 扩展 2（#91 放逐者伊格拉穆尔）：宣告任意力量牌卡名 */}
+        {task.type === 'DECLARE_IGRAMUL_CARD_NAME' && (() => {
+          const declarableIds = (task.payload.declarableCardIds as number[] | undefined) ?? [];
+          const q = igramulSearch.trim().toLowerCase();
+          const filtered = declarableIds
+            .map((id) => getCardDefinition(id))
+            .filter((def) => {
+              if (!q) return true;
+              return (
+                def.nameZh.toLowerCase().includes(q) ||
+                def.nameEn.toLowerCase().includes(q) ||
+                String(def.id).includes(q)
+              );
+            });
+          return (
+            <div className="space-y-3">
+              <p className="text-sm text-slate-300">
+                《放逐者伊格拉穆尔》：请宣告 <strong className="text-amber-300">1 张力量牌名称</strong>！所有对手必须展示手牌并弃置全部同名牌（不能宣告自身）：
+              </p>
+              <input
+                type="text"
+                value={igramulSearch}
+                onChange={(e) => setIgramulSearch(e.target.value)}
+                placeholder="输入卡名（中/英文）或编号筛选，例如：靴 / 护符 / 34…"
+                className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+              />
+              <div className="max-h-64 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-2 pr-1">
+                {filtered.map((def) => (
+                  <button
+                    key={def.id}
+                    type="button"
+                    onClick={() => submit({ declaredCardId: def.id })}
+                    className="p-2.5 rounded-xl border border-slate-700/80 bg-slate-950/75 hover:border-amber-400 hover:bg-amber-500/15 text-left transition-all cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-bold text-white truncate">{def.nameZh}</span>
+                      <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                        #{String(def.id).padStart(2, '0')}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-400 truncate mt-0.5">{def.nameEn}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
+
         {/* 11. 同一玩家多张常时牌同时触发自选顺序 */}
         {task.type === 'RESOLVE_SIMULTANEOUS_TRIGGERS' && (() => {
           const remaining = (task.payload.remainingCardInstanceIds as string[] | undefined) ?? [];
@@ -2376,7 +3344,9 @@ function getInterruptTitle(task: InterruptTask): string {
     case 'CONFIRM_DIE_OF_MALICE_BEFORE_DIE':
       return '《恶意之骰》— 回合前重掷确认';
     case 'OPPONENT_SACRIFICE_CARD':
-      return '《虔诚的西拉斯》— 选择献祭场上卡牌';
+      return task.onResolveEffectId === 'POD_05_INTO_THE_VOID_SACRIFICE'
+        ? '全局结界【坠入虚空】— 献祭 1 张场上卡牌'
+        : '《虔诚的西拉斯》— 选择献祭场上卡牌';
     case 'PLAYER_BOUNCE_ITEM':
       return task.onResolveEffectId === 'CARD_54_SELENIAS_CODEX'
         ? '《赛琳娜的法典》— 选择收回己方魔器'
@@ -2411,6 +3381,18 @@ function getInterruptTitle(task: InterruptTask): string {
       return '选择弃置手牌 / 献祭场上牌';
     case 'CHOOSE_STEAL_ENERGY':
       return '《鼠辈夜影》— 从对手储备区偷取能量';
+    case 'CHOOSE_ROLL_DESTINY_DIE':
+      return '回合前骰子抉择（季节骰 / 命运之骰）';
+    case 'RESOLVE_TWIST_OF_FATE':
+      return '《命运捉弄》— 序章 2 选 1 保留';
+    case 'RESOLVE_URMIAN_TRAP':
+      return '《乌尔姆心灵牢笼》— 陷阱拦截抉择';
+    case 'ARRANGE_SEPULCHRAL_THREE':
+      return '《墓穴护符》— 分配弃牌堆顶卡牌去向';
+    case 'CHOOSE_ANCIENTS_POTION_TWO_MODES':
+      return '《远古药水》— 按顺序 4 选 2 结算';
+    case 'DECLARE_IGRAMUL_CARD_NAME':
+      return '《放逐者伊格拉穆尔》— 宣告力量牌卡名';
     default:
       return '请响应中断';
   }

@@ -33,11 +33,11 @@ function canAffordMimicTarget(
     const spendableCount =
       summoner.reserve.length +
       summoner.inPlay
-        .filter((c) => isSpendableEnergyContainerCard(c))
+        .filter((c) => isSpendableEnergyContainerCard(c, ctx.state))
         .reduce((sum, c) => sum + c.storedEnergies.length, 0);
     return spendableCount >= 1;
   }
-  return resolveSummonPayment(summoner, computed).ok;
+  return resolveSummonPayment(summoner, computed, undefined, ctx.state).ok;
 }
 
 /**
@@ -54,7 +54,8 @@ export function getEligibleRavenTargets(
   const results: Array<{ ownerId: string; card: CardInstance }> = [];
   for (const opp of opponents) {
     for (const card of opp.inPlay) {
-      if (getCardDefinition(card.cardId).category !== 'ITEM') continue;
+      const def = getCardDefinition(card.cardId);
+      if (def.category !== 'ITEM' || def.flags?.isReplicaTokenCard) continue;
       if (!canAffordMimicTarget(ctx, summoner, card)) continue;
       results.push({ ownerId: opp.id, card });
     }
@@ -129,7 +130,12 @@ export function registerBatchEkDCards(
       }
     }
 
-    if (!targetCard || !targetOwnerId || getCardDefinition(targetCard.cardId).category !== 'ITEM') {
+    if (
+      !targetCard ||
+      !targetOwnerId ||
+      getCardDefinition(targetCard.cardId).category !== 'ITEM' ||
+      getCardDefinition(targetCard.cardId).flags?.isReplicaTokenCard
+    ) {
       return {
         ok: false,
         errorCode: 'INVALID_INTERRUPT_CHOICE',
@@ -170,7 +176,7 @@ export function registerBatchEkDCards(
       }
     }
 
-    const paymentRes = resolveSummonPayment(owner, computed, payment);
+    const paymentRes = resolveSummonPayment(owner, computed, payment, ctx.state);
     if (!paymentRes.ok) {
       return {
         ok: false,

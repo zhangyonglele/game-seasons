@@ -14,7 +14,12 @@ import {
 import { produce } from 'immer';
 import {
   checkAndTriggerDroughtEnchantment,
+  executeRoundEndEnchantments,
   executeVisionDiscardTop,
+  triggerArusCunningSchemes,
+  triggerChronoRingForAllPlayers,
+  triggerDialOfColofReroll,
+  triggerIntoTheVoid,
 } from '../expansions/enchantments';
 import { executeSpecialAbilityToken } from '../expansions/specialAbilityTokens';
 import type {
@@ -25,13 +30,13 @@ import type {
   InterruptHandlerRegistry,
 } from './context';
 import { defaultCardRegistry, defaultInterruptRegistry } from './context';
+import { drainPendingContinuations } from './continuations';
 import { computeSummonCost, executeSummonPayment, resolveSummonPayment } from './cost';
 import { drainPendingTriggers, enqueueEventListeners } from './eventBus';
 import { resolveMandatoryDieResources, resolveTopInterruptTask } from './interrupt';
 import { shuffleInPlace } from './prng';
 import {
   changeSummoningGauge,
-  checkAndPushReserveOverflow,
   drawCardFromDeck,
   executeBonusAction,
   executeRegularTransmutation,
@@ -43,11 +48,17 @@ import {
   createFreshTurnFlags,
   enterRoundRollDicePhase,
   getActivePlayer,
+  getClockwisePlayerOrder,
   getEffectiveCardId,
   getPlayerById,
+  isCardSilenced,
+  isDieOfDestinyEnabled,
   rollSeasonDiceForCurrentRound,
+  type CardInstance,
   type GameState,
+  type TwistOfFateQueueEntry,
 } from './state';
+import { enterPlayWithUrmianTrapCheck } from './urmianTrap';
 
 export interface DispatchOptions {
   cardRegistry?: CardScriptRegistry;
@@ -127,11 +138,205 @@ export function moveSeasonTrack(
   };
 }
 
+function drainContinuationsAndTriggers(ctx: ActionContext): void {
+  while (
+    ctx.state.interruptStack.length === 0 &&
+    (ctx.state.pendingContinuations.length > 0 || ctx.state.pendingTriggers.length > 0)
+  ) {
+    if (ctx.state.pendingContinuations.length > 0) {
+      drainPendingContinuations(ctx);
+      if (ctx.state.interruptStack.length > 0) return;
+    }
+    if (ctx.state.pendingTriggers.length > 0) {
+      drainPendingTriggers(ctx);
+      if (ctx.state.interruptStack.length > 0) return;
+    }
+  }
+}
+
+function purgeRemainingTwistOfFate(ctx: ActionContext): void {
+  let removedAny = false;
+  const keepDraw: CardInstance[] = [];
+  for (const card of ctx.state.drawPile) {
+    if (getCardDefinition(card.cardId).flags?.isPreludeOnly) {
+      removedAny = true;
+      ctx.events.push({
+        type: 'CARD_REMOVED_FROM_GAME',
+        playerId: null,
+        cardInstanceId: card.instanceId,
+        cardId: card.cardId,
+        reason: 'TWIST_OF_FATE_PRELUDE_CLEANUP',
+      });
+    } else {
+      keepDraw.push(card);
+    }
+  }
+  ctx.state.drawPile = keepDraw;
+
+  const keepDiscard: CardInstance[] = [];
+  for (const card of ctx.state.discardPile) {
+    if (getCardDefinition(card.cardId).flags?.isPreludeOnly) {
+      ctx.events.push({
+        type: 'CARD_REMOVED_FROM_GAME',
+        playerId: null,
+        cardInstanceId: card.instanceId,
+        cardId: card.cardId,
+        reason: 'TWIST_OF_FATE_PRELUDE_CLEANUP',
+      });
+    } else {
+      keepDiscard.push(card);
+    }
+  }
+  ctx.state.discardPile = keepDiscard;
+
+  if (removedAny) {
+    shuffleInPlace(ctx.state, ctx.state.drawPile);
+  }
+}
+
+function drawNonTwistOfFateFromDeck(ctx: ActionContext): CardInstance | null {
+  while (ctx.state.drawPile.length > 0) {
+    const card = ctx.state.drawPile.pop()!;
+    if (getCardDefinition(card.cardId).flags?.isPreludeOnly) {
+      ctx.events.push({
+        type: 'CARD_REMOVED_FROM_GAME',
+        playerId: null,
+        cardInstanceId: card.instanceId,
+        cardId: card.cardId,
+        reason: 'TWIST_OF_FATE_REDRAW_SKIP',
+      });
+      continue;
+    }
+    return card;
+  }
+  return null;
+}
+
+function advanceTwistOfFateQueueOrEnterSplit(ctx: ActionContext): void {
+  const prelude = ctx.state.prelude;
+  if (!prelude) return;
+  const queue = prelude.twistOfFateQueue ?? [];
+
+  while (queue.length > 0) {
+    const entry = queue.shift()!;
+    const drafted = prelude.draftedCards[entry.playerId] ?? [];
+    const idx = drafted.findIndex((c) => c.instanceId === entry.twistCardInstanceId);
+    if (idx === -1) continue;
+
+    const [twistCard] = drafted.splice(idx, 1);
+    if (twistCard) {
+      ctx.events.push({
+        type: 'CARD_REMOVED_FROM_GAME',
+        playerId: entry.playerId,
+        cardInstanceId: twistCard.instanceId,
+        cardId: twistCard.cardId,
+        reason: 'CARD_73_TWIST_OF_FATE',
+      });
+    }
+
+    const drawn: CardInstance[] = [];
+    for (let i = 0; i < 2; i++) {
+      const c = drawNonTwistOfFateFromDeck(ctx);
+      if (c) drawn.push(c);
+    }
+    if (drawn.length === 0) continue;
+    if (drawn.length === 1) {
+      drawn[0]!.ownerId = entry.playerId;
+      drafted.push(drawn[0]!);
+      continue;
+    }
+
+    ctx.markUndoUnsafe();
+    ctx.pushInterrupt({
+      type: 'RESOLVE_TWIST_OF_FATE',
+      targetPlayerId: entry.playerId,
+      sourceCardInstanceId: entry.twistCardInstanceId,
+      payload: {
+        revealedCards: drawn,
+      },
+      onResolveEffectId: 'CORE_RESOLVE_TWIST_OF_FATE',
+    });
+    return;
+  }
+
+  // 所有命运捉弄结算完毕：清除抽牌堆残余本牌并重洗，进入藏书分堆阶段
+  prelude.twistOfFateQueue = undefined;
+  purgeRemainingTwistOfFate(ctx);
+  const prevPhase = ctx.state.phase;
+  ctx.state.phase = 'PRELUDE_SPLIT';
+  ctx.events.push({ type: 'PHASE_CHANGED', from: prevPhase, to: 'PRELUDE_SPLIT' });
+}
+
+function transitionAfterPreludeDraft(ctx: ActionContext): void {
+  const prelude = ctx.state.prelude;
+  if (!prelude) return;
+
+  const clockwise = getClockwisePlayerOrder(ctx.state, ctx.state.firstPlayerIndex);
+  const queue: TwistOfFateQueueEntry[] = [];
+  for (const p of clockwise) {
+    for (const card of prelude.draftedCards[p.id] ?? []) {
+      if (getCardDefinition(card.cardId).flags?.isPreludeOnly) {
+        queue.push({ playerId: p.id, twistCardInstanceId: card.instanceId });
+      }
+    }
+  }
+
+  if (queue.length > 0) {
+    prelude.twistOfFateQueue = queue;
+    ctx.state.phase = 'PRELUDE_TWIST_OF_FATE';
+    ctx.events.push({
+      type: 'PHASE_CHANGED',
+      from: 'PRELUDE_DRAFT',
+      to: 'PRELUDE_TWIST_OF_FATE',
+    });
+    advanceTwistOfFateQueueOrEnterSplit(ctx);
+    return;
+  }
+
+  purgeRemainingTwistOfFate(ctx);
+  ctx.state.phase = 'PRELUDE_SPLIT';
+  ctx.events.push({ type: 'PHASE_CHANGED', from: 'PRELUDE_DRAFT', to: 'PRELUDE_SPLIT' });
+}
+
+defaultInterruptRegistry.register('CORE_RESOLVE_TWIST_OF_FATE', (ctx, task, choice) => {
+  const prelude = ctx.state.prelude;
+  if (!prelude) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_PHASE',
+      message: 'Prelude state missing during RESOLVE_TWIST_OF_FATE',
+    };
+  }
+  const keepId = choice.keepCardInstanceId;
+  const revealed = (task.payload.revealedCards as CardInstance[] | undefined) ?? [];
+  if (typeof keepId !== 'string' || !revealed.some((c) => c.instanceId === keepId)) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INTERRUPT_CHOICE',
+      message: 'RESOLVE_TWIST_OF_FATE requires choice.keepCardInstanceId from revealedCards',
+    };
+  }
+
+  const drafted = (prelude.draftedCards[task.targetPlayerId] ??= []);
+  for (const card of revealed) {
+    if (card.instanceId === keepId) {
+      card.ownerId = task.targetPlayerId;
+      drafted.push(card);
+    } else {
+      moveCardToDiscard(ctx, card, task.targetPlayerId, false, 'CARD_73_TWIST_OF_FATE');
+    }
+  }
+
+  advanceTwistOfFateQueueOrEnterSplit(ctx);
+  return { ok: true };
+});
+
 /**
  * 进入当前 activePlayer 的个人回合：
- * 1. 若场上存在 #64 坚定之骰（含渡鸦拟态），压入坚定之骰联合前置窗口（支持先用未横置 #15 恶意之骰重掷）；
- * 2. 否则若场上已有未横置的 #15 恶意之骰（含渡鸦拟态），压入前置重掷询问中断；
- * 3. 否则直接强制结算骰面能量与水晶（并检查储备区溢出）。
+ * 1. 若启用命运骰子（POD_01/POD_06）或持有未使用的 SAT_17，压入统一前置骰子窗（CHOOSE_ROLL_DESTINY_DIE）；
+ * 2. 否则若场上存在未沉默的 #64 坚定之骰（含渡鸦拟态），压入坚定之骰联合前置窗口；
+ * 3. 否则若场上已有未横置且未沉默的 #15 恶意之骰（含渡鸦拟态），压入前置重掷询问中断；
+ * 4. 否则直接强制结算骰面能量与水晶（并检查储备区溢出）。
  */
 function startActivePlayerTurn(ctx: ActionContext): void {
   const player = getActivePlayer(ctx.state);
@@ -139,9 +344,30 @@ function startActivePlayerTurn(ctx: ActionContext): void {
   // 注意：不在此处清空 privatePeek，保留轮末/对手回合由 #57 埃奥利斯雕像获得的私人偷看供本回合查看（回合结束时清空）
 
   const untappedMalice = player.inPlay.filter(
-    (c) => getEffectiveCardId(c) === 15 && !c.isTapped,
+    (c) => getEffectiveCardId(c) === 15 && !c.isTapped && !isCardSilenced(ctx.state, c),
   );
-  const hasSteadfastDie = player.inPlay.some((c) => getEffectiveCardId(c) === 64);
+  const hasSteadfastDie = player.inPlay.some(
+    (c) => getEffectiveCardId(c) === 64 && !isCardSilenced(ctx.state, c),
+  );
+  const canRollDestinyDie = isDieOfDestinyEnabled(ctx.state.board.activeEnchantmentId);
+  const canUseSat17Reroll =
+    player.specialAbilityTokenId === 'SAT_17' && !player.specialAbilityTokenUsed;
+
+  if (canRollDestinyDie || canUseSat17Reroll) {
+    ctx.pushInterrupt({
+      type: 'CHOOSE_ROLL_DESTINY_DIE',
+      targetPlayerId: player.id,
+      payload: {
+        availableMaliceIds: untappedMalice.map((c) => c.instanceId),
+        hasSteadfastDie,
+        canRollDestinyDie,
+        canUseSat17Reroll,
+        forceOfDestinyBonus: ctx.state.board.activeEnchantmentId === 'POD_06_FORCE_OF_DESTINY',
+      },
+      onResolveEffectId: 'CORE_CHOOSE_ROLL_DESTINY_DIE',
+    });
+    return;
+  }
 
   if (hasSteadfastDie) {
     ctx.pushInterrupt({
@@ -174,7 +400,8 @@ function startActivePlayerTurn(ctx: ActionContext): void {
 
 /**
  * 推进轮次结束多阶段管线（ROUND_END）：
- * 严格遵循：轮末牌 -> 检查时光之靴延迟终局 -> 推进时间骰 -> 跨季(先于终局!) -> 跨年/终局 -> 重置并换起始玩家。
+ * 严格遵循：轮末牌 -> 轮末结界(POD_04/08) -> 检查时光之靴延迟终局 -> 科洛夫日晷重掷时间骰 ->
+ * 推进时间骰 -> 时计指环检查 -> 跨季(先于终局!) -> 跨年/终局(含POD_02/POD_05) -> 重置并换起始玩家。
  * 任意一步若压入中断栈即优雅暂停，待中断栈清空后自动续跑。
  */
 function advanceRoundEndPipeline(ctx: ActionContext): void {
@@ -183,9 +410,12 @@ function advanceRoundEndPipeline(ctx: ActionContext): void {
     ctx.state.interruptStack.length === 0 &&
     ctx.state.pendingRoundEnd !== null
   ) {
-    // 优先排空尚未结算完的常时触发队列
-    if (ctx.state.pendingTriggers.length > 0) {
-      drainPendingTriggers(ctx);
+    // 优先排空尚未结算完的续体与常时触发队列
+    if (
+      ctx.state.pendingContinuations.length > 0 ||
+      ctx.state.pendingTriggers.length > 0
+    ) {
+      drainContinuationsAndTriggers(ctx);
       if (ctx.state.interruptStack.length > 0) return;
     }
 
@@ -193,20 +423,40 @@ function advanceRoundEndPipeline(ctx: ActionContext): void {
 
     switch (cont.step) {
       case 'ROUND_END_CARDS': {
-        cont.step = 'CHECK_BOOT_DELAYED_END';
+        cont.step = 'ROUND_END_ENCHANTMENTS';
         ctx.enqueueEvent('ROUND_END', {}, ctx.state.firstPlayerIndex);
-        drainPendingTriggers(ctx);
+        drainContinuationsAndTriggers(ctx);
+        if (ctx.state.interruptStack.length > 0) return;
+        break;
+      }
+
+      case 'ROUND_END_ENCHANTMENTS': {
+        cont.step = 'CHECK_BOOT_DELAYED_END';
+        executeRoundEndEnchantments(ctx);
         if (ctx.state.interruptStack.length > 0) return;
         break;
       }
 
       case 'CHECK_BOOT_DELAYED_END': {
-        // 第 3 年经由 #07 时光之靴直接越过第 12 格：跳过时间骰推进与二次换季，直接终局计分
+        // 第 3 年经由 #07 时光之靴直接越过第 12 格：跳过时间骰推进与二次换季，结算终局换年结界后直接计分
         if (ctx.state.board.pendingGameEndAfterRound) {
+          if (!cont.yearEndEnchantmentsProcessed) {
+            cont.yearEndEnchantmentsProcessed = true;
+            triggerIntoTheVoid(ctx, 3);
+            triggerArusCunningSchemes(ctx, 'YEAR_3_END_DELAYED');
+            if (ctx.state.interruptStack.length > 0) return;
+          }
           finalizeGameScoring(ctx);
           return;
         }
+        cont.step = 'COLOF_REROLL_TIME_DIE';
+        break;
+      }
+
+      case 'COLOF_REROLL_TIME_DIE': {
         cont.step = 'ADVANCE_TIME_DIE';
+        triggerDialOfColofReroll(ctx);
+        if (ctx.state.interruptStack.length > 0) return;
         break;
       }
 
@@ -225,7 +475,19 @@ function advanceRoundEndPipeline(ctx: ActionContext): void {
         cont.newSeason = move.newSeason;
         cont.fromMonth = fromMonth;
         cont.toMonth = toMonth;
+        cont.timeDiePips = pips;
+        cont.step = 'CHRONO_RING_CHECK';
+        break;
+      }
+
+      case 'CHRONO_RING_CHECK': {
         cont.step = 'SEASON_CHANGE';
+        const totalForwardSteps =
+          Math.max(0, ctx.state.board.roundPendingForwardSteps) + (cont.timeDiePips ?? 0);
+        if (totalForwardSteps >= 3) {
+          triggerChronoRingForAllPlayers(ctx);
+          if (ctx.state.interruptStack.length > 0) return;
+        }
         break;
       }
 
@@ -247,7 +509,7 @@ function advanceRoundEndPipeline(ctx: ActionContext): void {
           if (cont.fromMonth !== undefined && cont.toMonth !== undefined) {
             checkAndTriggerDroughtEnchantment(ctx, cont.fromMonth, cont.toMonth, 1);
           }
-          drainPendingTriggers(ctx);
+          drainContinuationsAndTriggers(ctx);
           if (ctx.state.interruptStack.length > 0) return;
         }
         break;
@@ -256,6 +518,12 @@ function advanceRoundEndPipeline(ctx: ActionContext): void {
       case 'YEAR_OR_GAME_END': {
         if (cont.crossedYearBoundary) {
           if (ctx.state.board.year >= TOTAL_YEARS) {
+            if (!cont.yearEndEnchantmentsProcessed) {
+              cont.yearEndEnchantmentsProcessed = true;
+              triggerIntoTheVoid(ctx, 3);
+              triggerArusCunningSchemes(ctx, 'YEAR_3_END');
+              if (ctx.state.interruptStack.length > 0) return;
+            }
             finalizeGameScoring(ctx);
             return;
           }
@@ -281,6 +549,12 @@ function advanceRoundEndPipeline(ctx: ActionContext): void {
             fromYear,
             toYear,
           });
+
+          cont.step = 'NEXT_ROUND_PREP';
+          triggerIntoTheVoid(ctx, fromYear as 1 | 2);
+          triggerArusCunningSchemes(ctx, `YEAR_${fromYear}_TO_${toYear}`);
+          if (ctx.state.interruptStack.length > 0) return;
+          break;
         }
         cont.step = 'NEXT_ROUND_PREP';
         break;
@@ -294,6 +568,7 @@ function advanceRoundEndPipeline(ctx: ActionContext): void {
           player.selectedDieId = null;
           player.turnFlags = createFreshTurnFlags();
         }
+        ctx.state.board.roundPendingForwardSteps = 0;
         ctx.events.push({ type: 'CARDS_UNTAPPED', round: ctx.state.board.round });
 
         ctx.state.firstPlayerIndex = (ctx.state.firstPlayerIndex + 1) % ctx.state.players.length;
@@ -421,8 +696,8 @@ export function dispatch(
         return;
       }
 
-      // 栈顶解决后，持续排空待执行常时触发队列与轮末续跑管线
-      drainPendingTriggers(ctx);
+      // 栈顶解决后，持续排空待执行续体队列、常时触发队列与轮末续跑管线
+      drainContinuationsAndTriggers(ctx);
       if (draft.phase === 'ROUND_END' && draft.interruptStack.length === 0) {
         advanceRoundEndPipeline(ctx);
       }
@@ -501,8 +776,7 @@ export function dispatch(
           }
           shuffleInPlace(draft, draft.drawPile);
           events.push({ type: 'DRAFT_ROUND_COMPLETED', draftRound: 9 });
-          draft.phase = 'PRELUDE_SPLIT';
-          events.push({ type: 'PHASE_CHANGED', from: 'PRELUDE_DRAFT', to: 'PRELUDE_SPLIT' });
+          transitionAfterPreludeDraft(ctx);
         }
 
         draft.version += 1;
@@ -584,28 +858,31 @@ export function dispatch(
             }
             prelude.pendingDraftPicks[p.id] = null;
           }
-          draft.phase = 'PRELUDE_SPLIT';
-          events.push({ type: 'PHASE_CHANGED', from: 'PRELUDE_DRAFT', to: 'PRELUDE_SPLIT' });
+          transitionAfterPreludeDraft(ctx);
           draft.version += 1;
           return;
         }
 
-        // 标准 9 轮 / EK_02 12 轮 / EK_03 10 轮顺时针轮抽
+        // 标准 9 轮 / EK_02 12 轮 / EK_03 10 轮 / POD_10 交叉之路顺时针轮抽
         const completedRound = prelude.draftRound;
-        for (const p of draft.players) {
+        const n = draft.players.length;
+        const isCrossedPathsRound1 =
+          prelude.mode === 'POD_10_CROSSED_PATHS' && completedRound === 1;
+        for (let i = 0; i < n; i++) {
+          const p = draft.players[i]!;
+          const recipient = isCrossedPathsRound1 ? draft.players[(i + 1) % n]! : p;
           const pickedId = prelude.pendingDraftPicks[p.id]!;
           const pPack = prelude.draftPacks[p.id]!;
           const cardIdx = pPack.findIndex((c) => c.instanceId === pickedId);
           const [pickedCard] = pPack.splice(cardIdx, 1);
-          pickedCard!.ownerId = p.id;
-          prelude.draftedCards[p.id]!.push(pickedCard!);
+          pickedCard!.ownerId = recipient.id;
+          prelude.draftedCards[recipient.id]!.push(pickedCard!);
           prelude.pendingDraftPicks[p.id] = null;
         }
 
         events.push({ type: 'DRAFT_ROUND_COMPLETED', draftRound: completedRound });
 
         // 顺时针传包：玩家 i 的剩余轮抽包传给左手边下一位玩家 (i + 1) % n
-        const n = draft.players.length;
         const rotatedPacks: Record<string, typeof draft.drawPile> = {};
         for (let i = 0; i < n; i++) {
           const fromPlayer = draft.players[i]!;
@@ -631,8 +908,7 @@ export function dispatch(
           if (prelude.mode === 'EK_03_NATURAL_SELECTION') {
             prelude.naturalSelectionStage = 'FINAL_DISCARD_1';
           } else {
-            draft.phase = 'PRELUDE_SPLIT';
-            events.push({ type: 'PHASE_CHANGED', from: 'PRELUDE_DRAFT', to: 'PRELUDE_SPLIT' });
+            transitionAfterPreludeDraft(ctx);
           }
         } else {
           prelude.draftRound += 1;
@@ -889,8 +1165,8 @@ export function dispatch(
 
       switch (cmd.type) {
         case 'USE_DIE_STAR': {
-          if (active.turnFlags.steadfastDieUsed) {
-            fail('DIE_ACTION_NOT_AVAILABLE', 'Season die actions are disabled because Steadfast Die was used');
+          if (active.turnFlags.steadfastDieUsed || active.turnFlags.destinyDieUsed) {
+            fail('DIE_ACTION_NOT_AVAILABLE', 'Season die actions are disabled because season die was skipped');
             return;
           }
           const die = draft.board.currentRoundDice.find((d) => d.id === active.selectedDieId);
@@ -909,8 +1185,8 @@ export function dispatch(
         }
 
         case 'USE_DIE_DRAW': {
-          if (active.turnFlags.steadfastDieUsed) {
-            fail('DIE_ACTION_NOT_AVAILABLE', 'Season die actions are disabled because Steadfast Die was used');
+          if (active.turnFlags.steadfastDieUsed || active.turnFlags.destinyDieUsed) {
+            fail('DIE_ACTION_NOT_AVAILABLE', 'Season die actions are disabled because season die was skipped');
             return;
           }
           const die = draft.board.currentRoundDice.find((d) => d.id === active.selectedDieId);
@@ -970,7 +1246,7 @@ export function dispatch(
             fail(res.errorCode, res.message);
             return;
           }
-          drainPendingTriggers(ctx);
+          drainContinuationsAndTriggers(ctx);
           break;
         }
 
@@ -984,19 +1260,15 @@ export function dispatch(
         }
 
         case 'SUMMON_CARD': {
+          const fromZone = cmd.fromZone ?? 'HAND';
           if (
             draft.board.activeEnchantmentId === 'EK_04_ENTANGLING_ROOTS' &&
             active.turnFlags.handSummonsThisTurn >= 1
           ) {
             fail(
               'CARD_CONDITION_NOT_MET',
-              'Entangling Roots limits normal hand summons to 1 card per turn',
+              'Entangling Roots limits normal summons to 1 card per turn',
             );
-            return;
-          }
-          const handIdx = active.hand.findIndex((c) => c.instanceId === cmd.cardInstanceId);
-          if (handIdx === -1) {
-            fail('CARD_NOT_FOUND', `Card ${cmd.cardInstanceId} is not in player's hand`);
             return;
           }
           if (active.inPlay.length >= active.summoningGauge) {
@@ -1007,7 +1279,98 @@ export function dispatch(
             return;
           }
 
-          const card = active.hand[handIdx]!;
+          let card: CardInstance | undefined;
+          let removeSourceCard: (() => void) | null = null;
+
+          if (fromZone === 'HAND') {
+            const handIdx = active.hand.findIndex((c) => c.instanceId === cmd.cardInstanceId);
+            if (handIdx === -1) {
+              fail('CARD_NOT_FOUND', `Card ${cmd.cardInstanceId} is not in player's hand`);
+              return;
+            }
+            card = active.hand[handIdx]!;
+            removeSourceCard = () => {
+              active.hand.splice(handIdx, 1);
+            };
+          } else if (fromZone === 'OTUS') {
+            if (active.turnFlags.summonedFromOtusThisTurn) {
+              fail(
+                'CARD_CONDITION_NOT_MET',
+                'Already summoned 1 card from Otus the Oracle zone this turn',
+              );
+              return;
+            }
+            let foundEntryIdx = -1;
+            let foundCardIdx = -1;
+            for (let ei = 0; ei < draft.board.otusZone.length; ei++) {
+              const entry = draft.board.otusZone[ei]!;
+              // 若先知奥图斯被阿戈斯缠绕草锁死，不可从其公共区召唤
+              const sourceOwner = draft.players.find((p) => p.id === entry.ownerId);
+              const sourceCard = sourceOwner?.inPlay.find(
+                (c) => c.instanceId === entry.sourceInstanceId,
+              );
+              if (!sourceCard || isCardSilenced(draft, sourceCard)) continue;
+              const ci = entry.cards.findIndex((c) => c.instanceId === cmd.cardInstanceId);
+              if (ci !== -1) {
+                foundEntryIdx = ei;
+                foundCardIdx = ci;
+                break;
+              }
+            }
+            if (foundEntryIdx === -1 || foundCardIdx === -1) {
+              fail(
+                'CARD_NOT_FOUND',
+                `Card ${cmd.cardInstanceId} is not available in an active Otus zone`,
+              );
+              return;
+            }
+            const entry = draft.board.otusZone[foundEntryIdx]!;
+            card = entry.cards[foundCardIdx]!;
+            removeSourceCard = () => {
+              entry.cards.splice(foundCardIdx, 1);
+              active.turnFlags.summonedFromOtusThisTurn = true;
+              events.push({
+                type: 'OTUS_ZONE_UPDATED',
+                sourceInstanceId: entry.sourceInstanceId,
+                cards: entry.cards.map((c) => ({
+                  cardInstanceId: c.instanceId,
+                  cardId: c.cardId,
+                })),
+              });
+            };
+          } else {
+            // fromZone === 'DISCARD' (POD_07 肥沃坟墓)
+            if (draft.board.activeEnchantmentId !== 'POD_07_FERTILE_GRAVE') {
+              fail('CARD_CONDITION_NOT_MET', 'Fertile Grave enchantment is not active');
+              return;
+            }
+            if (active.usedFertileGrave) {
+              fail('CARD_CONDITION_NOT_MET', 'Fertile Grave has already been used this game');
+              return;
+            }
+            if (!active.turnFlags.mandatoryDieResolved) {
+              fail('CARD_CONDITION_NOT_MET', 'Must resolve season die before using Fertile Grave');
+              return;
+            }
+            const discIdx = draft.discardPile.findIndex((c) => c.instanceId === cmd.cardInstanceId);
+            if (discIdx === -1) {
+              fail('CARD_NOT_FOUND', `Card ${cmd.cardInstanceId} is not in the discard pile`);
+              return;
+            }
+            card = draft.discardPile[discIdx]!;
+            removeSourceCard = () => {
+              draft.discardPile.splice(discIdx, 1);
+              active.usedFertileGrave = true;
+              ctx.markUndoUnsafe();
+            };
+          }
+
+          const cardDef = getCardDefinition(card.cardId);
+          if (cardDef.cost.unplayableInTournament) {
+            fail('CARD_CONDITION_NOT_MET', `Card #${card.cardId} cannot be summoned in tournament`);
+            return;
+          }
+
           const script = ctx.getCardScript(card.cardId);
           if (script.canSummon && !script.canSummon(ctx, active, card)) {
             fail('CARD_CONDITION_NOT_MET', `Card #${card.cardId} summon condition not met`);
@@ -1034,45 +1397,23 @@ export function dispatch(
             }
           }
 
-          const paymentRes = resolveSummonPayment(active, computed, cmd.payment);
+          const paymentRes = resolveSummonPayment(active, computed, cmd.payment, draft);
           if (!paymentRes.ok) {
             fail(paymentRes.errorCode, paymentRes.message);
             return;
           }
 
-          // 先扣税费与自身费用，再置入战场并触发入场与监听事件
+          // 先扣税费与自身费用，移出原区域，再经 #85 乌尔姆心灵牢笼拦截检查置入战场
           executeSummonPayment(ctx, active.id, computed, paymentRes.energySlots, card.cardId);
-
-          active.hand.splice(handIdx, 1);
-          card.ownerId = active.id;
-          card.isTapped = false;
-          active.inPlay.push(card);
+          removeSourceCard!();
           active.turnFlags.handSummonsThisTurn += 1;
 
-          events.push({
-            type: 'CARD_SUMMONED',
-            playerId: active.id,
-            cardInstanceId: card.instanceId,
-            cardId: card.cardId,
+          enterPlayWithUrmianTrapCheck(ctx, active.id, card, {
             source: 'HAND',
+            summonPayload: cmd.payment as Record<string, unknown> | undefined,
+            reason: fromZone === 'OTUS' ? 'SUMMON_OTUS' : fromZone === 'DISCARD' ? 'SUMMON_FERTILE_GRAVE' : 'SUMMON_HAND',
           });
-
-          // 先入队常时监听（如春神权杖/杨格花瓶），再执行入场效果，确保顺时针/中断时序一致
-          ctx.enqueueEvent(
-            'CARD_SUMMONED',
-            {
-              playerId: active.id,
-              cardInstanceId: card.instanceId,
-              cardId: card.cardId,
-              source: 'HAND',
-            },
-            draft.activePlayerIndex,
-          );
-
-          script.onSummon?.(ctx, card, cmd.payment as Record<string, unknown> | undefined);
-          // 入场若降低储备上限（如 #56 梅索迪的魔灯、#57 艾奥里斯雕像），立即检查溢出
-          checkAndPushReserveOverflow(ctx, active.id);
-          drainPendingTriggers(ctx);
+          drainContinuationsAndTriggers(ctx);
           break;
         }
 
@@ -1080,6 +1421,10 @@ export function dispatch(
           const card = active.inPlay.find((c) => c.instanceId === cmd.cardInstanceId);
           if (!card) {
             fail('CARD_NOT_FOUND', `Card ${cmd.cardInstanceId} is not in play`);
+            return;
+          }
+          if (isCardSilenced(draft, card)) {
+            fail('CARD_CONDITION_NOT_MET', `Card ${cmd.cardInstanceId} is deadbolted (silenced)`);
             return;
           }
           if (card.isTapped) {
@@ -1120,7 +1465,7 @@ export function dispatch(
           );
 
           script.onActivate?.(ctx, card, cmd.payload);
-          drainPendingTriggers(ctx);
+          drainContinuationsAndTriggers(ctx);
           break;
         }
 

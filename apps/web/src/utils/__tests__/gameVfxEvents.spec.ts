@@ -721,4 +721,118 @@ describe('gameVfxEvents', () => {
       },
     ]);
   });
+
+  it('extracts Die of Destiny roll resources (destiny points + POD_06 Force of Destiny + face crystals/gauge) without leaking crystalFlows', () => {
+    const logs: StructuredLogEntry[] = [
+      // 玩家 1 掷出命运之骰面 #3（+3 水晶 +2 命运点）并叠加结界 POD_06 命运之力（+3 水晶）
+      makeLog(130, {
+        type: 'DESTINY_DIE_ROLLED',
+        playerId: 'p1',
+        faceIndex: 3,
+        destinyPointsGained: 2,
+        newDestinyPoints: 2,
+        source: 'REPLACE_SEASON_DIE',
+      }),
+      makeLog(131, {
+        type: 'CRYSTALS_CHANGED',
+        playerId: 'p1',
+        delta: 3,
+        newTotal: 3,
+        source: 'POD_06_FORCE_OF_DESTINY',
+      }),
+      makeLog(132, {
+        type: 'CRYSTALS_CHANGED',
+        playerId: 'p1',
+        delta: 3,
+        newTotal: 6,
+        source: 'DESTINY_DIE_REPLACE_SEASON_DIE',
+      }),
+      // 玩家 2 掷出命运之骰面 #2（+1 召唤等级 +1 命运点，SAT_16 叠加）
+      makeLog(133, {
+        type: 'DESTINY_DIE_ROLLED',
+        playerId: 'p2',
+        faceIndex: 2,
+        destinyPointsGained: 1,
+        newDestinyPoints: 1,
+        source: 'SAT_16_STACK_WITH_SEASON_DIE',
+      }),
+      makeLog(134, {
+        type: 'SUMMONING_GAUGE_CHANGED',
+        playerId: 'p2',
+        delta: 1,
+        newGauge: 2,
+        source: 'DESTINY_DIE_SAT_16_STACK_WITH_SEASON_DIE',
+      }),
+    ];
+
+    const res = extractNewVfxEvents(logs, 129);
+    expect(res.crystalFlows).toHaveLength(0);
+    expect(res.diceResources).toEqual([
+      {
+        logId: 132,
+        playerId: 'p1',
+        dieId: 'DESTINY_3',
+        kind: 'DESTINY',
+        energies: [],
+        crystals: 6,
+        summonGauge: 0,
+        destinyPoints: 2,
+        afterDestinyRoll: true,
+      },
+      {
+        logId: 134,
+        playerId: 'p2',
+        dieId: 'DESTINY_2',
+        kind: 'DESTINY',
+        energies: [],
+        crystals: 0,
+        summonGauge: 1,
+        destinyPoints: 1,
+        afterDestinyRoll: true,
+      },
+    ]);
+  });
+
+  it('extracts Die of Destiny chosen energies (CHOOSE_GAIN_ENERGY) as DESTINY dice resource VFX', () => {
+    const logs: StructuredLogEntry[] = [
+      makeLog(140, {
+        type: 'ENERGY_GAINED',
+        playerId: 'p1',
+        energies: ['fire', 'water'],
+        target: 'RESERVE',
+        source: 'DESTINY_DIE_REPLACE_SEASON_DIE',
+      }),
+      makeLog(141, {
+        type: 'ENERGY_GAINED',
+        playerId: 'p2',
+        energies: ['air'],
+        target: 'RESERVE',
+        source: 'DESTINY_DIE_SAT_16_STACK_WITH_SEASON_DIE',
+      }),
+    ];
+
+    const res = extractNewVfxEvents(logs, 139);
+    expect(res.diceResources).toEqual([
+      {
+        logId: 140,
+        playerId: 'p1',
+        dieId: 'DESTINY_DIE',
+        kind: 'DESTINY',
+        energies: ['fire', 'water'],
+        crystals: 0,
+        summonGauge: 0,
+        destinyPoints: 0,
+      },
+      {
+        logId: 141,
+        playerId: 'p2',
+        dieId: 'DESTINY_DIE',
+        kind: 'DESTINY',
+        energies: ['air'],
+        crystals: 0,
+        summonGauge: 0,
+        destinyPoints: 0,
+      },
+    ]);
+  });
 });

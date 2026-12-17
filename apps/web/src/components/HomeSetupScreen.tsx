@@ -161,7 +161,7 @@ export function HomeSetupScreen() {
                 ))}
               </div>
               <span className="text-[11px] font-semibold tracking-[0.18em] uppercase text-slate-400">
-                完整基础版 · 01–50 卡池
+                基础版 + 魔法王国 + 命运之路 · 91 种卡池
               </span>
             </div>
 

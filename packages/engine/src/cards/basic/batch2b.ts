@@ -10,6 +10,7 @@ import {
   canSpendEnergySlots,
   changeCrystals,
   changeSummoningGauge,
+  checkIosMasteryTrigger,
   drawCardFromDeck,
   getCardTransmuteYieldBonus,
   spendEnergySlotsToPool,
@@ -17,21 +18,26 @@ import {
 import { requestCardRemovalWithShieldCheck } from '../../core/shieldOfZira';
 import {
   getPlayerById,
+  hasActiveStaffOfWinterInWinter,
   isSpendableEnergyContainerCard,
   type CardInstance,
+  type GameState,
   type PlayerState,
 } from '../../core/state';
 
 function getSpendableSlotsByElement(
   player: PlayerState,
   element: ElementType,
+  state?: GameState,
 ): EnergySourceSlot[] {
+  const winterEarthWildcard =
+    element === 'earth' && Boolean(state && hasActiveStaffOfWinterInWinter(state, player));
   const slots: EnergySourceSlot[] = [];
   for (const el of player.reserve) {
-    if (el === element) slots.push({ source: 'RESERVE', element });
+    if (el === element || winterEarthWildcard) slots.push({ source: 'RESERVE', element: el });
   }
   for (const card of player.inPlay) {
-    if (isSpendableEnergyContainerCard(card)) {
+    if (isSpendableEnergyContainerCard(card, state)) {
       for (const el of card.storedEnergies) {
         if (el === element) {
           slots.push({ source: 'CARD', cardInstanceId: card.instanceId, element });
@@ -42,13 +48,13 @@ function getSpendableSlotsByElement(
   return slots;
 }
 
-function getAllSpendableSlots(player: PlayerState): EnergySourceSlot[] {
+function getAllSpendableSlots(player: PlayerState, state?: GameState): EnergySourceSlot[] {
   const slots: EnergySourceSlot[] = [];
   for (const el of player.reserve) {
     slots.push({ source: 'RESERVE', element: el });
   }
   for (const card of player.inPlay) {
-    if (isSpendableEnergyContainerCard(card)) {
+    if (isSpendableEnergyContainerCard(card, state)) {
       for (const el of card.storedEnergies) {
         slots.push({ source: 'CARD', cardInstanceId: card.instanceId, element: el });
       }
@@ -66,12 +72,18 @@ function resolveIshtarWithElement(
 ): boolean {
   const player = getPlayerById(ctx.state, playerId);
   const requiredCount = ctx.config.useBgaBalanceErrata ? 3 : 4;
-  const slotsToSpend = explicitSlots ?? getSpendableSlotsByElement(player, element).slice(0, requiredCount);
+  const winterEarthWildcard =
+    element === 'earth' && hasActiveStaffOfWinterInWinter(ctx.state, player);
+  const slotsToSpend =
+    explicitSlots ?? getSpendableSlotsByElement(player, element, ctx.state).slice(0, requiredCount);
+
+  const slotMatches = (s: EnergySourceSlot): boolean =>
+    s.element === element || (winterEarthWildcard && s.source === 'RESERVE');
 
   if (
     slotsToSpend.length !== requiredCount ||
-    !slotsToSpend.every((s) => s.element === element) ||
-    !canSpendEnergySlots(player, slotsToSpend).ok
+    !slotsToSpend.every(slotMatches) ||
+    !canSpendEnergySlots(player, slotsToSpend, ctx.state).ok
   ) {
     return false;
   }
@@ -91,7 +103,8 @@ function resolveIshtarWithElement(
     crystalsGained: totalCrystals,
     source: 'BALANCE_OF_ISHTAR',
   });
-  changeCrystals(ctx, playerId, totalCrystals, `CARD_05_${cardInstanceId}`);
+  const actualCrystals = changeCrystals(ctx, playerId, totalCrystals, `CARD_05_${cardInstanceId}`);
+  checkIosMasteryTrigger(ctx, playerId, actualCrystals);
   return true;
 }
 
@@ -155,13 +168,15 @@ export function registerBatch2BCards(
   registry.register(5, {
     canActivate: (ctx, player) => {
       const requiredCount = ctx.config.useBgaBalanceErrata ? 3 : 4;
-      return ELEMENTS_ORDER.some((el) => getSpendableSlotsByElement(player, el).length >= requiredCount);
+      return ELEMENTS_ORDER.some(
+        (el) => getSpendableSlotsByElement(player, el, ctx.state).length >= requiredCount,
+      );
     },
     onActivate: (ctx, self, payload) => {
       const owner = getPlayerById(ctx.state, self.ownerId!);
       const requiredCount = ctx.config.useBgaBalanceErrata ? 3 : 4;
       const eligibleElements = ELEMENTS_ORDER.filter(
-        (el) => getSpendableSlotsByElement(owner, el).length >= requiredCount,
+        (el) => getSpendableSlotsByElement(owner, el, ctx.state).length >= requiredCount,
       );
 
       // 若显式传入 element，直接结算
@@ -435,7 +450,13 @@ export function registerBatch2BCards(
           crystalsGained: totalCrystals,
           source: 'POTION_OF_LIFE',
         });
-        changeCrystals(ctx, ownerId, totalCrystals, `CARD_26_${self.instanceId}`);
+        const actualCrystals = changeCrystals(
+          ctx,
+          ownerId,
+          totalCrystals,
+          `CARD_26_${self.instanceId}`,
+        );
+        checkIosMasteryTrigger(ctx, ownerId, actualCrystals);
       }
       requestCardRemovalWithShieldCheck(ctx, {
         playerId: ownerId,

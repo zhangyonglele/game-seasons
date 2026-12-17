@@ -1,9 +1,12 @@
 import {
   BONUS_ACTION_PENALTIES,
+  DIE_OF_DESTINY_FACES,
   EK_ENCHANTMENT_DEFINITIONS,
   EK_SPECIAL_ABILITY_TOKENS,
   ELEMENTS_ORDER,
   HAND_PENALTY_PER_CARD,
+  POD_ENCHANTMENT_DEFINITIONS,
+  POD_SPECIAL_ABILITY_TOKENS,
   SEASONS_ORDER,
   getSeasonTransmutationChart,
 } from '@seasons/game-data';
@@ -19,11 +22,11 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { ELEMENT_LABELS, SEASON_LABELS } from '../data/cardTexts';
+import { ELEMENT_LABELS, SEASON_LABELS, formatDestinyFace } from '../data/cardTexts';
 import { useGameStore } from '../store/gameStore';
 import { CrystalBadge, ElementIcon, PipsView, TimingBadge } from './ElementIcon';
 
-type RuleTab = 'overview' | 'dice' | 'seasons' | 'cards' | 'bonuses' | 'scoring' | 'ek';
+type RuleTab = 'overview' | 'dice' | 'seasons' | 'cards' | 'bonuses' | 'scoring' | 'ek' | 'pod';
 
 const TABS: readonly { id: RuleTab; label: string; icon: typeof BookOpen }[] = [
   { id: 'overview', label: '3 分钟速通', icon: Compass },
@@ -33,6 +36,7 @@ const TABS: readonly { id: RuleTab; label: string; icon: typeof BookOpen }[] = [
   { id: 'bonuses', label: '4 项奖励行动', icon: Sparkles },
   { id: 'scoring', label: '算分与心法', icon: Trophy },
   { id: 'ek', label: '扩展 1：魔法王国', icon: Sparkles },
+  { id: 'pod', label: '扩展 2：命运之路', icon: Dices },
 ];
 
 export function RulebookModal() {
@@ -605,6 +609,109 @@ export function RulebookModal() {
                       <div>
                         <span className="font-bold text-amber-200">#{t.tokenNumber} </span>
                         <span className="text-slate-200">{t.summaryZh}</span>
+                      </div>
+                      <span className="shrink-0 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-bold text-amber-300">
+                        {t.prestigeModifier === 'HAND_CARD_PLUS_3'
+                          ? '手牌+3/张'
+                          : `${t.prestigeModifier >= 0 ? '+' : ''}${t.prestigeModifier}分`}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ==================== Tab 8: 扩展 2：命运之路 ==================== */}
+          {tab === 'pod' && (
+            <div className="space-y-5">
+              <div className="rounded-2xl border border-amber-400/35 bg-amber-950/25 p-4 space-y-2">
+                <h3 className="text-sm font-extrabold text-amber-200">
+                  扩展 2：命运之路（Path of Destiny）核心机制
+                </h3>
+                <ul className="text-xs text-slate-200 space-y-1.5 list-disc pl-4">
+                  <li>
+                    <strong>21 种新力量牌（#71–#91，计 42 张，含推广卡《放逐者伊格拉穆尔》）</strong>：可单独与基础版混洗，或与扩展 1《魔法王国》双扩同开（共 91 种力量牌）。
+                  </li>
+                  <li>
+                    <strong>命运之骰（Die of Destiny）</strong>：当翻出启用命运骰的全局结界（如 #1 神圣命运）时启用。个人回合执行季节骰前，可放弃季节骰的全部行动而改掷 1 次命运之骰并累积命运点；终局命运点唯一最高者 <strong>+20 声望</strong>，并列第一各 <strong>+10 声望</strong>（0 命运点不计分）。
+                  </li>
+                  <li>
+                    <strong>复制体（Replica #999，全局限量 10 张）</strong>：由《乌尔姆复制机》生成，视为 7 声望魔器；一旦离场（献祭/收回/弃置）直接移出游戏，永不进入手牌或弃牌堆。
+                  </li>
+                  <li>
+                    <strong>陷阱、锁死与公共召唤区</strong>：<em>《乌尔姆心灵牢笼》</em>拦截下张进场牌逼迫弃置或献祭；<em>《阿戈斯缠绕藤》</em>锁死对手神仆使其全部效果失效；<em>《预言家奥图斯》</em>开启全员每回合可召 1 张的公共召唤区。
+                  </li>
+                </ul>
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                  命运之骰 6 面速查
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
+                  {DIE_OF_DESTINY_FACES.map((f) => {
+                    const fmt = formatDestinyFace(f);
+                    return (
+                      <div
+                        key={f.faceIndex}
+                        className="p-2.5 rounded-xl bg-slate-800/70 border border-amber-400/25 space-y-0.5"
+                      >
+                        <div className="font-bold text-amber-200">{fmt.labelZh}</div>
+                        <p className="text-[11px] text-slate-300 leading-snug">{fmt.descriptionZh}</p>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-violet-300">
+                  10 张命运之路全局结界牌速查
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  {POD_ENCHANTMENT_DEFINITIONS.map((e) => (
+                    <div
+                      key={e.id}
+                      className="p-2.5 rounded-xl bg-slate-800/70 border border-slate-700/80 space-y-0.5"
+                    >
+                      <div className="font-bold text-white flex items-center justify-between gap-1">
+                        <span>
+                          #{e.numberInSet} {e.nameZh}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {e.enablesDieOfDestiny && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">
+                              启用命运骰
+                            </span>
+                          )}
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200">
+                            {e.affectsPhase === 'PRELUDE' ? '序章' : '锦标赛'}
+                          </span>
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-snug">{e.summaryZh}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                  6 枚命运之路个人特殊能力标记速查（#13–#18）
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  {POD_SPECIAL_ABILITY_TOKENS.map((t) => (
+                    <div
+                      key={t.id}
+                      className="p-2.5 rounded-xl bg-slate-800/70 border border-slate-700/80 flex items-start justify-between gap-2"
+                    >
+                      <div>
+                        <span className="font-bold text-amber-200">#{t.tokenNumber} </span>
+                        <span className="text-slate-200">{t.summaryZh}</span>
+                        {t.requiresDieOfDestiny && (
+                          <span className="ml-1 text-[10px] text-amber-300">（需命运骰）</span>
+                        )}
                       </div>
                       <span className="shrink-0 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-bold text-amber-300">
                         {t.prestigeModifier === 'HAND_CARD_PLUS_3'

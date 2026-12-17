@@ -3,7 +3,9 @@ import { useEffect, useRef, useState } from 'react';
 import { type DieIdleSpinMode, type DieRenderHandle, dice3DManager } from './dieRenderer';
 
 interface Dice3DCanvasProps {
-  die: SeasonDie;
+  die?: SeasonDie;
+  /** 若传入 destinyFaceIndex（0..5）且未传 die，则渲染扩展 2 3D 命运之骰模型 */
+  destinyFaceIndex?: number;
   cssSize: number;
   draggable?: boolean;
   springBack?: boolean;
@@ -24,6 +26,7 @@ const DRAG_THRESHOLD_PX = 5;
 
 export function Dice3DCanvas({
   die,
+  destinyFaceIndex,
   cssSize,
   draggable = true,
   springBack = true,
@@ -46,8 +49,14 @@ export function Dice3DCanvas({
   const onFrontFaceChangeRef = useRef(onFrontFaceChange);
   onFrontFaceChangeRef.current = onFrontFaceChange;
 
-  const prevDieIdRef = useRef(die.id);
-  const prevFaceIndexRef = useRef(die.currentFaceIndex);
+  const isDestiny = !die && destinyFaceIndex !== undefined;
+  const effectiveDieId = isDestiny ? 'destiny_die' : (die?.id ?? 'unknown');
+  const effectiveFaceIndex = isDestiny
+    ? Math.max(0, Math.min(5, destinyFaceIndex ?? 0))
+    : (die?.currentFaceIndex ?? 0);
+
+  const prevDieIdRef = useRef(effectiveDieId);
+  const prevFaceIndexRef = useRef(effectiveFaceIndex);
   const prevRollKeyRef = useRef(rollKey);
   const rectCacheRef = useRef<{ left: number; top: number; width: number; height: number } | null>(
     null,
@@ -93,6 +102,7 @@ export function Dice3DCanvas({
     const handle = dice3DManager.register({
       canvas,
       die,
+      destinyFaceIndex: isDestiny ? effectiveFaceIndex : undefined,
       pixelWidth: px,
       pixelHeight: px,
       springBack,
@@ -110,7 +120,7 @@ export function Dice3DCanvas({
     handle.setIdleSpinMode(idleSpinMode);
 
     if (rollOnMount) {
-      handle.triggerRoll(die.currentFaceIndex, withHeroTilt, staggerIndex * 90);
+      handle.triggerRoll(effectiveFaceIndex, withHeroTilt, staggerIndex * 90);
     }
 
     return () => {
@@ -140,24 +150,28 @@ export function Dice3DCanvas({
     const handle = handleRef.current;
     if (!handle) return;
 
-    const dieChanged = prevDieIdRef.current !== die.id;
-    const faceChanged = prevFaceIndexRef.current !== die.currentFaceIndex;
+    const dieChanged = prevDieIdRef.current !== effectiveDieId;
+    const faceChanged = prevFaceIndexRef.current !== effectiveFaceIndex;
     const rollKeyChanged = rollKey !== undefined && prevRollKeyRef.current !== rollKey;
 
-    prevDieIdRef.current = die.id;
-    prevFaceIndexRef.current = die.currentFaceIndex;
+    prevDieIdRef.current = effectiveDieId;
+    prevFaceIndexRef.current = effectiveFaceIndex;
     prevRollKeyRef.current = rollKey;
 
-    handle.updateDie(die, withHeroTilt, false);
+    if (isDestiny) {
+      handle.updateDestinyFace(effectiveFaceIndex, withHeroTilt, false);
+    } else if (die) {
+      handle.updateDie(die, withHeroTilt, false);
+    }
 
     if (rollKeyChanged || (!dieChanged && faceChanged)) {
       handle.triggerRoll(
-        die.currentFaceIndex,
+        effectiveFaceIndex,
         withHeroTilt,
         rollKeyChanged ? staggerIndex * 90 : 0,
       );
     }
-  }, [die, rollKey, staggerIndex, withHeroTilt]);
+  }, [die, destinyFaceIndex, isDestiny, effectiveDieId, effectiveFaceIndex, rollKey, staggerIndex, withHeroTilt]);
 
   // 检视弹窗：点击指定面按钮时平滑旋转到该面
   useEffect(() => {

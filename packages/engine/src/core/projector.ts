@@ -48,6 +48,10 @@ export interface ProjectedPlayerState {
   specialAbilityTokenUsed: boolean;
   /** 仅己方可见，对手与观战者为 null */
   privatePeek: PrivatePeekRecord | null;
+  /** 扩展 2：累计命运点数（公开） */
+  destinyPoints: number;
+  /** 扩展 2 POD_07 肥沃坟墓：本局是否已从弃牌堆召唤过（公开） */
+  usedFertileGrave: boolean;
 }
 
 /**
@@ -89,6 +93,8 @@ export interface ProjectedGameState {
   discardPileCount: number;
   /** 仅当 config.allowPublicDiscardView === true 时，暴露曾公开离场/展示的弃牌历史（绝不含暗置弃牌） */
   publicDiscardCards?: CardInstance[];
+  /** 仅当 POD_07 肥沃坟墓生效且当前观察者尚未使用过肥沃坟墓时，暴露完整弃牌堆供查阅与召唤 */
+  fertileGraveDiscardCards?: CardInstance[];
   players: ProjectedPlayerState[];
   firstPlayerIndex: number;
   activePlayerIndex: number;
@@ -137,15 +143,37 @@ function projectInterruptTaskForViewer(task: InterruptTask, viewerId: string | n
     };
   }
 
+  // #85 乌尔姆心灵牢笼陷阱拦截：拟召唤入场的卡牌已公开，全员可见
+  if (task.type === 'RESOLVE_URMIAN_TRAP') {
+    const payloadCopy: Record<string, unknown> = { ...task.payload };
+    if (task.payload.incomingCard && typeof task.payload.incomingCard === 'object') {
+      payloadCopy.incomingCard = cloneCard(task.payload.incomingCard as CardInstance);
+    }
+    return {
+      ...task,
+      payload: payloadCopy,
+    };
+  }
+
   const isTarget = viewerId !== null && task.targetPlayerId === viewerId;
   if (isTarget) {
-    // 目标玩家本人需要看到其决策所需的 payload（如 revealedCards / handCardIds）
+    // 目标玩家本人需要看到其决策所需的 payload（如 revealedCards / handCardIds / libraryYear2 / libraryYear3）
     const payloadCopy: Record<string, unknown> = { ...task.payload };
     if (Array.isArray(task.payload.revealedCards)) {
       payloadCopy.revealedCards = (task.payload.revealedCards as CardInstance[]).map(cloneCard);
     }
     if (Array.isArray(task.payload.handCardIds)) {
       payloadCopy.handCardIds = [...(task.payload.handCardIds as string[])];
+    }
+    if (Array.isArray(task.payload.libraryYear2)) {
+      payloadCopy.libraryYear2 = (task.payload.libraryYear2 as CardInstance[]).map(cloneCard);
+    }
+    if (Array.isArray(task.payload.libraryYear3)) {
+      payloadCopy.libraryYear3 = (task.payload.libraryYear3 as CardInstance[]).map(cloneCard);
+    }
+    // POD_02 阿鲁斯的诡计：隐藏已选玩家的秘密选择，不泄露给后续玩家
+    if ('pendingSelections' in payloadCopy) {
+      delete payloadCopy.pendingSelections;
     }
     return {
       ...task,
@@ -171,7 +199,12 @@ function projectInterruptTaskForViewer(task: InterruptTask, viewerId: string | n
       key === 'candidateHandCardIds' ||
       key === 'handFamiliarIds' ||
       key === 'continuationId' ||
-      key === 'continuationPayload'
+      key === 'continuationPayload' ||
+      key === 'libraryYear2' ||
+      key === 'libraryYear3' ||
+      key === 'pendingSelections' ||
+      key === 'incomingCard' ||
+      key === 'summonContext'
     ) {
       continue;
     }
@@ -300,11 +333,13 @@ export function projectStateForViewer(
               cards: p.privatePeek.cards.map((c) => ({ ...c })),
             }
           : null,
+      destinyPoints: p.destinyPoints,
+      usedFertileGrave: p.usedFertileGrave,
     };
   });
 
   // EK_10 命运视野：抽牌堆顶最多 2 张全员可见（数组末尾为最顶牌，投影按 [top, second] 顺序）。
-  // 当栈上存在暂借牌库顶牌的暗看/重排中断（如 #66 秘法望远镜 / SAT_12 / #34 水晶球）时，
+  // 当栈上存在暂借牌库顶牌的暗看/重排中断（如 #66 秘法望远镜 / SAT_12 / #34 水晶球 / #84 食肉藤蔓）时，
   // 扣除被暂借的顶牌数量，防止提前暴露牌库深层暗牌。
   let visibleTopDeckCards: CardInstance[] | undefined;
   if (authState.board.activeEnchantmentId === 'EK_10_VISION_OF_DESTINY') {
@@ -312,7 +347,8 @@ export function projectStateForViewer(
     for (const task of authState.interruptStack) {
       if (
         task.type === 'REORDER_TOP_DECK_CARDS' ||
-        task.onResolveEffectId === 'CARD_34_CRYSTAL_ORB_PEEK_DECISION'
+        task.onResolveEffectId === 'CARD_34_CRYSTAL_ORB_PEEK_DECISION' ||
+        task.onResolveEffectId === 'CARD_84_CARNIVORA'
       ) {
         const popped = task.payload.revealedCards;
         temporarilyPoppedTopCount += Array.isArray(popped) ? popped.length : 1;
@@ -332,6 +368,15 @@ export function projectStateForViewer(
     ? authState.discardPile.filter((c) => c.metadata?.discardedFaceUp === true).map(cloneCard)
     : undefined;
 
+  // POD_07 肥沃坟墓：尚未使用过肥沃坟墓的己方玩家可翻看完整弃牌堆
+  const viewerPlayer = viewerId ? authState.players.find((p) => p.id === viewerId) : null;
+  const fertileGraveDiscardCards =
+    authState.board.activeEnchantmentId === 'POD_07_FERTILE_GRAVE' &&
+    viewerPlayer &&
+    !viewerPlayer.usedFertileGrave
+      ? authState.discardPile.map(cloneCard)
+      : undefined;
+
   const projected: ProjectedGameState = {
     version: authState.version,
     viewerId,
@@ -342,6 +387,15 @@ export function projectStateForViewer(
     board: {
       ...authState.board,
       droughtTriggeredYears: [...authState.board.droughtTriggeredYears],
+      voidTriggeredYears: [...authState.board.voidTriggeredYears],
+      otusZone: authState.board.otusZone.map((entry) => ({
+        sourceInstanceId: entry.sourceInstanceId,
+        ownerId: entry.ownerId,
+        cards: entry.cards.map(cloneCard),
+      })),
+      lastDestinyDieRoll: authState.board.lastDestinyDieRoll
+        ? { ...authState.board.lastDestinyDieRoll }
+        : null,
       seasonDicePool: {
         winter: authState.board.seasonDicePool.winter.map((d) => ({ ...d })),
         spring: authState.board.seasonDicePool.spring.map((d) => ({ ...d })),
@@ -355,6 +409,7 @@ export function projectStateForViewer(
     ...(visibleTopDeckCards !== undefined ? { visibleTopDeckCards } : {}),
     discardPileCount: authState.discardPile.length,
     ...(publicDiscardCards !== undefined ? { publicDiscardCards } : {}),
+    ...(fertileGraveDiscardCards !== undefined ? { fertileGraveDiscardCards } : {}),
     players: projectedPlayers,
     firstPlayerIndex: authState.firstPlayerIndex,
     activePlayerIndex: authState.activePlayerIndex,
@@ -635,9 +690,12 @@ export function materializeProjectedStateForUI(projected: ProjectedGameState): G
     board: projected.board,
     energyStockpile: projected.energyStockpile,
     drawPile,
-    discardPile: Array.from({ length: projected.discardPileCount }, (_, idx) =>
-      makeHiddenCardPlaceholder('discard', idx),
-    ),
+    discardPile:
+      projected.fertileGraveDiscardCards !== undefined
+        ? projected.fertileGraveDiscardCards.map(cloneCard)
+        : Array.from({ length: projected.discardPileCount }, (_, idx) =>
+            makeHiddenCardPlaceholder('discard', idx),
+          ),
     players: projected.players.map((p) => ({
       id: p.id,
       name: p.name,
@@ -669,12 +727,15 @@ export function materializeProjectedStateForUI(projected: ProjectedGameState): G
       specialAbilityTokenId: p.specialAbilityTokenId,
       specialAbilityTokenUsed: p.specialAbilityTokenUsed,
       privatePeek: p.privatePeek,
+      destinyPoints: p.destinyPoints,
+      usedFertileGrave: p.usedFertileGrave,
     })),
     firstPlayerIndex: projected.firstPlayerIndex,
     activePlayerIndex: projected.activePlayerIndex,
     playersActedThisPhase: projected.playersActedThisPhase,
     interruptStack: projected.interruptStack,
     pendingTriggers: projected.pendingTriggers,
+    pendingContinuations: [],
     pendingRoundEnd: projected.pendingRoundEnd,
     endGameBonuses: projected.endGameBonuses,
     finalScores: projected.finalScores,

@@ -206,3 +206,26 @@ export function playDiceYourTurnChime(enabled: boolean, isLastPick = false): voi
     );
   });
 }
+
+/** 扩展 2：命运之骰替换投掷与星辉落定音效（低沉星曜撞击 + 上扬命运和弦） */
+export function playDestinyDieRoll(enabled: boolean): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  // 1. 命运星门开启低吟
+  scheduleChimeTone(ctx, now, 220.0, 0.45, 0.055, 'triangle');
+  scheduleChimeTone(ctx, now + 0.06, 329.63, 0.42, 0.045, 'sine');
+
+  // 2. 重型曜石金骰翻滚撞击（3 次衰减弹跳）
+  scheduleResinClack(ctx, now + 0.14, 0.19, 0.78);
+  scheduleResinClack(ctx, now + 0.34, 0.13, 0.86);
+  scheduleResinClack(ctx, now + 0.51, 0.08, 0.94);
+
+  // 3. 落定瞬间的鎏金命运和弦
+  scheduleChimeTone(ctx, now + 0.62, 523.25, 0.48, 0.065, 'triangle'); // C5
+  scheduleChimeTone(ctx, now + 0.7, 659.25, 0.52, 0.055, 'sine'); // E5
+  scheduleChimeTone(ctx, now + 0.78, 783.99, 0.62, 0.06, 'sine'); // G5
+  scheduleChimeTone(ctx, now + 0.86, 1046.5, 0.72, 0.05, 'triangle'); // C6
+}

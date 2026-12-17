@@ -1,3 +1,4 @@
+import { isCardSilenced } from '@seasons/engine';
 import {
   ELEMENTS_ORDER,
   getBaseResourceCost,
@@ -100,6 +101,45 @@ export function CardHoverInspector() {
           </div>
         );
       })()}
+
+      {hoveredCard.instance && gameState && isCardSilenced(gameState, hoveredCard.instance) && (
+        <div className="mt-2.5 text-xs text-rose-100 bg-rose-950/80 rounded-lg p-2.5 border border-rose-400/60">
+          <div className="font-bold text-rose-200">🔒 已锁死（阿戈斯缠绕藤）</div>
+          <div className="text-[11px] text-rose-100/90 mt-0.5">
+            该卡牌所有常时、触发与启动效果均已失效（仅保留终局声望点与占位）。
+          </div>
+        </div>
+      )}
+
+      {hoveredCard.instance && def.id === 85 && typeof hoveredCard.instance.metadata?.hasTrapToken === 'boolean' && (
+        <div className="mt-2.5 text-xs text-amber-100 bg-amber-950/60 rounded-lg p-2 border border-amber-400/40">
+          陷阱状态：
+          <strong>
+            {hoveredCard.instance.metadata.hasTrapToken ? '激活中（下张即将进场牌触发）' : '已耗尽'}
+          </strong>
+        </div>
+      )}
+
+      {hoveredCard.instance &&
+        def.id === 87 &&
+        typeof hoveredCard.instance.metadata?.deadboltedTargetInstanceId === 'string' &&
+        gameState &&
+        (() => {
+          const targetId = hoveredCard.instance!.metadata!.deadboltedTargetInstanceId as string;
+          let targetName = '已离场';
+          for (const p of gameState.players) {
+            const found = p.inPlay.find((c) => c.instanceId === targetId);
+            if (found) {
+              targetName = `${getCardDefinition(found.cardId).nameZh}（${p.name}）`;
+              break;
+            }
+          }
+          return (
+            <div className="mt-2.5 text-xs text-emerald-100 bg-emerald-950/60 rounded-lg p-2 border border-emerald-400/40">
+              锁死目标：<strong>{targetName}</strong>
+            </div>
+          );
+        })()}
 
       {hoveredCard.instance && hoveredCard.instance.storedEnergies.length > 0 && (
         <div className="mt-2.5 text-xs text-sky-200 bg-sky-950/60 rounded-lg p-2 border border-sky-400/30">

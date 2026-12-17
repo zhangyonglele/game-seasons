@@ -20,7 +20,11 @@ import {
   requestCardRemovalWithShieldCheck,
 } from '../../core/shieldOfZira';
 import { getPlayerById, type CardInstance } from '../../core/state';
-import { checkAndTriggerDroughtEnchantment } from '../../expansions/enchantments';
+import {
+  checkAndTriggerDroughtEnchantment,
+  triggerArusCunningSchemes,
+  triggerChronoRingForAllPlayers,
+} from '../../expansions/enchantments';
 
 /**
  * Batch 2C（5 张）：独立容器、免费召唤、重掷拦截与时间操纵
@@ -87,6 +91,13 @@ export function registerBatch2CCards(
     );
     const toMonth = ctx.state.board.month;
 
+    // 0. #82 时计指环：单次推进 >= 3 格立即触发；否则累计至本轮净推进格数
+    if (delta >= 3) {
+      triggerChronoRingForAllPlayers(ctx);
+    } else {
+      ctx.state.board.roundPendingForwardSteps += delta;
+    }
+
     // 1. 无论前进或倒退，只要跨越季节边界立刻更新季节并触发换季事件与 EK_09 干旱检查
     if (move.crossedSeasonBoundary) {
       ctx.state.board.season = move.newSeason;
@@ -123,6 +134,7 @@ export function registerBatch2CCards(
           }
         }
         ctx.events.push({ type: 'YEAR_CHANGED', fromYear, toYear });
+        triggerArusCunningSchemes(ctx, `YEAR_${fromYear}_TO_${toYear}_CARD_07`);
       }
     }
 
@@ -217,8 +229,8 @@ export function registerBatch2CCards(
       const die = ctx.state.board.currentRoundDice.find((d) => d.id === player.selectedDieId);
       if (!die) return false;
       const face = die.faces[die.currentFaceIndex]!;
-      // 若原骰面已有能量或水晶，或已发动坚定之骰，则严禁再重掷
-      if (player.turnFlags.steadfastDieUsed) return false;
+      // 若原骰面已有能量或水晶，或已发动坚定之骰/命运骰，则严禁再重掷
+      if (player.turnFlags.steadfastDieUsed || player.turnFlags.destinyDieUsed) return false;
       if (face.energies.length > 0 || face.crystals > 0) return false;
       if (player.turnFlags.dieStarUsed || player.turnFlags.dieDrawUsed) return false;
       return true;

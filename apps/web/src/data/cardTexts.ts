@@ -1,4 +1,4 @@
-import type { ElementType, Season } from '@seasons/game-data';
+import type { DestinyDieFace, ElementType, Season } from '@seasons/game-data';
 
 export interface CardTextMeta {
   summary: string;
@@ -333,8 +333,117 @@ export const CARD_TEXTS: Readonly<Record<number, CardTextMeta>> = {
     summary: '入场：顺时针从每位对手储备区自选偷取最多 2 枚能量放入己方储备区。',
     ruling: '费用随人数变化（2/4/6 水晶）；不含对手独立容器；全部偷完后统一检查储备溢出。',
   },
+  // ==================== 扩展 2：命运之路（#71–#91 + #999 复制体） ====================
+  71: {
+    summary: '激活：付 1 水晶，重置（直立）己方场上 1 张非《龙魂》的已横置卡牌。',
+    ruling: '禁止重置自身、己方另一张《龙魂》或拟态了《龙魂》的《篡位者渡鸦》；被重置的牌本回合可再次激活。',
+  },
+  72: {
+    summary: '常时：对手常规召唤牌时得 1 火；激活（献祭自身）：立即获得 3 枚火能量。',
+    ruling: '费用随人数变化（1/2/3 火）；对手免费召唤不触发；激活自献祭可由齐拉之盾替代。',
+  },
+  73: {
+    summary: '序章专属：轮抽结束后移出游戏，暗抽 2 张选 1 留入牌库、另 1 张弃置。',
+    ruling: '不可在正局召唤；序章结束后抽牌堆中剩余的全部《命运捉弄》均移出游戏并重洗。',
+  },
+  74: {
+    summary: '激活（献祭自身）：任选 2 项并指定顺序：储备 4 水晶晶化 / 抽 2 留 1 / 召唤等级 +2 / 得 4 能量。',
+    ruling: '严格按所选先后顺序结算（先得 4 能量须先处理溢出再结算第 2 项）；晶化吃钱袋与伊奥的恩赐。',
+  },
+  75: {
+    summary: '常时：轮末若无手牌，获得 3 水晶。',
+    ruling: '严格在推进时间轴及跨年领取藏书 II/III 之前判定。',
+  },
+  76: {
+    summary: '入场：召唤等级 +2；常时（轮末）：若场上牌数多于任意对手，可重掷未被选中的时间骰。',
+    ruling: '只需严格多于任意一名对手即可触发（无需独占第一）；重掷后必须采用新时间骰点数。',
+  },
+  77: {
+    summary: '常时：轮末可选存 1 储备能量于本牌；激活（弃本牌 4 能量）：看牌库顶 4 张免费入场 1 张。',
+    ruling: '存能量容器冻结不可用且免疫偷弃；免费入场仍须满足召唤等级且排除梅索迪的魔灯。',
+  },
+  78: {
+    summary: '常时（冬季）：储备区全部能量同时视作土能量；激活：弃手牌 1 魔器得 3 任意能量。',
+    ruling: '冬季储备任意能量可充当土费/按冬季土汇率 3 晶化/触发丰饶号角 +5 水晶；横置不影响常时效果。',
+  },
+  79: {
+    summary: '入场：检视弃牌堆顶最多 3 张牌：1 张入手、1 张放牌库顶、1 张放牌库底。',
+    ruling: '不足 3 张时严格按「入手 → 牌库顶 → 牌库底」顺序尽可能执行。',
+  },
+  80: {
+    summary: '激活：弃 1 水能量，置入 1 张 7 声望魔器复制体（受召唤等级与全球 10 张总量限制）。',
+    ruling: '复制体入场不触发春神/水蛭/花瓶/熔岩之核，但会被乌尔姆心灵牢笼拦截；离场永不进手牌或弃牌堆。',
+  },
+  81: {
+    summary: '激活：弃置 2 枚同色能量，召唤等级 +1 且获得 3 水晶。',
+    ruling: '即使召唤等级已达 15 上限仍可合法激活以获取 +3 水晶；冬季兼容冬神权杖万能土。',
+  },
+  82: {
+    summary: '常时：季节指示物单次或单轮净向前推进 ≥ 3 格时，获得 4 水晶或 1 枚任意能量。',
+    ruling: '费用随人数变化（1水1土 + 2/1/0 水晶）；支持时光之靴与时间骰同轮叠加推进 ≥ 3 格。',
+  },
+  83: {
+    summary: '入场：弃置 1 张手牌或献祭 1 张场上牌，立即获得 12 水晶。',
+    ruling: '可选择献祭刚入场的本牌自身；弃牌/献祭均支持齐拉之盾替代并照常获得 12 水晶。',
+  },
+  84: {
+    summary: '常时（轮末）：若储备区 0 能量，看牌库顶 1 张：放回顶，或收入手牌且召唤等级 -1。',
+    ruling: '仅看个人储备区（不含独立容器）；若召唤等级已等于场上牌数下限，则只能放回牌库顶。',
+  },
+  85: {
+    summary: '常时：入场带陷阱标记；下 1 张入场牌须移除陷阱并二选一：弃该牌不生效，或献祭另 1 场上牌。',
+    ruling: '对所有玩家（含持有者自身）的一切入场方式生效（含圣杯/永恒圣杯/复制体）；已付费用不退。',
+  },
+  86: {
+    summary: '入场：从你起顺时针所有水晶 ≥ 10 的玩家抽 1 牌，选择入手或弃置并召唤等级 +1。',
+    ruling: '仅判定水晶 ≥ 10 的玩家（含召唤者自身）；弃置该牌可立即获得 +1 召唤等级。',
+  },
+  87: {
+    summary: '入场+常时：放置锁死标记于对手 1 神仆使其全部常时与激活效果失效；本牌离场解锁。',
+    ruling: '被锁死神仆仍保留声望分与神仆类别；对手无神仆时仍可作为 14 分白板空召。',
+  },
+  88: {
+    summary: '初次入场：+1 风、召唤等级 +1；常时：禁止获得水晶；激活（弃 1 风）：重置并传给左家。',
+    ruling: '终局 -5 分；传递无视下家召唤等级且不触发初次入场；对手因水蛭/菲格里姆仍照常扣水晶。',
+  },
+  89: {
+    summary: '入场+常时：抽玩家数张牌放桌面中央，所有玩家每回合可从中常规付费召唤至多 1 张。',
+    ruling: '从公共区召唤视同常规召唤（吃春神/水蛭/花瓶/熔岩之核）；本牌离场或终局时残余牌弃置。',
+  },
+  90: {
+    summary: '入场：暗抽 2 张牌入手，随后任选 1 张手牌交给场上卡牌数最少的对手。',
+    ruling: '即使己方场上牌更少也必须交给对手中牌最少的（多名对手并列最少时召唤者自选其一）。',
+  },
+  91: {
+    summary: '入场：宣告 1 个卡名，对手公开手牌并弃全部同名牌；若弃 ≥1 张，得该卡召唤费中全部能量。',
+    ruling: '即便弃掉多张同名牌也仅领取 1 次费用能量；按当前局人数计算动态能量费，元素护符得 0 能量。',
+  },
+  999: {
+    summary: '由《艾奥里斯复制器》生成的魔器复制体，无效果，终局提供 7 声望点。',
+    ruling: '占用 1 召唤等级；离场或被弹回时直接移出游戏，永不进入手牌或弃牌堆。',
+  },
 };
 
 export function getCardText(cardId: number): CardTextMeta {
   return CARD_TEXTS[cardId] ?? { summary: '力量卡牌。' };
+}
+
+export function formatDestinyFace(face: DestinyDieFace): {
+  labelZh: string;
+  descriptionZh: string;
+} {
+  const effects: string[] = [];
+  if (face.anyEnergies) effects.push(`获得 ${face.anyEnergies} 枚任意能量`);
+  if (face.summonGauge) effects.push(`召唤等级 +${face.summonGauge}`);
+  if (face.crystals) effects.push(`获得 ${face.crystals} 水晶`);
+  const effectText = effects.length > 0 ? effects.join('、') : '仅获得命运点';
+  const shortParts: string[] = [];
+  if (face.anyEnergies) shortParts.push(`+${face.anyEnergies}任意能`);
+  if (face.summonGauge) shortParts.push(`+${face.summonGauge}★`);
+  if (face.crystals) shortParts.push(`+${face.crystals}水晶`);
+  shortParts.push(`+${face.destinyPoints}命运`);
+  return {
+    labelZh: shortParts.join(' / '),
+    descriptionZh: `${effectText}，并获得 ${face.destinyPoints} 点命运点。`,
+  };
 }

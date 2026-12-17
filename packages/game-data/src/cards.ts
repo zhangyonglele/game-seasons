@@ -1,4 +1,5 @@
 import { EK_CARD_DEFINITIONS } from './expansions/enchantedKingdom';
+import { POD_CARD_DEFINITIONS, REPLICA_CARD_DEFINITION } from './expansions/pathOfDestiny';
 import type { CardDefinition, CardEffectTiming, PlayerCount, ResourceCost } from './types';
 
 export const CARD_DEFINITIONS: readonly CardDefinition[] = [
@@ -604,10 +605,11 @@ export const CARD_DEFINITIONS: readonly CardDefinition[] = [
 export const ALL_CARD_DEFINITIONS: readonly CardDefinition[] = [
   ...CARD_DEFINITIONS,
   ...EK_CARD_DEFINITIONS,
+  ...POD_CARD_DEFINITIONS,
 ] as const;
 
 export const CARD_BY_ID: Readonly<Record<number, CardDefinition>> = Object.fromEntries(
-  ALL_CARD_DEFINITIONS.map((card) => [card.id, card]),
+  [...ALL_CARD_DEFINITIONS, REPLICA_CARD_DEFINITION].map((card) => [card.id, card]),
 );
 
 export const BASIC_CARD_IDS: readonly number[] = CARD_DEFINITIONS.filter(

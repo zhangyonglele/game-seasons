@@ -23,10 +23,14 @@ export interface ParsedDiceResourceVfxEvent {
   logId: number;
   playerId: string;
   dieId: string;
-  kind: 'MANDATORY' | 'STAR';
+  kind: 'MANDATORY' | 'STAR' | 'DESTINY';
   energies: ElementType[];
   crystals: number;
   summonGauge: number;
+  /** 命运之骰产出的命运点数（仅 kind === 'DESTINY' 时设置） */
+  destinyPoints?: number;
+  /** 本批次包含 DESTINY_DIE_ROLLED，需等待 3D 命运之骰飞落至骰位后再爆发资源动效 */
+  afterDestinyRoll?: boolean;
 }
 
 export interface ParsedDiePickVfxEvent {
@@ -155,6 +159,8 @@ export interface ExtractedVfxBatch {
 
 const SEASON_DIE_STAR_PREFIX = 'SEASON_DIE_STAR_';
 const SEASON_DIE_PREFIX = 'SEASON_DIE_';
+const DESTINY_DIE_PREFIX = 'DESTINY_DIE_';
+const POD_06_FORCE_OF_DESTINY_SOURCE = 'POD_06_FORCE_OF_DESTINY';
 
 const CARD_SOURCE_RE =
   /^CARD_(\d+)(?:_(SUMMON|ACTIVATE|BLIND|LOAD|BURST|SACRIFICE|TRANSFER|ROUND_END|EARTH|WATER|FIRE|AIR))?(?:_(.+))?$/;
@@ -182,6 +188,12 @@ export interface VfxSourceInfo {
  * 将引擎发射的 source / reason 字符串解析为可读中文来源标签与关联卡牌信息。
  */
 export function resolveVfxSourceInfo(raw: string): VfxSourceInfo {
+  if (raw === POD_06_FORCE_OF_DESTINY_SOURCE) {
+    return { label: '命运之力' };
+  }
+  if (raw.startsWith(DESTINY_DIE_PREFIX)) {
+    return { label: '命运之骰' };
+  }
   if (raw === 'BONUS_EXCHANGE_ENERGY') {
     return { label: '元素转换' };
   }
@@ -346,6 +358,33 @@ export function extractNewVfxEvents(
     return created;
   };
 
+  // 合并同一批次中同一玩家命运之骰产出的命运点、水晶（含 POD_06 命运之力）、召唤等级与能量
+  const destinyDiceMap = new Map<string, ParsedDiceResourceVfxEvent>();
+  const getOrCreateDestinyDice = (
+    logId: number,
+    playerId: string,
+    dieId = 'DESTINY_DIE',
+  ): ParsedDiceResourceVfxEvent => {
+    const existing = destinyDiceMap.get(playerId);
+    if (existing) {
+      existing.logId = logId;
+      return existing;
+    }
+    const created: ParsedDiceResourceVfxEvent = {
+      logId,
+      playerId,
+      dieId,
+      kind: 'DESTINY',
+      energies: [],
+      crystals: 0,
+      summonGauge: 0,
+      destinyPoints: 0,
+    };
+    destinyDiceMap.set(playerId, created);
+    diceResources.push(created);
+    return created;
+  };
+
   // 暂存紧邻在 CARD_SUMMONED 之前发射的费用扣除事件（key = `${playerId}:${cardId}`）
   const pendingPaidEnergies = new Map<string, ElementType[]>();
   const pendingPaidCrystals = new Map<string, number>();
@@ -458,6 +497,44 @@ export function extractNewVfxEvents(
         seasonTransitions.push(transition);
         lastSeasonTransition = transition;
       }
+      continue;
+    }
+
+    if (ev.type === 'DESTINY_DIE_ROLLED') {
+      const item = getOrCreateDestinyDice(entry.id, ev.playerId, `DESTINY_${ev.faceIndex}`);
+      item.destinyPoints = (item.destinyPoints ?? 0) + ev.destinyPointsGained;
+      item.afterDestinyRoll = true;
+      continue;
+    }
+
+    if (
+      ev.type === 'CRYSTALS_CHANGED' &&
+      ev.delta > 0 &&
+      (ev.source.startsWith(DESTINY_DIE_PREFIX) || ev.source === POD_06_FORCE_OF_DESTINY_SOURCE)
+    ) {
+      const item = getOrCreateDestinyDice(entry.id, ev.playerId);
+      item.crystals += ev.delta;
+      continue;
+    }
+
+    if (
+      ev.type === 'ENERGY_GAINED' &&
+      ev.target === 'RESERVE' &&
+      ev.energies.length > 0 &&
+      ev.source.startsWith(DESTINY_DIE_PREFIX)
+    ) {
+      const item = getOrCreateDestinyDice(entry.id, ev.playerId);
+      item.energies.push(...ev.energies);
+      continue;
+    }
+
+    if (
+      ev.type === 'SUMMONING_GAUGE_CHANGED' &&
+      ev.delta > 0 &&
+      ev.source.startsWith(DESTINY_DIE_PREFIX)
+    ) {
+      const item = getOrCreateDestinyDice(entry.id, ev.playerId);
+      item.summonGauge += ev.delta;
       continue;
     }
 

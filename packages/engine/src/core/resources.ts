@@ -17,6 +17,9 @@ import {
   getEffectiveCardId,
   getEnergyStockpileLimit,
   getPlayerById,
+  hasActiveCrystalGainBlock,
+  hasActiveStaffOfWinterInWinter,
+  isCardSilenced,
   isSpendableEnergyContainerCard,
   type CardInstance,
   type GameState,
@@ -26,16 +29,19 @@ import {
 /**
  * 计算玩家当前个人储备区上限：
  * - 默认 7
- * - 场上存在至少 1 张 #18 附魔魔典（含渡鸦拟态）时提升至 10（多张不可叠加至 13，严格封顶 10）
- * - 叠加卡牌 modifyReserveCapacityOffset 偏移（如 #56 梅索迪的魔灯 -1、#57 艾奥里斯雕像 -1）
+ * - 场上存在至少 1 张未沉默的 #18 附魔魔典（含渡鸦拟态）时提升至 10（多张不可叠加至 13，严格封顶 10）
+ * - 叠加未沉默卡牌 modifyReserveCapacityOffset 偏移（如 #56 梅索迪的魔灯 -1、#57 艾奥里斯雕像 -1）
  * - 扣减永久储备惩罚（EK_09 干旱）
  */
 export function getReserveCapacity(ctx: RuleContext, player: PlayerState): number {
   const hasGrimoire = player.inPlay.some(
-    (c) => getCardDefinition(getEffectiveCardId(c)).flags?.setsReserveCapacityTo10NonStacking === true,
+    (c) =>
+      !isCardSilenced(ctx.state, c) &&
+      getCardDefinition(getEffectiveCardId(c)).flags?.setsReserveCapacityTo10NonStacking === true,
   );
   const baseCap = hasGrimoire ? GRIMOIRE_MAX_RESERVE_CAPACITY : DEFAULT_RESERVE_CAPACITY;
   const extensionOffsets = player.inPlay.reduce((sum, card) => {
+    if (isCardSilenced(ctx.state, card)) return sum;
     const offset = ctx.getCardScript(getEffectiveCardId(card)).modifyReserveCapacityOffset?.(ctx, card) ?? 0;
     return sum + offset;
   }, 0);
@@ -124,6 +130,7 @@ export function gainEnergies(
 export function canSpendEnergySlots(
   player: PlayerState,
   slots: readonly EnergySourceSlot[],
+  state?: GameState,
 ): { ok: true } | { ok: false; message: string } {
   const reserveCounts: Record<ElementType, number> = { water: 0, earth: 0, fire: 0, air: 0 };
   for (const el of player.reserve) {
@@ -132,8 +139,8 @@ export function canSpendEnergySlots(
 
   const cardCounts = new Map<string, Record<ElementType, number>>();
   for (const card of player.inPlay) {
-    // 只有 #04 水之护符（及拟态 #04 的渡鸦）支持直接将容器内能量用于支付/晶化/转换
-    if (isSpendableEnergyContainerCard(card)) {
+    // 只有 #04 水之护符（及未被锁死的拟态 #04 的渡鸦）支持直接将容器内能量用于支付/晶化/转换
+    if (isSpendableEnergyContainerCard(card, state)) {
       const counts: Record<ElementType, number> = { water: 0, earth: 0, fire: 0, air: 0 };
       for (const el of card.storedEnergies) {
         counts[el] += 1;
@@ -265,6 +272,7 @@ export function checkAndPushReserveOverflow(ctx: ActionContext, playerId: string
 
 /**
  * 修改玩家水晶（最低钳制为 0，不可为负），返回实际变化量。
+ * 扩展 2 #88 伊奥的爪牙：若 delta > 0 且持有未沉默的 #88，则阻断水晶获得并派发 CRYSTAL_GAIN_BLOCKED。
  */
 export function changeCrystals(
   ctx: ActionContext,
@@ -272,6 +280,16 @@ export function changeCrystals(
   delta: number,
   source: string,
 ): number {
+  if (delta > 0 && hasActiveCrystalGainBlock(ctx.state, playerId)) {
+    ctx.events.push({
+      type: 'CRYSTAL_GAIN_BLOCKED',
+      playerId,
+      blockedAmount: delta,
+      source,
+    });
+    return 0;
+  }
+
   const player = getPlayerById(ctx.state, playerId);
   const prev = player.crystals;
   const next = Math.max(0, prev + delta);
@@ -361,18 +379,32 @@ export function syncVisionOfDestinyDeck(ctx: ActionContext): void {
 
 /**
  * 从抽牌堆顶抽 1 张牌；若抽牌堆空则将暗置弃牌堆洗混重建抽牌堆。
+ * 兜底守卫：正局遇到 #73 命运捉弄时自动移出游戏并重抽。
  */
 export function drawCardFromDeck(ctx: ActionContext): CardInstance | null {
-  if (ctx.state.drawPile.length === 0) {
-    if (ctx.state.discardPile.length === 0) {
-      return null;
+  while (true) {
+    if (ctx.state.drawPile.length === 0) {
+      if (ctx.state.discardPile.length === 0) {
+        return null;
+      }
+      ensureDrawPileHasAtLeast(ctx, 1);
     }
-    ensureDrawPileHasAtLeast(ctx, 1);
+    ctx.markUndoUnsafe();
+    const card = ctx.state.drawPile.pop() ?? null;
+    if (!card) return null;
+    if (getCardDefinition(card.cardId).flags?.isPreludeOnly) {
+      ctx.events.push({
+        type: 'CARD_REMOVED_FROM_GAME',
+        playerId: null,
+        cardInstanceId: card.instanceId,
+        cardId: card.cardId,
+        reason: 'TWIST_OF_FATE_TOURNAMENT_GUARD',
+      });
+      continue;
+    }
+    syncVisionOfDestinyDeck(ctx);
+    return card;
   }
-  ctx.markUndoUnsafe();
-  const card = ctx.state.drawPile.pop() ?? null;
-  syncVisionOfDestinyDeck(ctx);
-  return card;
 }
 
 /**
@@ -457,6 +489,20 @@ export function moveCardToDiscard(
     });
   }
 
+  // 扩展 2 #999 复制体铁律：永不进入弃牌堆，离场或被弃置时直接移出游戏
+  if (getCardDefinition(card.cardId).flags?.isReplicaTokenCard) {
+    card.ownerId = null;
+    card.isTapped = false;
+    ctx.events.push({
+      type: 'CARD_REMOVED_FROM_GAME',
+      playerId,
+      cardInstanceId: card.instanceId,
+      cardId: card.cardId,
+      reason,
+    });
+    return;
+  }
+
   card.ownerId = null;
   card.isTapped = false;
   card.metadata = { ...(card.metadata ?? {}), discardedFaceUp: faceUp };
@@ -473,6 +519,54 @@ export function moveCardToDiscard(
 }
 
 /**
+ * 计算单枚能量槽位在当前季节与全局结界/#78 冬神权杖下的基础晶化汇率（不含钱袋/强化晶化/伊奥恩赐加成）：
+ * - POD_09 自然平衡：四季全部元素基础汇率恒定为 2 水晶/枚；
+ * - #78 冬神权杖：冬季且槽位来自个人储备区时，取原元素汇率与冬季土元素汇率的较大值（常态 3，自然平衡下 2）。
+ */
+export function getEffectiveBaseTransmutationRate(
+  state: GameState,
+  player: PlayerState,
+  slot: EnergySourceSlot,
+): number {
+  const chartRate = (el: ElementType): number =>
+    state.board.activeEnchantmentId === 'POD_09_NATURAL_BALANCE'
+      ? 2
+      : getTransmutationRate(state.board.season, el);
+  const ownRate = chartRate(slot.element);
+  if (slot.source === 'RESERVE' && hasActiveStaffOfWinterInWinter(state, player)) {
+    return Math.max(ownRate, chartRate('earth'));
+  }
+  return ownRate;
+}
+
+/**
+ * 扩展 2 POD_03 伊奥的精通：单次晶化操作净获得 >= 15 水晶时，检视牌库顶 1 张牌并选入手或弃置。
+ */
+export function checkIosMasteryTrigger(
+  ctx: ActionContext,
+  playerId: string,
+  crystalsGained: number,
+): void {
+  if (ctx.state.board.activeEnchantmentId !== 'POD_03_IOS_MASTERY') return;
+  if (crystalsGained < 15) return;
+  const drawn = drawCardFromDeck(ctx);
+  if (!drawn) return;
+  ctx.pushInterrupt({
+    type: 'CHOOSE_CARDS_FROM_REVEAL',
+    targetPlayerId: playerId,
+    payload: {
+      reason: 'POD_03_IOS_MASTERY',
+      revealedCards: [drawn],
+      minSelect: 0,
+      maxSelect: 1,
+      actionOnSelect: 'ADD_TO_HAND',
+      discardRestFaceDown: true,
+    },
+    onResolveEffectId: 'CORE_CHOOSE_CARDS_FROM_REVEAL',
+  });
+}
+
+/**
  * 计算指定晶化来源下，某张卡牌给每枚能量带来的额外水晶加成（如 #08 伊奥的钱袋）。
  */
 export function getCardTransmuteYieldBonus(
@@ -481,6 +575,7 @@ export function getCardTransmuteYieldBonus(
   reason: TransmuteSource,
 ): number {
   return player.inPlay.reduce((sum, card) => {
+    if (isCardSilenced(ctx.state, card)) return sum;
     const bonus = ctx.getCardScript(getEffectiveCardId(card)).modifyTransmuteYield?.(ctx, card, reason) ?? 0;
     return sum + bonus;
   }, 0);
@@ -488,13 +583,15 @@ export function getCardTransmuteYieldBonus(
 
 /**
  * 实时判定玩家当前回合是否满足借由 #59 伊奥的晶化器（含渡鸦拟态 #59）获得晶化权限：
- * 1. 场上当前存在生效 ID 为 59 的卡牌（支持回合中召唤/拟态生效、离场即失效）；
- * 2. 未触发 #64 坚定之骰跳过季节骰；
+ * 1. 场上当前存在未沉默且生效 ID 为 59 的卡牌；
+ * 2. 未触发 #64 坚定之骰或命运骰跳过季节骰；
  * 3. 所选季节骰当前骰面产出水晶（crystals > 0）。
  */
 export function canUseIoTransmuterNow(state: GameState, player: PlayerState): boolean {
-  if (player.turnFlags.steadfastDieUsed) return false;
-  if (!player.inPlay.some((c) => getEffectiveCardId(c) === 59)) return false;
+  if (player.turnFlags.steadfastDieUsed || player.turnFlags.destinyDieUsed) return false;
+  if (!player.inPlay.some((c) => getEffectiveCardId(c) === 59 && !isCardSilenced(state, c))) {
+    return false;
+  }
   const die = state.board.currentRoundDice.find((d) => d.id === player.selectedDieId);
   if (!die) return false;
   return die.faces[die.currentFaceIndex]!.crystals > 0;
@@ -533,7 +630,7 @@ export function executeRegularTransmutation(
     };
   }
 
-  const spendCheck = canSpendEnergySlots(player, items);
+  const spendCheck = canSpendEnergySlots(player, items, ctx.state);
   if (!spendCheck.ok) {
     return {
       ok: false,
@@ -549,7 +646,7 @@ export function executeRegularTransmutation(
   let totalCrystals = 0;
 
   for (const item of items) {
-    const baseRate = getTransmutationRate(ctx.state.board.season, item.element);
+    const baseRate = getEffectiveBaseTransmutationRate(ctx.state, player, item);
     totalCrystals += baseRate + actionBonus + cardBonus + enchantmentBonus;
   }
 
@@ -560,7 +657,7 @@ export function executeRegularTransmutation(
     player.turnFlags.canTransmuteViaIoTransmuter = true;
     player.turnFlags.transmutedViaIoTransmuterThisTurn = true;
     for (const card of player.inPlay) {
-      if (getEffectiveCardId(card) === 59) {
+      if (getEffectiveCardId(card) === 59 && !isCardSilenced(ctx.state, card)) {
         card.metadata = { ...(card.metadata ?? {}), ioTriggeredThisRound: true };
       }
     }
@@ -574,7 +671,8 @@ export function executeRegularTransmutation(
     source: 'REGULAR',
   });
 
-  changeCrystals(ctx, playerId, totalCrystals, 'TRANSMUTE');
+  const actualCrystals = changeCrystals(ctx, playerId, totalCrystals, 'TRANSMUTE');
+  checkIosMasteryTrigger(ctx, playerId, actualCrystals);
   return { ok: true };
 }
 
@@ -610,7 +708,7 @@ export function executeBonusAction(
           message: 'EXCHANGE_ENERGY requires exchangeOut (2 slots) and exchangeIn (2 elements)',
         };
       }
-      const spendCheck = canSpendEnergySlots(player, exchangeOut);
+      const spendCheck = canSpendEnergySlots(player, exchangeOut, ctx.state);
       if (!spendCheck.ok) {
         return {
           ok: false,
@@ -685,11 +783,11 @@ export function executeBonusAction(
     }
 
     case 'ENHANCED_DRAW': {
-      if (player.turnFlags.steadfastDieUsed) {
+      if (player.turnFlags.steadfastDieUsed || player.turnFlags.destinyDieUsed) {
         return {
           ok: false,
           errorCode: 'DIE_ACTION_NOT_AVAILABLE',
-          message: 'Season die actions are disabled because Steadfast Die was used this turn',
+          message: 'Season die actions are disabled because season die was skipped this turn',
         };
       }
       const die = ctx.state.board.currentRoundDice.find((d) => d.id === player.selectedDieId);

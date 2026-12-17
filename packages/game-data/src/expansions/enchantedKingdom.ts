@@ -5,6 +5,7 @@ import type {
   SpecialAbilityTokenDefinition,
   SpecialAbilityTokenId,
 } from '../types';
+import { POD_ENCHANTMENT_DEFINITIONS, POD_SPECIAL_ABILITY_TOKENS } from './pathOfDestiny';
 
 /**
  * 扩展 1《魔法王国》（Enchanted Kingdom）20 种力量卡牌静态定义（#51–#70，每种 2 张计 40 张）。
@@ -387,8 +388,13 @@ export const EK_ENCHANTMENT_DEFINITIONS: readonly EnchantmentDefinition[] = [
   },
 ] as const;
 
+export const ALL_ENCHANTMENT_DEFINITIONS: readonly EnchantmentDefinition[] = [
+  ...EK_ENCHANTMENT_DEFINITIONS,
+  ...POD_ENCHANTMENT_DEFINITIONS,
+] as const;
+
 export const ENCHANTMENT_BY_ID: Readonly<Record<EnchantmentId, EnchantmentDefinition>> =
-  Object.fromEntries(EK_ENCHANTMENT_DEFINITIONS.map((e) => [e.id, e])) as Record<
+  Object.fromEntries(ALL_ENCHANTMENT_DEFINITIONS.map((e) => [e.id, e])) as Record<
     EnchantmentId,
     EnchantmentDefinition
   >;
@@ -492,9 +498,14 @@ export const EK_SPECIAL_ABILITY_TOKENS: readonly SpecialAbilityTokenDefinition[]
   },
 ] as const;
 
+export const ALL_SPECIAL_ABILITY_TOKENS: readonly SpecialAbilityTokenDefinition[] = [
+  ...EK_SPECIAL_ABILITY_TOKENS,
+  ...POD_SPECIAL_ABILITY_TOKENS,
+] as const;
+
 export const SPECIAL_ABILITY_TOKEN_BY_ID: Readonly<
   Record<SpecialAbilityTokenId, SpecialAbilityTokenDefinition>
-> = Object.fromEntries(EK_SPECIAL_ABILITY_TOKENS.map((t) => [t.id, t])) as Record<
+> = Object.fromEntries(ALL_SPECIAL_ABILITY_TOKENS.map((t) => [t.id, t])) as Record<
   SpecialAbilityTokenId,
   SpecialAbilityTokenDefinition
 >;

@@ -17,36 +17,44 @@ import {
   getEffectiveCardId,
   getEnergyStockpileLimit,
   getPlayerById,
+  hasActiveStaffOfWinterInWinter,
   isSpendableEnergyContainerCard,
   type CardInstance,
+  type GameState,
   type PlayerState,
 } from '../../core/state';
 import { pushReorderTopThreeDeckInterrupt } from '../../expansions/specialAbilityTokens';
 
-function getSpendableCountsByElement(player: PlayerState): Record<ElementType, number> {
-  const counts: Record<ElementType, number> = { water: 0, earth: 0, fire: 0, air: 0 };
-  for (const el of player.reserve) counts[el] += 1;
-  for (const card of player.inPlay) {
-    if (isSpendableEnergyContainerCard(card)) {
-      for (const el of card.storedEnergies) counts[el] += 1;
-    }
-  }
-  return counts;
-}
-
-function getSpendableSlotsForElement(player: PlayerState, el: ElementType): EnergySourceSlot[] {
+function getSpendableSlotsForElement(
+  player: PlayerState,
+  el: ElementType,
+  state?: GameState,
+): EnergySourceSlot[] {
+  const winterEarthWildcard =
+    el === 'earth' && Boolean(state && hasActiveStaffOfWinterInWinter(state, player));
   const slots: EnergySourceSlot[] = [];
   for (const e of player.reserve) {
-    if (e === el) slots.push({ source: 'RESERVE', element: el });
+    if (e === el || winterEarthWildcard) slots.push({ source: 'RESERVE', element: e });
   }
   for (const card of player.inPlay) {
-    if (isSpendableEnergyContainerCard(card)) {
+    if (isSpendableEnergyContainerCard(card, state)) {
       for (const e of card.storedEnergies) {
         if (e === el) slots.push({ source: 'CARD', cardInstanceId: card.instanceId, element: el });
       }
     }
   }
   return slots;
+}
+
+function getSpendableCountsByElement(
+  player: PlayerState,
+  state?: GameState,
+): Record<ElementType, number> {
+  const counts: Record<ElementType, number> = { water: 0, earth: 0, fire: 0, air: 0 };
+  for (const el of ELEMENTS_ORDER) {
+    counts[el] = getSpendableSlotsForElement(player, el, state).length;
+  }
+  return counts;
 }
 
 /**
@@ -277,13 +285,13 @@ export function registerBatchEkBCards(
 
   // #62 远古宝石：激活弃 3 同色能量（1 枚锁存本牌、2 枚回公共池）；终局 >=3 枚 +35 水晶，否则 -10 水晶（下限 0）
   registry.register(62, {
-    canActivate: (_ctx, player) => {
-      const counts = getSpendableCountsByElement(player);
+    canActivate: (ctx, player) => {
+      const counts = getSpendableCountsByElement(player, ctx.state);
       return ELEMENTS_ORDER.some((el) => counts[el] >= 3);
     },
     onActivate: (ctx, self) => {
       const owner = getPlayerById(ctx.state, self.ownerId!);
-      const counts = getSpendableCountsByElement(owner);
+      const counts = getSpendableCountsByElement(owner, ctx.state);
       const eligibleElements = ELEMENTS_ORDER.filter((el) => counts[el] >= 3);
       if (eligibleElements.length === 0) return;
 
@@ -325,13 +333,18 @@ export function registerBatchEkBCards(
       };
     }
     const el = parsedEl.data;
+    const winterEarthWildcard =
+      el === 'earth' && hasActiveStaffOfWinterInWinter(ctx.state, owner);
 
     let slots: EnergySourceSlot[];
     if (Array.isArray(choice.energySources) && choice.energySources.length === 3) {
       slots = [];
       for (const raw of choice.energySources) {
         const p = EnergySourceSlotSchema.safeParse(raw);
-        if (!p.success || p.data.element !== el) {
+        if (
+          !p.success ||
+          (p.data.element !== el && !(winterEarthWildcard && p.data.source === 'RESERVE'))
+        ) {
           return {
             ok: false,
             errorCode: 'INVALID_INTERRUPT_CHOICE',
@@ -340,7 +353,7 @@ export function registerBatchEkBCards(
         }
         slots.push(p.data);
       }
-      const check = canSpendEnergySlots(owner, slots);
+      const check = canSpendEnergySlots(owner, slots, ctx.state);
       if (!check.ok) {
         return {
           ok: false,
@@ -349,7 +362,7 @@ export function registerBatchEkBCards(
         };
       }
     } else {
-      const avail = getSpendableSlotsForElement(owner, el);
+      const avail = getSpendableSlotsForElement(owner, el, ctx.state);
       if (avail.length < 3) {
         return {
           ok: false,
@@ -360,16 +373,17 @@ export function registerBatchEkBCards(
       slots = avail.slice(0, 3);
     }
 
-    // 2 枚返还公共池，1 枚直接转入远古宝石冻结容器（先通过 spendEnergySlotsToPool 扣除 3 枚，再从池中取出 1 枚锁入本牌，保证有限池严格守恒）
+    // 2 枚返还公共池，1 枚直接转入远古宝石冻结容器（先通过 spendEnergySlotsToPool 扣除 3 枚，再从池中取出 1 枚同色锁入本牌，保证有限池严格守恒）
     spendEnergySlotsToPool(ctx, owner.id, slots, `CARD_62_${jewel.instanceId}`);
+    const storedEl = slots[0]!.element;
     if (ctx.state.config.finiteEnergyPool) {
-      ctx.state.energyStockpile[el] = Math.max(0, ctx.state.energyStockpile[el] - 1);
+      ctx.state.energyStockpile[storedEl] = Math.max(0, ctx.state.energyStockpile[storedEl] - 1);
     }
-    jewel.storedEnergies.push(el);
+    jewel.storedEnergies.push(storedEl);
     ctx.events.push({
       type: 'ENERGY_GAINED',
       playerId: owner.id,
-      energies: [el],
+      energies: [storedEl],
       target: 'CARD_CONTAINER',
       targetCardInstanceId: jewel.instanceId,
       source: `CARD_62_${jewel.instanceId}`,
@@ -377,7 +391,7 @@ export function registerBatchEkBCards(
     // 防止 stockpile 异常越界
     if (ctx.state.config.finiteEnergyPool) {
       const limit = getEnergyStockpileLimit(ctx.state.config);
-      ctx.state.energyStockpile[el] = Math.min(limit, ctx.state.energyStockpile[el]);
+      ctx.state.energyStockpile[storedEl] = Math.min(limit, ctx.state.energyStockpile[storedEl]);
     }
     return { ok: true };
   });

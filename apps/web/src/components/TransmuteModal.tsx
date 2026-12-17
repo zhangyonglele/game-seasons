@@ -1,11 +1,12 @@
 import {
   createRuleContext,
   getCardTransmuteYieldBonus,
+  getEffectiveBaseTransmutationRate,
+  hasActiveStaffOfWinterInWinter,
   isSpendableEnergyContainerCard,
   type GameState,
   type PlayerState,
 } from '@seasons/engine';
-import { getTransmutationRate } from '@seasons/game-data';
 import type { EnergySourceSlot } from '@seasons/protocol';
 import { useState } from 'react';
 import { SEASON_LABELS } from '../data/cardTexts';
@@ -46,7 +47,7 @@ export function TransmuteModal({
       label: '储备区',
     })),
     ...player.inPlay
-      .filter((c) => isSpendableEnergyContainerCard(c))
+      .filter((c) => isSpendableEnergyContainerCard(c, state))
       .flatMap((card) =>
         card.storedEnergies.map((element, idx) => ({
           key: `card_${card.instanceId}_${idx}`,
@@ -71,10 +72,14 @@ export function TransmuteModal({
   };
 
   const selectedSlots = allSlots.filter((s) => selectedKeys.has(s.key));
+  const staffWinterActive = hasActiveStaffOfWinterInWinter(state, player);
+  const naturalBalanceActive = state.board.activeEnchantmentId === 'POD_09_NATURAL_BALANCE';
   const totalYield = selectedSlots.reduce(
-    (sum, s) => sum + getTransmutationRate(state.board.season, s.slot.element) + extraPerEnergy,
+    (sum, s) => sum + getEffectiveBaseTransmutationRate(state, player, s.slot) + extraPerEnergy,
     0,
   );
+  const willTriggerIosMastery =
+    state.board.activeEnchantmentId === 'POD_03_IOS_MASTERY' && totalYield >= 15;
 
   return (
     <PeekableModal
@@ -104,6 +109,24 @@ export function TransmuteModal({
               <h3 className="text-lg font-bold text-white">能量晶化计算器</h3>
               <p className="text-xs text-slate-400 mt-0.5">
                 当前季节：{SEASON_LABELS[state.board.season].zh}
+                {naturalBalanceActive && (
+                  <span className="text-violet-300 ml-2">（自然平衡：基础固定 2 水晶/枚）</span>
+                )}
+                {staffWinterActive && !naturalBalanceActive && (
+                  <span className="text-cyan-300 ml-2">（凛冬法杖：储备区全部视作土元素 3/枚）</span>
+                )}
+                {state.board.activeEnchantmentId === 'POD_03_IOS_MASTERY' && (
+                  <span
+                    className={
+                      willTriggerIosMastery
+                        ? 'text-emerald-300 font-bold ml-2'
+                        : 'text-amber-300 ml-2'
+                    }
+                  >
+                    （伊奥精通：单次净得 ≥15 水晶可看顶牌选留/弃置
+                    {willTriggerIosMastery ? ' ✓ 已触发' : ''}）
+                  </span>
+                )}
                 {extraPerEnergy > 0 && (
                   <span className="text-emerald-300 ml-2">
                     （额外加成：每枚 +{extraPerEnergy} 水晶
@@ -130,7 +153,8 @@ export function TransmuteModal({
         ) : (
           <div className="flex flex-wrap gap-2">
             {allSlots.map((item) => {
-              const rate = getTransmutationRate(state.board.season, item.slot.element) + extraPerEnergy;
+              const rate =
+                getEffectiveBaseTransmutationRate(state, player, item.slot) + extraPerEnergy;
               const active = selectedKeys.has(item.key);
               return (
                 <button

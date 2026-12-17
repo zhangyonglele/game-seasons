@@ -1,12 +1,13 @@
 import type { GameState } from '@seasons/engine';
 import {
+  DIE_OF_DESTINY_FACES,
   getCardDefinition,
   getEnchantmentDefinition,
   getSpecialAbilityTokenDefinition,
 } from '@seasons/game-data';
 import type { DomainEvent } from '@seasons/protocol';
 import type { StructuredLogEntry } from '../adapters/GameClientAdapter';
-import { ELEMENT_LABELS, SEASON_LABELS } from '../data/cardTexts';
+import { ELEMENT_LABELS, SEASON_LABELS, formatDestinyFace } from '../data/cardTexts';
 import { BONUS_ACTION_META } from '../utils/bonusActions';
 
 interface Props {
@@ -92,6 +93,29 @@ function formatEventText(state: GameState, ev: DomainEvent): string | null {
       return `${nameOf(ev.playerId)} 的《篡位者渡鸦》失去拟态效果，变为白板神仆`;
     case 'RESERVE_PENALTY_CHANGED':
       return `${nameOf(ev.playerId)} 永久储备区上限惩罚变更为 -${ev.permanentReservePenalty}`;
+    case 'DESTINY_DIE_ROLLED': {
+      const face = DIE_OF_DESTINY_FACES[ev.faceIndex];
+      const faceLabel = face ? formatDestinyFace(face).labelZh : `面#${ev.faceIndex}`;
+      return `${nameOf(ev.playerId)} 投掷命运之骰：掷出【${faceLabel}】（+${ev.destinyPointsGained} 命运点，当前 ${ev.newDestinyPoints}）`;
+    }
+    case 'CARD_STRAIGHTENED':
+      return `${nameOf(ev.playerId)} 的 ${cardName(ev.cardId)} 重新竖直（可再次激活）`;
+    case 'CRYSTAL_GAIN_BLOCKED':
+      return `${nameOf(ev.playerId)} 因《伊奥的仆从》被阻断了 +${ev.blockedAmount} 水晶获取`;
+    case 'DEADBOLT_PLACED':
+      return `${nameOf(ev.sourcePlayerId)} 的《阿戈斯缠绕藤》锁死了 ${nameOf(ev.targetPlayerId)} 的 ${cardName(ev.targetCardId)}`;
+    case 'DEADBOLT_CLEARED':
+      return `《阿戈斯缠绕藤》的锁死效果已解除`;
+    case 'URMIAN_TRAP_TRIGGERED':
+      return `${nameOf(ev.cageOwnerId)} 的《乌尔姆心灵牢笼》拦截了 ${nameOf(ev.victimPlayerId)} 的 ${cardName(ev.incomingCardId)}（选择：${
+        ev.action === 'DISCARD_INCOMING' ? '放弃并弃置该牌' : '献祭己方另1张牌放行'
+      }）`;
+    case 'HAND_REVEALED':
+      return `${nameOf(ev.sourcePlayerId)} 的《放逐者伊格拉穆尔》宣告了 ${cardName(ev.declaredCardId)}，全体对手展示手牌`;
+    case 'CARD_REMOVED_FROM_GAME':
+      return `${ev.playerId ? `${nameOf(ev.playerId)} 的 ` : ''}${cardName(ev.cardId)} 已被彻底移出游戏`;
+    case 'OTUS_ZONE_UPDATED':
+      return `奥图斯公共召唤区已更新（当前 ${ev.cards.length} 张明置力量牌）`;
     case 'GAME_ENDED':
       return `对局结束！胜者：${ev.winnerIds.map(nameOf).join('、')}`;
     default:

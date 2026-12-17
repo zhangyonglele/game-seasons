@@ -588,6 +588,27 @@
   animation: gauge-gain-pulse 0.78s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+@keyframes destiny-gain-pulse {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.9);
+  }
+  34% {
+    transform: scale(1.16);
+    box-shadow:
+      0 0 0 4px rgba(168, 85, 247, 0.55),
+      0 0 22px rgba(251, 191, 36, 0.85);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0);
+  }
+}
+
+.destiny-gain-pulse {
+  animation: destiny-gain-pulse 0.78s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 /* ==================== 选骰飞入个人骰槽落座光效 ==================== */
 @keyframes die-pick-land {
   0% {

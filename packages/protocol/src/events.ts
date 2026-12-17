@@ -10,6 +10,7 @@ import { EnchantmentIdSchema, SpecialAbilityTokenIdSchema } from './config';
 export const GamePhaseSchema = z.enum([
   'SETUP',
   'PRELUDE_DRAFT',
+  'PRELUDE_TWIST_OF_FATE',
   'PRELUDE_SPLIT',
   'PRELUDE_TOKEN_PICK',
   'ROUND_ROLL_DICE',
@@ -262,6 +263,83 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
     reason: z.string(),
   }),
   z.object({
+    type: z.literal('DESTINY_DIE_ROLLED'),
+    playerId: z.string(),
+    faceIndex: z.number().int().min(0).max(5),
+    destinyPointsGained: z.number().int().nonnegative(),
+    newDestinyPoints: z.number().int().nonnegative(),
+    source: z.string(),
+  }),
+  z.object({
+    type: z.literal('CARD_STRAIGHTENED'),
+    playerId: z.string(),
+    cardInstanceId: z.string(),
+    cardId: z.number().int(),
+    source: z.string(),
+  }),
+  z.object({
+    type: z.literal('CRYSTAL_GAIN_BLOCKED'),
+    playerId: z.string(),
+    blockedAmount: z.number().int().positive(),
+    source: z.string(),
+  }),
+  z.object({
+    type: z.literal('DEADBOLT_PLACED'),
+    sourcePlayerId: z.string(),
+    sourceCardInstanceId: z.string(),
+    targetPlayerId: z.string(),
+    targetCardInstanceId: z.string(),
+    targetCardId: z.number().int(),
+  }),
+  z.object({
+    type: z.literal('DEADBOLT_CLEARED'),
+    sourceCardInstanceId: z.string(),
+    targetCardInstanceId: z.string(),
+    reason: z.string(),
+  }),
+  z.object({
+    type: z.literal('URMIAN_TRAP_TRIGGERED'),
+    cageOwnerId: z.string(),
+    cageCardInstanceId: z.string(),
+    victimPlayerId: z.string(),
+    incomingCardInstanceId: z.string(),
+    incomingCardId: z.number().int(),
+    action: z.enum(['DISCARD_INCOMING', 'SACRIFICE_IN_PLAY']),
+  }),
+  z.object({
+    type: z.literal('HAND_REVEALED'),
+    sourcePlayerId: z.string(),
+    declaredCardId: z.number().int(),
+    revealedHands: z.array(
+      z.object({
+        playerId: z.string(),
+        cards: z.array(
+          z.object({
+            cardInstanceId: z.string(),
+            cardId: z.number().int(),
+          }),
+        ),
+      }),
+    ),
+  }),
+  z.object({
+    type: z.literal('CARD_REMOVED_FROM_GAME'),
+    playerId: z.string().nullable(),
+    cardInstanceId: z.string(),
+    cardId: z.number().int(),
+    reason: z.string(),
+  }),
+  z.object({
+    type: z.literal('OTUS_ZONE_UPDATED'),
+    sourceInstanceId: z.string(),
+    cards: z.array(
+      z.object({
+        cardInstanceId: z.string(),
+        cardId: z.number().int(),
+      }),
+    ),
+  }),
+  z.object({
     type: z.literal('GAME_ENDED'),
     winnerIds: z.array(z.string()),
     scores: z.array(
@@ -272,6 +350,8 @@ export const DomainEventSchema = z.discriminatedUnion('type', [
         cardPrestige: z.number().int(),
         endGameBonus: z.number().int(),
         specialAbilityBonus: z.number().int().optional(),
+        destinyPoints: z.number().int().nonnegative().optional(),
+        destinyBonus: z.number().int().nonnegative().optional(),
         handPenalty: z.number().int(),
         bonusPenalty: z.number().int(),
         cardsInPlayCount: z.number().int(),

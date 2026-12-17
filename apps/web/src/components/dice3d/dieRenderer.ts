@@ -1,4 +1,4 @@
-import type { SeasonDie } from '@seasons/game-data';
+import { DIE_OF_DESTINY_FACES, type SeasonDie } from '@seasons/game-data';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
@@ -7,7 +7,7 @@ import {
   getFrontFacingFaceIndex,
   getTargetQuaternionForFace,
 } from './dieGeometry';
-import { getOrCreateFaceMaterial } from './dieTextures';
+import { getOrCreateDestinyFaceMaterial, getOrCreateFaceMaterial } from './dieTextures';
 
 export interface RollAnimationState {
   startAt: number;
@@ -21,6 +21,7 @@ export type DieIdleSpinMode = 'none' | 'float' | 'shake';
 
 export interface DieRenderHandle {
   updateDie: (die: SeasonDie, withHeroTilt: boolean, animateToFace?: boolean) => void;
+  updateDestinyFace: (faceIndex: number, withHeroTilt: boolean, animateToFace?: boolean) => void;
   setSize: (pixelWidth: number, pixelHeight: number) => void;
   setDragging: (dragging: boolean) => void;
   setIdleSpinMode: (mode: DieIdleSpinMode) => void;
@@ -162,9 +163,17 @@ class Dice3DRendererManager {
     });
   }
 
+  private buildMaterialsForDestinyDie(): THREE.MeshPhysicalMaterial[] {
+    return BOX_GROUP_TO_FACE_INDEX.map((faceIdx) => {
+      const face = DIE_OF_DESTINY_FACES[faceIdx] ?? DIE_OF_DESTINY_FACES[0]!;
+      return getOrCreateDestinyFaceMaterial(face, this.maxAnisotropy);
+    });
+  }
+
   public register(options: {
     canvas: HTMLCanvasElement;
-    die: SeasonDie;
+    die?: SeasonDie;
+    destinyFaceIndex?: number;
     pixelWidth: number;
     pixelHeight: number;
     springBack: boolean;
@@ -178,13 +187,16 @@ class Dice3DRendererManager {
     const ctx2d = options.canvas.getContext('2d');
     if (!ctx2d) return null;
 
-    const materials = this.buildMaterialsForDie(options.die);
+    const isDestiny = options.destinyFaceIndex !== undefined && !options.die;
+    const initFaceIndex = isDestiny
+      ? Math.max(0, Math.min(5, options.destinyFaceIndex ?? 0))
+      : (options.die?.currentFaceIndex ?? 0);
+    const materials = isDestiny
+      ? this.buildMaterialsForDestinyDie()
+      : this.buildMaterialsForDie(options.die!);
     const mesh = new THREE.Mesh(this.geometry, materials);
 
-    const initQuat = getTargetQuaternionForFace(
-      options.die.currentFaceIndex,
-      options.withHeroTilt,
-    );
+    const initQuat = getTargetQuaternionForFace(initFaceIndex, options.withHeroTilt);
 
     const id = this.nextSlotId++;
     const slot: DieSlot = {
@@ -207,10 +219,12 @@ class Dice3DRendererManager {
       hoverCurY: 0,
       idleSpinMode: 'none',
       lastFloatRenderAt: 0,
-      lastDieKey: this.buildDieVisualKey(options.die, options.withHeroTilt),
+      lastDieKey: isDestiny
+        ? `DESTINY|${initFaceIndex}|${options.withHeroTilt ? 1 : 0}`
+        : this.buildDieVisualKey(options.die!, options.withHeroTilt),
       rollAnim: null,
       dirty: true,
-      lastFrontFace: options.die.currentFaceIndex,
+      lastFrontFace: initFaceIndex,
       onFrontFaceChange: options.onFrontFaceChange,
     };
 
@@ -231,6 +245,25 @@ class Dice3DRendererManager {
         slot.lastDieKey = nextKey;
         slot.mesh.material = this.buildMaterialsForDie(die);
         slot.targetQuat.copy(getTargetQuaternionForFace(die.currentFaceIndex, withHeroTilt));
+        if (!slot.isDragging && !slot.rollAnim) {
+          if (animateToFace) {
+            slot.shouldSlerpToTarget = true;
+          } else {
+            slot.currentQuat.copy(slot.targetQuat);
+          }
+        }
+        slot.dirty = true;
+        this.ensureLoopRunning();
+      },
+      updateDestinyFace: (faceIndex, withHeroTilt, animateToFace = false) => {
+        const clamped = Math.max(0, Math.min(5, faceIndex));
+        const nextKey = `DESTINY|${clamped}|${withHeroTilt ? 1 : 0}`;
+        if (nextKey === slot.lastDieKey) {
+          return;
+        }
+        slot.lastDieKey = nextKey;
+        slot.mesh.material = this.buildMaterialsForDestinyDie();
+        slot.targetQuat.copy(getTargetQuaternionForFace(clamped, withHeroTilt));
         if (!slot.isDragging && !slot.rollAnim) {
           if (animateToFace) {
             slot.shouldSlerpToTarget = true;

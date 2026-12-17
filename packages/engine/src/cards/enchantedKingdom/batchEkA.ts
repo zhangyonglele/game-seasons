@@ -14,6 +14,7 @@ import {
   allocateDeterministicId,
   getClockwisePlayerOrder,
   getPlayerById,
+  hasActiveStaffOfWinterInWinter,
   isSpendableEnergyContainerCard,
   type PlayerState,
 } from '../../core/state';
@@ -112,7 +113,10 @@ export function registerBatchEkACards(
         );
         if (allIdentical) {
           spendEnergySlotsToPool(ctx, owner.id, [first], `CARD_52_${self.instanceId}`);
-          if (first.element === 'earth') {
+          if (
+            first.element === 'earth' ||
+            (first.source === 'RESERVE' && hasActiveStaffOfWinterInWinter(ctx.state, owner))
+          ) {
             changeCrystals(ctx, owner.id, 5, `CARD_52_${self.instanceId}`);
           }
           return;
@@ -156,7 +160,10 @@ export function registerBatchEkACards(
       [parsed.data],
       `CARD_52_${task.sourceCardInstanceId ?? 'HORN'}`,
     );
-    if (parsed.data.element === 'earth') {
+    if (
+      parsed.data.element === 'earth' ||
+      (parsed.data.source === 'RESERVE' && hasActiveStaffOfWinterInWinter(ctx.state, owner))
+    ) {
       changeCrystals(ctx, owner.id, 5, `CARD_52_${task.sourceCardInstanceId ?? 'HORN'}`);
     }
     return { ok: true };

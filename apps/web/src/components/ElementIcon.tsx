@@ -77,6 +77,7 @@ export const TimingBadge = memo(function TimingBadge({ timing }: { timing: CardE
     ACTIVATE: { symbol: '⚙', label: '激活', cls: 'bg-cyan-500/20 text-cyan-200 border-cyan-400/40' },
     ONGOING: { symbol: '∞', label: '常时', cls: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/40' },
     END_GAME: { symbol: '⌛', label: '终局', cls: 'bg-pink-500/20 text-pink-200 border-pink-400/40' },
+    PRELUDE: { symbol: '✦', label: '序章', cls: 'bg-amber-500/20 text-amber-200 border-amber-400/40' },
     NONE: { symbol: '◆', label: '纯分', cls: 'bg-slate-600/30 text-slate-300 border-slate-500/40' },
   };
   const info = map[timing];

@@ -27,6 +27,8 @@ interface PowerCardProps {
   selected?: boolean;
   /** 不可用原因提示 */
   disabledReason?: string;
+  /** 是否被 #87 阿戈斯缠绕藤锁死（效果全部失效） */
+  isSilenced?: boolean;
   /** 紧凑模式（对手缩略区/战场） */
   compact?: boolean;
   /** 展示形态：default 标准 / hand 手牌定高槽位 / floating 手牌悬停浮出完整态 */
@@ -46,6 +48,7 @@ export const PowerCard = memo(function PowerCard({
   actionable = false,
   selected = false,
   disabledReason,
+  isSilenced = false,
   compact = false,
   variant = 'default',
   disableHoverInspector = false,
@@ -77,6 +80,15 @@ export const PowerCard = memo(function PowerCard({
   const timings = getEffectiveCardTimings(effectiveDef, useBgaBalanceErrata);
   const isItem = def.category === 'ITEM';
   const isTapped = Boolean(instance?.isTapped);
+  const isUrmianTrapActive =
+    effectiveDef.id === 85 && instance?.metadata?.hasTrapToken === true;
+  const isUrmianTrapSpent =
+    effectiveDef.id === 85 && instance?.metadata?.hasTrapToken === false;
+  const hasDeadboltBound =
+    effectiveDef.id === 87 &&
+    typeof instance?.metadata?.deadboltedTargetInstanceId === 'string';
+  const isCrystalBlocker = effectiveDef.id === 88 && Boolean(instance) && !isSilenced;
+  const isReplicaCard = Boolean(def.flags?.isReplicaTokenCard);
 
   const energyList: ElementType[] = [];
   if (baseCost.energies) {
@@ -125,7 +137,7 @@ export const PowerCard = memo(function PowerCard({
           isItem ? 'border-violet-500/60' : 'border-orange-500/60'
         } ${actionable ? 'card-actionable-glow cursor-pointer hover:-translate-y-0.5' : ''} ${
           selected ? 'ring-2 ring-amber-400 border-amber-300' : ''
-        } ${isTapped ? 'opacity-65 saturate-50' : ''}`}
+        } ${isTapped ? 'opacity-65 saturate-50' : ''} ${isSilenced ? 'opacity-70 grayscale-[55%] border-rose-400/70' : ''}`}
       >
         <div
           className={`absolute inset-x-0 top-0 h-1 rounded-t-lg ${
@@ -146,6 +158,16 @@ export const PowerCard = memo(function PowerCard({
             #{String(def.id).padStart(2, '0')}
             {mimickedDef ? `→${mimickedDef.nameZh}` : ''}
           </span>
+          {isSilenced && (
+            <span className="text-[9px] px-1 rounded bg-rose-900/90 text-rose-200 border border-rose-400/50">
+              🔒锁死
+            </span>
+          )}
+          {!isSilenced && isUrmianTrapActive && (
+            <span className="text-[9px] px-1 rounded bg-amber-500/25 text-amber-200 border border-amber-400/50">
+              陷阱
+            </span>
+          )}
           {isTapped && (
             <span className="text-[9px] px-1 rounded bg-slate-700 text-slate-300">已横置</span>
           )}
@@ -200,7 +222,7 @@ export const PowerCard = memo(function PowerCard({
         isItem ? 'border-violet-500/80' : 'border-orange-500/80'
       } ${interactionCls} ${selected ? 'ring-2 ring-amber-400 border-amber-300 -translate-y-1.5' : ''} ${
         isTapped ? 'rotate-6 hover:rotate-0 opacity-75 saturate-50' : ''
-      }`}
+      } ${isSilenced ? 'grayscale-[55%] opacity-75 border-rose-400/80' : ''}`}
     >
       {/* 顶部魔器/神仆色带 */}
       <div
@@ -295,7 +317,39 @@ export const PowerCard = memo(function PowerCard({
         </div>
       )}
 
-      {/* 独立能量容器挂载槽（#04 水之护符 / #35 贪婪坩埚 / #51 阿戈斯之心 / #53 仙灵巨石 / #62 远古宝石） */}
+      {/* 扩展 2 专属状态徽章（锁死 / 陷阱 / 禁水晶 / 复制体） */}
+      {isSilenced && (
+        <div className="mt-1 px-1.5 py-0.5 rounded bg-rose-950/90 border border-rose-400/70 text-[9px] font-extrabold text-rose-200 text-center shrink-0">
+          🔒 已锁死 · 效果失效
+        </div>
+      )}
+      {!isSilenced && isUrmianTrapActive && (
+        <div className="mt-1 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/60 text-[9px] font-extrabold text-amber-200 text-center shrink-0">
+          ⚠ 陷阱激活中
+        </div>
+      )}
+      {!isSilenced && isUrmianTrapSpent && (
+        <div className="mt-1 px-1.5 py-0.5 rounded bg-slate-800/80 border border-slate-600/60 text-[9px] font-semibold text-slate-400 text-center shrink-0">
+          陷阱已耗尽
+        </div>
+      )}
+      {!isSilenced && hasDeadboltBound && (
+        <div className="mt-1 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/50 text-[9px] font-bold text-emerald-200 text-center shrink-0">
+          🔒 锁死绑定生效中
+        </div>
+      )}
+      {isCrystalBlocker && (
+        <div className="mt-1 px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/60 text-[9px] font-bold text-rose-200 text-center shrink-0">
+          ⛔ 禁止获得水晶
+        </div>
+      )}
+      {isReplicaCard && (
+        <div className="mt-1 px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/50 text-[9px] font-bold text-cyan-200 text-center shrink-0">
+          ✦ 复制体指示物（离场移除）
+        </div>
+      )}
+
+      {/* 独立能量容器挂载槽（#04 水之护符 / #35 贪婪坩埚 / #51 阿戈斯之心 / #53 仙灵巨石 / #62 远古宝石 / #77 永恒圣杯） */}
       {(hasIndependentContainer || effectiveDef.flags?.hasIndependentEnergyContainer) && instance && (
         isHandRest ? (
           <div className="mt-1 flex items-center justify-between text-[9px] text-sky-300 bg-sky-950/60 border border-sky-400/25 -mx-0.5 px-1.5 py-0.5 rounded shrink-0">
@@ -308,7 +362,9 @@ export const PowerCard = memo(function PowerCard({
                     ? '冻结巨石'
                     : effectiveDef.id === 62
                       ? '宝石锁存'
-                      : '独立容器'}
+                      : effectiveDef.id === 77
+                        ? '永恒圣杯'
+                        : '独立容器'}
             </span>
             <span>
               {effectiveDef.id === 35
@@ -317,7 +373,9 @@ export const PowerCard = memo(function PowerCard({
                   ? `轮末回储备 (${instance.storedEnergies.length}/1)`
                   : effectiveDef.id === 62
                     ? `${instance.storedEnergies.length}/3 (${instance.storedEnergies.length >= 3 ? '+35' : '-10'})`
-                    : `不计储备 (${instance.storedEnergies.length})`}
+                    : effectiveDef.id === 77
+                      ? `满4免费召 (${instance.storedEnergies.length}/4)`
+                      : `不计储备 (${instance.storedEnergies.length})`}
             </span>
           </div>
         ) : (
@@ -332,7 +390,9 @@ export const PowerCard = memo(function PowerCard({
                       ? '冻结巨石'
                       : effectiveDef.id === 62
                         ? '宝石锁存'
-                        : '独立容器'}
+                        : effectiveDef.id === 77
+                          ? '永恒圣杯'
+                          : '独立容器'}
               </span>
               <span>
                 {effectiveDef.id === 35
@@ -341,7 +401,9 @@ export const PowerCard = memo(function PowerCard({
                     ? `轮末回储备 (${instance.storedEnergies.length}/1)`
                     : effectiveDef.id === 62
                       ? `${instance.storedEnergies.length}/3 (${instance.storedEnergies.length >= 3 ? '+35' : '-10'})`
-                      : `不计储备 (${instance.storedEnergies.length})`}
+                      : effectiveDef.id === 77
+                        ? `满4免费召 (${instance.storedEnergies.length}/4)`
+                        : `不计储备 (${instance.storedEnergies.length})`}
               </span>
             </div>
             <div className="flex flex-wrap gap-0.5 min-h-[16px]">

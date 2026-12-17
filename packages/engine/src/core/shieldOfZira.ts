@@ -1,7 +1,14 @@
 import type { ActionContext, InterruptHandlerRegistry } from './context';
 import { defaultInterruptRegistry } from './context';
 import { changeCrystals, moveCardToDiscard } from './resources';
-import { getEffectiveCardId, getPlayerById, type CardInstance, type PlayerState } from './state';
+import {
+  getEffectiveCardId,
+  getPlayerById,
+  isCardSilenced,
+  type CardInstance,
+  type GameState,
+  type PlayerState,
+} from './state';
 import { sacrificeCardInPlay } from './cardActions';
 
 export type ShieldRemovalKind = 'SACRIFICE' | 'DISCARD_HAND';
@@ -33,6 +40,7 @@ export function registerShieldContinuation(
 export function getAvailableShieldsOfZira(
   player: PlayerState,
   excludeCardInstanceIds?: string | Iterable<string>,
+  state?: GameState,
 ): CardInstance[] {
   const excluded = new Set<string>();
   if (typeof excludeCardInstanceIds === 'string') {
@@ -41,7 +49,10 @@ export function getAvailableShieldsOfZira(
     for (const id of excludeCardInstanceIds) excluded.add(id);
   }
   return player.inPlay.filter(
-    (c) => getEffectiveCardId(c) === 63 && !excluded.has(c.instanceId),
+    (c) =>
+      getEffectiveCardId(c) === 63 &&
+      !excluded.has(c.instanceId) &&
+      (!state || !isCardSilenced(state, c)),
   );
 }
 
@@ -122,7 +133,9 @@ export function requestCardRemovalWithShieldCheck(
   if (req.kind === 'SACRIFICE') {
     excludedShields.add(req.cardInstanceId);
   }
-  const shields = req.bypassShield ? [] : getAvailableShieldsOfZira(player, excludedShields);
+  const shields = req.bypassShield
+    ? []
+    : getAvailableShieldsOfZira(player, excludedShields, ctx.state);
 
   if (shields.length === 0) {
     executeDirectRemoval(

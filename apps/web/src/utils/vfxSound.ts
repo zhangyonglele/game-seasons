@@ -264,10 +264,10 @@ export function playCardSummonLand(
   });
 }
 
-/** 季节骰产出阶段 1：骰面觉醒释放能量/水晶/星辰的清朗起飞音 */
+/** 季节骰 / 命运之骰产出阶段 1：骰面觉醒释放能量/水晶/星辰/命运点的清朗起飞音 */
 export function playDiceResourceBurst(
   enabled: boolean,
-  kind: 'MANDATORY' | 'STAR',
+  kind: 'MANDATORY' | 'STAR' | 'DESTINY',
   isOpponent = false,
 ): void {
   if (!enabled) return;
@@ -282,8 +282,14 @@ export function playDiceResourceBurst(
   noise.buffer = getNoiseBuffer(ctx);
   const filter = ctx.createBiquadFilter();
   filter.type = 'bandpass';
-  filter.frequency.setValueAtTime(kind === 'STAR' ? 1100 : 720, now);
-  filter.frequency.exponentialRampToValueAtTime(kind === 'STAR' ? 2800 : 2100, now + 0.22);
+  filter.frequency.setValueAtTime(
+    kind === 'STAR' ? 1100 : kind === 'DESTINY' ? 920 : 720,
+    now,
+  );
+  filter.frequency.exponentialRampToValueAtTime(
+    kind === 'STAR' ? 2800 : kind === 'DESTINY' ? 2600 : 2100,
+    now + 0.22,
+  );
   filter.Q.setValueAtTime(2.0, now);
 
   const nGain = ctx.createGain();
@@ -297,7 +303,12 @@ export function playDiceResourceBurst(
   noise.stop(now + 0.26);
 
   // 骰面激发上扬音簇
-  const notes = kind === 'STAR' ? [587.33, 880.0, 1174.66] : [493.88, 659.25, 783.99];
+  const notes =
+    kind === 'STAR'
+      ? [587.33, 880.0, 1174.66]
+      : kind === 'DESTINY'
+        ? [523.25, 659.25, 783.99, 1046.5]
+        : [493.88, 659.25, 783.99];
   notes.forEach((freq, idx) => {
     playTone(
       ctx,
@@ -306,7 +317,7 @@ export function playDiceResourceBurst(
       freq * 1.06,
       0.26,
       (0.038 - idx * 0.005) * vol,
-      'sine',
+      kind === 'DESTINY' && idx % 2 === 1 ? 'triangle' : 'sine',
     );
   });
 }
@@ -356,6 +367,20 @@ export function playSummonStarLand(enabled: boolean, isOpponent = false): void {
       idx % 2 === 0 ? 'sine' : 'triangle',
     );
   });
+}
+
+/** 命运之骰产出：单颗命运星辉落入命运点徽章的星曜铃音 */
+export function playDestinyPointLand(enabled: boolean, index: number, isOpponent = false): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const vol = isOpponent ? 0.42 : 1.0;
+  const notes = [783.99, 987.77, 1174.66, 1567.98]; // G5 B5 D6 G6
+  const freq = notes[index % notes.length]!;
+  playTone(ctx, now, freq, freq * 1.015, 0.28, 0.042 * vol, 'sine');
+  playTone(ctx, now + 0.015, freq * 1.5, freq * 1.515, 0.16, 0.014 * vol, 'triangle');
 }
 
 /** 选骰落槽定格声：树脂骰子轻盈稳稳落入个人骰槽的触感共鸣 */

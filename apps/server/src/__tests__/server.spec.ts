@@ -1013,4 +1013,133 @@ describe('M5 Authoritative Multiplayer Server, Fog of War, Clocks, Undo & SQLite
     );
     expect(snap4.view.players.find((p) => p.id !== human.playerId)!.specialAbilityTokenId).toBeTruthy();
   });
+
+  it('runs Path of Destiny online match (POD_01 Divine Destiny + Die of Destiny + Fog of War) with Bot', () => {
+    const server = createSeasonsServer({
+      dbPath: ':memory:',
+      disableBackgroundTimers: true,
+      commandRateLimit: { capacity: 5000, refillPerSec: 5000 },
+    });
+    activeServers.push(server);
+
+    const human = connectMockClient(server, 'pod_h1', '命运法师');
+    human.ws.emitClientMessage({
+      type: 'ROOM_CREATE',
+      payload: {
+        roomName: '命运之路测试局',
+        config: createDefaultGameConfig({
+          playerCount: 2,
+          difficulty: 'ARCHMAGE',
+          expansions: ['ENCHANTED_KINGDOM', 'PATH_OF_DESTINY'],
+          enchantmentMode: 'SPECIFIED',
+          specifiedEnchantmentId: 'POD_01_DIVINE_DESTINY',
+          enableSpecialAbilityTokens: false,
+          manualDiceRoll: false,
+          seed: 3030,
+        }),
+      },
+    });
+    human.ws.emitClientMessage({ type: 'ROOM_ADD_BOT', payload: { nickname: '命运 AI' } });
+    human.ws.emitClientMessage({ type: 'ROOM_START_GAME', payload: {} });
+
+    let seq = 1;
+    let snap = getLatestProjectedView(human.ws);
+    expect(snap.view.phase).toBe('PRELUDE_DRAFT');
+    expect(snap.view.board.activeEnchantmentId).toBe('POD_01_DIVINE_DESTINY');
+
+    // Complete 8 draft rounds
+    while (snap.view.phase === 'PRELUDE_DRAFT') {
+      const cardId = snap.view.prelude!.myDraftPack[0]!.instanceId;
+      human.ws.emitClientMessage({
+        type: 'GAME_COMMAND',
+        payload: {
+          clientSeq: seq++,
+          expectedVersion: snap.stateVersion,
+          command: { playerId: human.playerId, type: 'DRAFT_PICK_CARD', cardInstanceId: cardId },
+        },
+      });
+      expect(human.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+      snap = getLatestProjectedView(human.ws);
+    }
+
+    // Resolve Twist of Fate if human drafted #73
+    while (snap.view.phase === 'PRELUDE_TWIST_OF_FATE') {
+      const top = snap.view.interruptStack[snap.view.interruptStack.length - 1]!;
+      const revealed = top.payload.revealedCards as Array<{ instanceId: string }>;
+      human.ws.emitClientMessage({
+        type: 'GAME_COMMAND',
+        payload: {
+          clientSeq: seq++,
+          expectedVersion: snap.stateVersion,
+          command: {
+            playerId: human.playerId,
+            type: 'RESOLVE_INTERRUPT',
+            interruptId: top.id,
+            choice: { keepCardInstanceId: revealed[0]!.instanceId },
+          },
+        },
+      });
+      expect(human.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+      snap = getLatestProjectedView(human.ws);
+    }
+
+    expect(snap.view.phase).toBe('PRELUDE_SPLIT');
+    const myDrafted = snap.view.prelude!.myDraftedCards;
+    human.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: seq++,
+        expectedVersion: snap.stateVersion,
+        command: {
+          playerId: human.playerId,
+          type: 'SPLIT_LIBRARIES',
+          year1: myDrafted.slice(0, 3).map((c) => c.instanceId),
+          year2: myDrafted.slice(3, 6).map((c) => c.instanceId),
+          year3: myDrafted.slice(6, 9).map((c) => c.instanceId),
+        },
+      },
+    });
+    expect(human.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+    snap = getLatestProjectedView(human.ws);
+
+    // Pick die -> enter PLAYER_TURN with CHOOSE_ROLL_DESTINY_DIE
+    expect(snap.view.phase).toBe('ROUND_PICK_DICE');
+    const takenIds = new Set(snap.view.players.map((p) => p.selectedDieId).filter(Boolean));
+    const availableDie = snap.view.board.currentRoundDice.find((d) => !takenIds.has(d.id))!;
+    human.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: seq++,
+        expectedVersion: snap.stateVersion,
+        command: { playerId: human.playerId, type: 'PICK_DIE', dieId: availableDie.id },
+      },
+    });
+    expect(human.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+    snap = getLatestProjectedView(human.ws);
+
+    expect(snap.view.phase).toBe('PLAYER_TURN');
+    const topInt = snap.view.interruptStack[snap.view.interruptStack.length - 1];
+    expect(topInt?.type).toBe('CHOOSE_ROLL_DESTINY_DIE');
+    expect(topInt?.targetPlayerId).toBe(human.playerId);
+
+    // Choose to roll the Die of Destiny!
+    human.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: seq++,
+        expectedVersion: snap.stateVersion,
+        command: {
+          playerId: human.playerId,
+          type: 'RESOLVE_INTERRUPT',
+          interruptId: topInt!.id,
+          choice: { mode: 'ROLL_DESTINY_DIE' },
+        },
+      },
+    });
+    expect(human.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+    snap = getLatestProjectedView(human.ws);
+    const me = snap.view.players.find((p) => p.id === human.playerId)!;
+    expect(me.destinyPoints).toBeGreaterThanOrEqual(1);
+    expect(me.turnFlags.destinyDieUsed).toBe(true);
+  });
 });
