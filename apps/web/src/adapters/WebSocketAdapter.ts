@@ -8,6 +8,7 @@ import type {
   ClientMessage,
   DomainEvent,
   GameConfig,
+  LeaderboardEntry,
   LobbyPlayerPresence,
   LobbyRoomSummary,
   PlayerCommand,
@@ -23,15 +24,29 @@ export type OnlineConnectionStatus =
   | 'CONNECTED'
   | 'RECONNECTING';
 
+export interface PendingAccountTakeover {
+  accountId: string;
+  nickname: string;
+  inRoom: boolean;
+  inGame: boolean;
+  roomCode?: string | null;
+  message: string;
+}
+
 export interface OnlineClientSnapshot {
   status: OnlineConnectionStatus;
   playerId: string | null;
   nickname: string;
   sessionToken: string | null;
+  authMode: 'guest' | 'account';
+  accountId: string | null;
+  pendingTakeover: PendingAccountTakeover | null;
+  sessionReplacedReason: string | null;
   room: RoomPublicSnapshot | null;
   lobbyRooms: LobbyRoomSummary[];
   lobbyPlayers: LobbyPlayerPresence[];
   lobbyChatMessages: RoomChatEntry[];
+  leaderboard: LeaderboardEntry[];
   lobbyLastUpdatedAt: number | null;
   stateVersion: number;
   gameState: GameState | null;
@@ -43,23 +58,50 @@ export interface OnlineClientSnapshot {
   playerLatencies: Record<string, number>;
   chatMessages: RoomChatEntry[];
   lastError: string | null;
+  lastErrorCode: string | null;
 }
 
 export interface WsLike {
   readonly readyState: number;
   send(data: string): void;
   close(code?: number, reason?: string): void;
-  addEventListener(type: string, listener: (event: { data?: unknown }) => void): void;
+  addEventListener(
+    type: string,
+    listener: (event: { data?: unknown; code?: number; reason?: string }) => void,
+  ): void;
 }
 
 export type WsFactory = (url: string) => WsLike;
+
+export interface SavedOnlineSessionHint {
+  authMode: 'guest' | 'account';
+  accountId: string | null;
+  nickname: string;
+  hasSavedToken: boolean;
+  wasInActiveGame: boolean;
+}
 
 const BACKOFF_DELAYS_MS = [1000, 2000, 4000, 8000];
 const INITIAL_PING_DELAY_MS = 200;
 const INITIAL_LATENCY_REPORT_DELAY_MS = 250;
 const PING_INTERVAL_MS = 4_000;
-const SESSION_TOKEN_KEY = 'seasons_online_session_token';
+const HEARTBEAT_TIMEOUT_MS = 12_000;
+
+const LEGACY_SESSION_TOKEN_KEY = 'seasons_online_session_token';
+const GUEST_SESSION_TOKEN_KEY = 'seasons_online_guest_token';
+const ACCOUNT_SESSION_TOKEN_KEY = 'seasons_online_account_token';
+const ACCOUNT_ID_KEY = 'seasons_online_account_id';
+const AUTH_MODE_KEY = 'seasons_online_auth_mode';
 const NICKNAME_KEY = 'seasons_online_nickname';
+const IN_ACTIVE_GAME_KEY = 'seasons_online_in_active_game';
+
+interface PendingAuthIntent {
+  authMode: 'guest' | 'login' | 'register';
+  accountId?: string;
+  nickname?: string;
+  sessionToken?: string | null;
+  forceTakeover?: boolean;
+}
 
 function nowMonotonicMs(): number {
   return typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -67,28 +109,80 @@ function nowMonotonicMs(): number {
     : Date.now();
 }
 
-function safeStorageGet(key: string): string | null {
+function safeLocalGet(key: string): string | null {
   try {
-    return typeof window !== 'undefined' ? window.sessionStorage.getItem(key) : null;
+    if (typeof window === 'undefined') return null;
+    const fromLocal = window.localStorage?.getItem(key) ?? null;
+    if (fromLocal !== null) return fromLocal;
+    // 兼容迁移：平滑读取旧版 sessionStorage 里的游客 token / 昵称
+    const fromSession = window.sessionStorage?.getItem(key) ?? null;
+    if (fromSession !== null) {
+      window.localStorage?.setItem(key, fromSession);
+      return fromSession;
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-function safeStorageSet(key: string, val: string): void {
+function safeLocalSet(key: string, val: string): void {
   try {
     if (typeof window !== 'undefined') {
-      window.sessionStorage.setItem(key, val);
+      window.localStorage?.setItem(key, val);
     }
   } catch {
     // ignore storage errors in restricted environments
   }
 }
 
+function safeLocalRemove(key: string): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage?.removeItem(key);
+      window.sessionStorage?.removeItem(key);
+    }
+  } catch {
+    // ignore storage errors in restricted environments
+  }
+}
+
+function readGuestTokenFromStorage(): string | null {
+  return safeLocalGet(GUEST_SESSION_TOKEN_KEY) ?? safeLocalGet(LEGACY_SESSION_TOKEN_KEY);
+}
+
+function readAccountTokenFromStorage(): string | null {
+  return safeLocalGet(ACCOUNT_SESSION_TOKEN_KEY);
+}
+
+function readSavedAuthMode(): 'guest' | 'account' {
+  const mode = safeLocalGet(AUTH_MODE_KEY);
+  const accountId = safeLocalGet(ACCOUNT_ID_KEY);
+  if (mode === 'account' && accountId) {
+    return 'account';
+  }
+  return 'guest';
+}
+
+export function readSavedOnlineSessionHint(): SavedOnlineSessionHint {
+  const authMode = readSavedAuthMode();
+  const accountId = authMode === 'account' ? safeLocalGet(ACCOUNT_ID_KEY) : null;
+  const token =
+    authMode === 'account' ? readAccountTokenFromStorage() : readGuestTokenFromStorage();
+  return {
+    authMode,
+    accountId,
+    nickname: safeLocalGet(NICKNAME_KEY) ?? '',
+    hasSavedToken: Boolean(token || accountId),
+    wasInActiveGame: safeLocalGet(IN_ACTIVE_GAME_KEY) === '1',
+  };
+}
+
 /**
  * 权威联机 WebSocket 客户端适配器：
- * 实现与 LocalHotseatAdapter 相同的 GameClientAdapter 接口，
- * 使 GameBoard / PreludeStage / InterruptModalRouter 等前端业务组件零重写即可无缝切换联机。
+ * - 实现与 LocalHotseatAdapter 相同的 GameClientAdapter 接口；
+ * - 支持「轻账号免密登录/注册（含防误顶号保护）」与「游客模式及游客持久断线重连」双轨并存；
+ * - 使用 localStorage 持久化会话，配合心跳超时与网络/切前台监听大幅提升断线重连体验。
  */
 export class WebSocketAdapter implements GameClientAdapter {
   private ws: WsLike | null = null;
@@ -101,32 +195,15 @@ export class WebSocketAdapter implements GameClientAdapter {
   private initialReportTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingPings = new Map<number, number>();
   private lastPingTs = 0;
+  private lastPongAt = 0;
   private hasReportedLatencyToServer = false;
+  private pendingAuthIntent: PendingAuthIntent | null = null;
+  private lifecycleBound = false;
 
   private clientSeq = 1;
   private logIdSeq = 0;
 
-  private snapshot: OnlineClientSnapshot = {
-    status: 'DISCONNECTED',
-    playerId: null,
-    nickname: safeStorageGet(NICKNAME_KEY) ?? '',
-    sessionToken: safeStorageGet(SESSION_TOKEN_KEY),
-    room: null,
-    lobbyRooms: [],
-    lobbyPlayers: [],
-    lobbyChatMessages: [],
-    lobbyLastUpdatedAt: null,
-    stateVersion: 0,
-    gameState: null,
-    logs: [],
-    canUndo: false,
-    playerClocks: {},
-    clockActivePlayerIds: [],
-    myLatencyMs: null,
-    playerLatencies: {},
-    chatMessages: [],
-    lastError: null,
-  };
+  private snapshot: OnlineClientSnapshot;
 
   private readonly listeners = new Set<(snap: OnlineClientSnapshot) => void>();
   private readonly wsFactory: WsFactory;
@@ -134,6 +211,39 @@ export class WebSocketAdapter implements GameClientAdapter {
   constructor(wsFactory?: WsFactory) {
     this.wsFactory =
       wsFactory ?? ((url: string) => new WebSocket(url) as unknown as WsLike);
+
+    const savedMode = readSavedAuthMode();
+    const savedAccountId = savedMode === 'account' ? safeLocalGet(ACCOUNT_ID_KEY) : null;
+    const savedToken =
+      savedMode === 'account' ? readAccountTokenFromStorage() : readGuestTokenFromStorage();
+
+    this.snapshot = {
+      status: 'DISCONNECTED',
+      playerId: null,
+      nickname: safeLocalGet(NICKNAME_KEY) ?? '',
+      sessionToken: savedToken,
+      authMode: savedMode,
+      accountId: savedAccountId,
+      pendingTakeover: null,
+      sessionReplacedReason: null,
+      room: null,
+      lobbyRooms: [],
+      lobbyPlayers: [],
+      lobbyChatMessages: [],
+      leaderboard: [],
+      lobbyLastUpdatedAt: null,
+      stateVersion: 0,
+      gameState: null,
+      logs: [],
+      canUndo: false,
+      playerClocks: {},
+      clockActivePlayerIds: [],
+      myLatencyMs: null,
+      playerLatencies: {},
+      chatMessages: [],
+      lastError: null,
+      lastErrorCode: null,
+    };
   }
 
   subscribe(listener: (snap: OnlineClientSnapshot) => void): () => void {
@@ -211,29 +321,168 @@ export class WebSocketAdapter implements GameClientAdapter {
     return true;
   }
 
-  // ---- 连接与房间大厅控制 API ----
+  // ---- 连接、轻账号登录/注册、游客模式与房间大厅控制 API ----
 
   connect(wsUrl: string, nickname: string, explicitToken?: string): void {
     const trimmedName = nickname.trim() || '旅行法师';
-    const token = explicitToken ?? this.snapshot.sessionToken ?? safeStorageGet(SESSION_TOKEN_KEY);
+    const isAccount = this.snapshot.authMode === 'account' && Boolean(this.snapshot.accountId);
+    const token =
+      explicitToken ??
+      this.snapshot.sessionToken ??
+      (isAccount ? readAccountTokenFromStorage() : readGuestTokenFromStorage());
 
     this.wsUrl = wsUrl;
     this.shouldReconnect = true;
     this.reconnectAttempt = 0;
-    safeStorageSet(NICKNAME_KEY, trimmedName);
+    this.pendingAuthIntent = null;
+    safeLocalSet(NICKNAME_KEY, trimmedName);
 
     this.patchSnapshot({
       nickname: trimmedName,
       sessionToken: token,
       status: 'CONNECTING',
+      pendingTakeover: null,
+      sessionReplacedReason: null,
       lastError: null,
+      lastErrorCode: null,
     });
 
+    this.bindBrowserLifecycle();
     this.openSocket();
+  }
+
+  loginAccount(
+    accountId: string,
+    options?: { wsUrl?: string; nickname?: string; forceTakeover?: boolean },
+  ): void {
+    const cleanAccountId = accountId.trim();
+    if (!cleanAccountId) return;
+    const nickname = (options?.nickname ?? this.snapshot.nickname).trim() || undefined;
+    const savedSameAccountToken =
+      safeLocalGet(ACCOUNT_ID_KEY)?.toLowerCase() === cleanAccountId.toLowerCase()
+        ? readAccountTokenFromStorage()
+        : null;
+
+    this.wsUrl = options?.wsUrl ?? (this.wsUrl || resolveDefaultWebSocketUrl());
+    this.shouldReconnect = true;
+    this.reconnectAttempt = 0;
+
+    const intent: PendingAuthIntent = {
+      authMode: 'login',
+      accountId: cleanAccountId,
+      ...(nickname ? { nickname } : {}),
+      sessionToken: options?.forceTakeover ? null : savedSameAccountToken,
+      forceTakeover: Boolean(options?.forceTakeover),
+    };
+
+    this.patchSnapshot({
+      pendingTakeover: null,
+      sessionReplacedReason: null,
+      lastError: null,
+      lastErrorCode: null,
+    });
+
+    this.bindBrowserLifecycle();
+    if (this.ws && this.ws.readyState === 1) {
+      this.pendingAuthIntent = null;
+      this.sendAuthHello(intent);
+    } else {
+      this.pendingAuthIntent = intent;
+      this.patchSnapshot({ status: 'CONNECTING' });
+      this.openSocket();
+    }
+  }
+
+  registerAccount(accountId: string, nickname: string, options?: { wsUrl?: string }): void {
+    const cleanAccountId = accountId.trim();
+    if (!cleanAccountId) return;
+    const cleanName =
+      nickname.trim() || cleanAccountId.split('@')[0]?.slice(0, 24) || '旅行法师';
+
+    this.wsUrl = options?.wsUrl ?? (this.wsUrl || resolveDefaultWebSocketUrl());
+    this.shouldReconnect = true;
+    this.reconnectAttempt = 0;
+
+    const intent: PendingAuthIntent = {
+      authMode: 'register',
+      accountId: cleanAccountId,
+      nickname: cleanName,
+    };
+
+    this.patchSnapshot({
+      pendingTakeover: null,
+      sessionReplacedReason: null,
+      lastError: null,
+      lastErrorCode: null,
+    });
+
+    this.bindBrowserLifecycle();
+    if (this.ws && this.ws.readyState === 1) {
+      this.pendingAuthIntent = null;
+      this.sendAuthHello(intent);
+    } else {
+      this.pendingAuthIntent = intent;
+      this.patchSnapshot({ status: 'CONNECTING' });
+      this.openSocket();
+    }
+  }
+
+  switchToGuestMode(nickname?: string, options?: { wsUrl?: string }): void {
+    const cleanName = (nickname ?? this.snapshot.nickname).trim() || '旅行法师';
+    const guestToken = readGuestTokenFromStorage();
+
+    safeLocalSet(AUTH_MODE_KEY, 'guest');
+    safeLocalRemove(IN_ACTIVE_GAME_KEY);
+
+    this.wsUrl = options?.wsUrl ?? (this.wsUrl || resolveDefaultWebSocketUrl());
+    this.shouldReconnect = true;
+    this.reconnectAttempt = 0;
+
+    const intent: PendingAuthIntent = {
+      authMode: 'guest',
+      nickname: cleanName,
+      sessionToken: guestToken,
+    };
+
+    this.patchSnapshot({
+      authMode: 'guest',
+      accountId: null,
+      sessionToken: guestToken,
+      pendingTakeover: null,
+      sessionReplacedReason: null,
+      room: null,
+      gameState: null,
+      stateVersion: 0,
+      logs: [],
+      canUndo: false,
+      playerClocks: {},
+      clockActivePlayerIds: [],
+      chatMessages: [],
+      lastError: null,
+      lastErrorCode: null,
+    });
+
+    this.bindBrowserLifecycle();
+    if (this.ws && this.ws.readyState === 1) {
+      this.pendingAuthIntent = null;
+      this.sendAuthHello(intent);
+    } else {
+      this.pendingAuthIntent = intent;
+      this.patchSnapshot({ status: 'CONNECTING' });
+      this.openSocket();
+    }
+  }
+
+  dismissTakeover(): void {
+    if (this.snapshot.pendingTakeover) {
+      this.patchSnapshot({ pendingTakeover: null });
+    }
   }
 
   disconnect(): void {
     this.shouldReconnect = false;
+    this.pendingAuthIntent = null;
+    this.unbindBrowserLifecycle();
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -263,19 +512,20 @@ export class WebSocketAdapter implements GameClientAdapter {
       myLatencyMs: null,
       playerLatencies: {},
       chatMessages: [],
+      pendingTakeover: null,
     });
   }
 
   clearError(): void {
-    if (this.snapshot.lastError) {
-      this.patchSnapshot({ lastError: null });
+    if (this.snapshot.lastError || this.snapshot.lastErrorCode) {
+      this.patchSnapshot({ lastError: null, lastErrorCode: null });
     }
   }
 
   updateNickname(nickname: string): void {
     const clean = nickname.trim().slice(0, 24);
     if (!clean) return;
-    safeStorageSet(NICKNAME_KEY, clean);
+    safeLocalSet(NICKNAME_KEY, clean);
     this.patchSnapshot({ nickname: clean });
     this.sendRaw({
       type: 'AUTH_UPDATE_NICKNAME',
@@ -334,6 +584,10 @@ export class WebSocketAdapter implements GameClientAdapter {
   }
 
   leaveRoom(): void {
+    const currentStatus = this.snapshot.room?.status;
+    if (currentStatus !== 'IN_GAME' && currentStatus !== 'PAUSED') {
+      safeLocalRemove(IN_ACTIVE_GAME_KEY);
+    }
     this.sendRaw({ type: 'ROOM_LEAVE', payload: {} });
     this.patchSnapshot({
       room: null,
@@ -399,6 +653,17 @@ export class WebSocketAdapter implements GameClientAdapter {
 
   sendPing(): void {
     if (!this.ws || this.ws.readyState !== 1) return;
+
+    // 检测半开连接：若超过 HEARTBEAT_TIMEOUT_MS 未收到 PONG，主动断开触发快速重连
+    if (this.lastPongAt > 0 && nowMonotonicMs() - this.lastPongAt > HEARTBEAT_TIMEOUT_MS) {
+      try {
+        this.ws.close(4001, 'Heartbeat timeout');
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
     let ts = Date.now();
     if (ts <= this.lastPingTs) {
       ts = this.lastPingTs + 1;
@@ -424,6 +689,51 @@ export class WebSocketAdapter implements GameClientAdapter {
     });
   }
 
+  // ---- 浏览器网络/前台恢复监听 ----
+
+  private readonly handleBrowserOnline = (): void => {
+    this.triggerImmediateReconnectOrPing();
+  };
+
+  private readonly handleVisibilityChange = (): void => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      this.triggerImmediateReconnectOrPing();
+    }
+  };
+
+  private bindBrowserLifecycle(): void {
+    if (this.lifecycleBound || typeof window === 'undefined') return;
+    if (typeof window.addEventListener !== 'function') return;
+    this.lifecycleBound = true;
+    window.addEventListener('online', this.handleBrowserOnline);
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+  }
+
+  private unbindBrowserLifecycle(): void {
+    if (!this.lifecycleBound || typeof window === 'undefined') return;
+    this.lifecycleBound = false;
+    window.removeEventListener('online', this.handleBrowserOnline);
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+  }
+
+  private triggerImmediateReconnectOrPing(): void {
+    if (!this.shouldReconnect) return;
+    if (this.ws && this.ws.readyState === 1) {
+      this.sendPing();
+      return;
+    }
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.reconnectAttempt = 0;
+    this.openSocket();
+  }
+
   // ---- 内部连接与协议解包 ----
 
   private clearPingTimers(): void {
@@ -443,6 +753,45 @@ export class WebSocketAdapter implements GameClientAdapter {
     this.hasReportedLatencyToServer = false;
   }
 
+  private sendAuthHello(intent?: PendingAuthIntent | null): void {
+    if (intent) {
+      this.sendRaw({
+        type: 'AUTH_HELLO',
+        payload: {
+          authMode: intent.authMode,
+          ...(intent.accountId ? { accountId: intent.accountId } : {}),
+          ...(intent.nickname ? { nickname: intent.nickname } : {}),
+          ...(intent.sessionToken ? { sessionToken: intent.sessionToken } : {}),
+          ...(intent.forceTakeover ? { forceTakeover: true } : {}),
+        },
+      });
+      return;
+    }
+
+    const isAccount = this.snapshot.authMode === 'account' && Boolean(this.snapshot.accountId);
+    if (isAccount && this.snapshot.accountId) {
+      this.sendRaw({
+        type: 'AUTH_HELLO',
+        payload: {
+          authMode: 'login',
+          accountId: this.snapshot.accountId,
+          ...(this.snapshot.nickname ? { nickname: this.snapshot.nickname } : {}),
+          ...(this.snapshot.sessionToken ? { sessionToken: this.snapshot.sessionToken } : {}),
+        },
+      });
+      return;
+    }
+
+    this.sendRaw({
+      type: 'AUTH_HELLO',
+      payload: {
+        authMode: 'guest',
+        nickname: this.snapshot.nickname || '旅行法师',
+        ...(this.snapshot.sessionToken ? { sessionToken: this.snapshot.sessionToken } : {}),
+      },
+    });
+  }
+
   private openSocket(): void {
     if (this.ws) {
       try {
@@ -459,15 +808,12 @@ export class WebSocketAdapter implements GameClientAdapter {
     ws.addEventListener('open', () => {
       if (this.ws !== ws) return;
       this.reconnectAttempt = 0;
-      this.patchSnapshot({ status: 'CONNECTED', lastError: null });
+      this.lastPongAt = nowMonotonicMs();
+      this.patchSnapshot({ status: 'CONNECTED', lastError: null, lastErrorCode: null });
 
-      this.sendRaw({
-        type: 'AUTH_HELLO',
-        payload: {
-          nickname: this.snapshot.nickname || '旅行法师',
-          ...(this.snapshot.sessionToken ? { sessionToken: this.snapshot.sessionToken } : {}),
-        },
-      });
+      const intent = this.pendingAuthIntent;
+      this.pendingAuthIntent = null;
+      this.sendAuthHello(intent);
 
       this.clearPingTimers();
       this.initialPingTimer = setTimeout(() => {
@@ -489,10 +835,23 @@ export class WebSocketAdapter implements GameClientAdapter {
       }
     });
 
-    ws.addEventListener('close', () => {
+    ws.addEventListener('close', (ev) => {
       if (this.ws !== ws) return;
       this.ws = null;
       this.clearPingTimers();
+
+      // 被其他设备/窗口顶号（close code 4000），停止自动重连避免互踢死循环
+      if (ev.code === 4000) {
+        this.shouldReconnect = false;
+        this.patchSnapshot({
+          status: 'DISCONNECTED',
+          myLatencyMs: null,
+          sessionReplacedReason:
+            this.snapshot.sessionReplacedReason ?? '该账号已在其他设备或窗口登录，当前连接已下线',
+        });
+        return;
+      }
+
       if (!this.shouldReconnect) {
         this.patchSnapshot({ status: 'DISCONNECTED', myLatencyMs: null });
         return;
@@ -519,11 +878,32 @@ export class WebSocketAdapter implements GameClientAdapter {
   private handleServerMessage(msg: ServerMessage): void {
     switch (msg.type) {
       case 'AUTH_WELCOME': {
-        safeStorageSet(SESSION_TOKEN_KEY, msg.payload.sessionToken);
+        const resolvedAuthMode: 'guest' | 'account' =
+          msg.payload.authMode ?? (msg.payload.accountId ? 'account' : 'guest');
+        const resolvedAccountId =
+          resolvedAuthMode === 'account' ? (msg.payload.accountId ?? this.snapshot.accountId) : null;
         const resolvedNickname = msg.payload.nickname ?? this.snapshot.nickname;
-        if (resolvedNickname) {
-          safeStorageSet(NICKNAME_KEY, resolvedNickname);
+
+        safeLocalSet(AUTH_MODE_KEY, resolvedAuthMode);
+        if (resolvedAuthMode === 'account') {
+          safeLocalSet(ACCOUNT_SESSION_TOKEN_KEY, msg.payload.sessionToken);
+          if (resolvedAccountId) {
+            safeLocalSet(ACCOUNT_ID_KEY, resolvedAccountId);
+          }
+        } else {
+          safeLocalSet(GUEST_SESSION_TOKEN_KEY, msg.payload.sessionToken);
+          safeLocalSet(LEGACY_SESSION_TOKEN_KEY, msg.payload.sessionToken);
         }
+        if (resolvedNickname) {
+          safeLocalSet(NICKNAME_KEY, resolvedNickname);
+        }
+        if (msg.payload.activeRoomCode) {
+          safeLocalSet(IN_ACTIVE_GAME_KEY, '1');
+        }
+
+        const switchedIdentity =
+          this.snapshot.playerId !== null && this.snapshot.playerId !== msg.payload.playerId;
+
         const nextLatencies =
           this.snapshot.myLatencyMs !== null
             ? {
@@ -531,17 +911,44 @@ export class WebSocketAdapter implements GameClientAdapter {
                 [msg.payload.playerId]: this.snapshot.myLatencyMs,
               }
             : this.snapshot.playerLatencies;
+
         this.patchSnapshot({
           playerId: msg.payload.playerId,
           sessionToken: msg.payload.sessionToken,
           nickname: resolvedNickname,
+          authMode: resolvedAuthMode,
+          accountId: resolvedAccountId,
+          pendingTakeover: null,
+          sessionReplacedReason: null,
           playerLatencies: nextLatencies,
           lastError: null,
+          lastErrorCode: null,
+          ...(switchedIdentity && !msg.payload.activeRoomCode
+            ? {
+                room: null,
+                gameState: null,
+                stateVersion: 0,
+                logs: [],
+                canUndo: false,
+                playerClocks: {},
+                clockActivePlayerIds: [],
+                chatMessages: [],
+              }
+            : {}),
         });
         // 若断线前已有版本号且服务端提示仍在原房，主动发 SYNC_REQUEST 追帧
-        if (msg.payload.activeRoomCode && this.snapshot.stateVersion > 0) {
+        if (msg.payload.activeRoomCode && this.snapshot.stateVersion > 0 && !switchedIdentity) {
           this.requestSync();
         }
+        break;
+      }
+
+      case 'AUTH_TAKEOVER_REQUIRED': {
+        this.patchSnapshot({
+          pendingTakeover: msg.payload,
+          lastError: null,
+          lastErrorCode: null,
+        });
         break;
       }
 
@@ -579,6 +986,7 @@ export class WebSocketAdapter implements GameClientAdapter {
           lobbyRooms: rooms,
           lobbyPlayers: players,
           lobbyChatMessages: msg.payload.lobbyChat,
+          leaderboard: msg.payload.leaderboard ?? this.snapshot.leaderboard,
           lobbyLastUpdatedAt: msg.payload.serverTs,
           playerLatencies: nextLatencies,
         });
@@ -621,6 +1029,13 @@ export class WebSocketAdapter implements GameClientAdapter {
             return ms !== undefined ? { ...s, latencyMs: ms } : s;
           }),
         };
+
+        if (room.status === 'IN_GAME' || room.status === 'PAUSED' || room.status === 'STARTING') {
+          safeLocalSet(IN_ACTIVE_GAME_KEY, '1');
+        } else if (room.status === 'FINISHED' || room.status === 'CLOSED') {
+          safeLocalRemove(IN_ACTIVE_GAME_KEY);
+        }
+
         const resetGame = room.status === 'WAITING';
         this.patchSnapshot({
           room,
@@ -642,12 +1057,18 @@ export class WebSocketAdapter implements GameClientAdapter {
         const projected = msg.payload.view as unknown as ProjectedGameState;
         const uiState = materializeProjectedStateForUI(projected);
         const nextLogs = this.buildLogsFromEvents(uiState, msg.payload.recentEvents, true);
+        if (uiState.phase === 'GAME_OVER') {
+          safeLocalRemove(IN_ACTIVE_GAME_KEY);
+        } else {
+          safeLocalSet(IN_ACTIVE_GAME_KEY, '1');
+        }
         this.patchSnapshot({
           stateVersion: msg.payload.stateVersion,
           gameState: uiState,
           logs: nextLogs,
           canUndo: Boolean(msg.payload.canUndo),
           lastError: null,
+          lastErrorCode: null,
         });
         break;
       }
@@ -656,12 +1077,16 @@ export class WebSocketAdapter implements GameClientAdapter {
         const projected = msg.payload.view as unknown as ProjectedGameState;
         const uiState = materializeProjectedStateForUI(projected);
         const nextLogs = this.buildLogsFromEvents(uiState, msg.payload.events, false);
+        if (uiState.phase === 'GAME_OVER') {
+          safeLocalRemove(IN_ACTIVE_GAME_KEY);
+        }
         this.patchSnapshot({
           stateVersion: msg.payload.stateVersion,
           gameState: uiState,
           logs: nextLogs,
           canUndo: Boolean(msg.payload.canUndo),
           lastError: null,
+          lastErrorCode: null,
         });
         break;
       }
@@ -670,6 +1095,7 @@ export class WebSocketAdapter implements GameClientAdapter {
         if (!msg.payload.ok) {
           this.patchSnapshot({
             lastError: msg.payload.message ?? `指令被拒绝 (${msg.payload.errorCode ?? 'ERROR'})`,
+            lastErrorCode: msg.payload.errorCode ?? 'COMMAND_REJECTED',
           });
         }
         break;
@@ -722,8 +1148,18 @@ export class WebSocketAdapter implements GameClientAdapter {
       }
 
       case 'ERROR': {
+        if (msg.payload.errorCode === 'SESSION_REPLACED') {
+          this.shouldReconnect = false;
+          this.patchSnapshot({
+            lastError: msg.payload.message,
+            lastErrorCode: msg.payload.errorCode,
+            sessionReplacedReason: msg.payload.message,
+          });
+          break;
+        }
         this.patchSnapshot({
           lastError: msg.payload.message,
+          lastErrorCode: msg.payload.errorCode,
           ...(msg.payload.errorCode === 'KICKED'
             ? { room: null, gameState: null, stateVersion: 0 }
             : {}),
@@ -773,6 +1209,7 @@ export class WebSocketAdapter implements GameClientAdapter {
       }
 
       case 'PONG': {
+        this.lastPongAt = nowMonotonicMs();
         const startedAt = this.pendingPings.get(msg.payload.ts);
         this.pendingPings.delete(msg.payload.ts);
         const rawRtt =

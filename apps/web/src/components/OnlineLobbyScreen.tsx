@@ -17,6 +17,7 @@ import {
   Settings2,
   Shield,
   Sparkles,
+  UserCheck,
   Users,
   Wifi,
   WifiOff,
@@ -27,7 +28,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { resolveDefaultWebSocketUrl } from '../adapters/WebSocketAdapter';
 import { useGameStore } from '../store/gameStore';
 import { PlayerLatencyBadge } from './PlayerLatencyBadge';
+import { AccountAuthModal } from './lobby/AccountAuthModal';
 import { CreateRoomModal } from './lobby/CreateRoomModal';
+import { LeaderboardPanel } from './lobby/LeaderboardPanel';
 import { RoomTableCard } from './lobby/RoomTableCard';
 import { WaitingTableView } from './lobby/WaitingTableView';
 import {
@@ -44,6 +47,10 @@ export function OnlineLobbyScreen() {
   const pendingInviteRoomCode = useGameStore((s) => s.pendingInviteRoomCode);
   const closeOnlineLobby = useGameStore((s) => s.closeOnlineLobby);
   const connectOnline = useGameStore((s) => s.connectOnline);
+  const loginOnlineAccount = useGameStore((s) => s.loginOnlineAccount);
+  const registerOnlineAccount = useGameStore((s) => s.registerOnlineAccount);
+  const switchOnlineToGuest = useGameStore((s) => s.switchOnlineToGuest);
+  const dismissOnlineTakeover = useGameStore((s) => s.dismissOnlineTakeover);
   const disconnectOnline = useGameStore((s) => s.disconnectOnline);
   const clearOnlineError = useGameStore((s) => s.clearOnlineError);
   const updateOnlineNickname = useGameStore((s) => s.updateOnlineNickname);
@@ -69,10 +76,12 @@ export function OnlineLobbyScreen() {
     () => online.nickname || defaultNickname,
   );
 
-  // 顶部内联改名与服务器设置
+  // 顶部内联改名、轻账号弹窗与服务器设置
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
   const [showSettings, setShowSettings] = useState(false);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const prevAuthIdentityRef = useRef<string | null>(null);
 
   // 大厅浏览状态
   const [roomFilter, setRoomFilter] = useState<RoomFilter>('ALL');
@@ -89,12 +98,48 @@ export function OnlineLobbyScreen() {
   const [lobbyChatInput, setLobbyChatInput] = useState('');
   const lobbyChatEndRef = useRef<HTMLDivElement | null>(null);
 
-  // 进入联机大厅时自动接入服务端，零门槛立刻看到房间与在线玩家
+  // 进入联机大厅时自动接入服务端，零门槛立刻看到房间与在线玩家（顶号被下线时不自动抢连）
   useEffect(() => {
-    if (online.status === 'DISCONNECTED' && !manualDisconnect) {
+    if (
+      online.status === 'DISCONNECTED' &&
+      !manualDisconnect &&
+      !online.sessionReplacedReason
+    ) {
       connectOnline(online.nickname || defaultNickname, wsUrl);
     }
-  }, [online.status, manualDisconnect, online.nickname, defaultNickname, wsUrl, connectOnline]);
+  }, [
+    online.status,
+    manualDisconnect,
+    online.sessionReplacedReason,
+    online.nickname,
+    defaultNickname,
+    wsUrl,
+    connectOnline,
+  ]);
+
+  // 轻账号登录/注册成功切换身份后自动关闭弹窗
+  useEffect(() => {
+    const identityKey =
+      online.playerId !== null
+        ? `${online.authMode}:${online.accountId ?? ''}:${online.playerId}`
+        : null;
+    if (
+      showAuthModal &&
+      identityKey &&
+      prevAuthIdentityRef.current &&
+      identityKey !== prevAuthIdentityRef.current &&
+      !online.pendingTakeover
+    ) {
+      setShowAuthModal(false);
+    }
+    prevAuthIdentityRef.current = identityKey;
+  }, [
+    online.playerId,
+    online.authMode,
+    online.accountId,
+    online.pendingTakeover,
+    showAuthModal,
+  ]);
 
   useEffect(() => {
     if (pendingInviteRoomCode && !joinCode) {
@@ -294,18 +339,35 @@ export function OnlineLobbyScreen() {
                   </div>
                 ) : (
                   <div className="min-w-0 flex flex-col">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNameDraft(activeNickname);
-                        setEditingName(true);
-                      }}
-                      className="inline-flex items-center gap-1.5 text-xs font-bold text-white hover:text-amber-200 cursor-pointer"
-                      title="点击修改联机昵称"
-                    >
-                      <span className="max-w-[120px] truncate">{activeNickname}</span>
-                      <Pencil className="w-3 h-3 text-slate-400" />
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNameDraft(activeNickname);
+                          setEditingName(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 text-xs font-bold text-white hover:text-amber-200 cursor-pointer"
+                        title="点击修改联机昵称"
+                      >
+                        <span className="max-w-[110px] truncate">{activeNickname}</span>
+                        <Pencil className="w-3 h-3 text-slate-400" />
+                      </button>
+                      {online.authMode === 'account' && online.accountId ? (
+                        <span
+                          className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-400/35 max-w-[90px] truncate"
+                          title={`轻账号 ID：${online.accountId}（仅自己可见）`}
+                        >
+                          轻账号
+                        </span>
+                      ) : (
+                        <span
+                          className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-slate-800 text-slate-400 border border-slate-700"
+                          title="当前为游客模式（已本地持久保存断线重连凭证）"
+                        >
+                          游客
+                        </span>
+                      )}
+                    </div>
                     <PlayerLatencyBadge
                       latencyMs={online.myLatencyMs}
                       online={online.status === 'CONNECTED'}
@@ -315,6 +377,32 @@ export function OnlineLobbyScreen() {
                 )}
               </div>
             )}
+
+            <button
+              type="button"
+              onClick={() => {
+                clearOnlineError();
+                setShowAuthModal(true);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer transition-all ${
+                online.authMode === 'account'
+                  ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border-amber-400/40'
+                  : 'bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border-sky-400/35'
+              }`}
+              title="轻账号免密登录/注册，或切回游客模式"
+            >
+              {online.authMode === 'account' ? (
+                <>
+                  <UserCheck className="w-3.5 h-3.5" />
+                  <span>切换轻账号</span>
+                </>
+              ) : (
+                <>
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>轻账号登录 / 注册</span>
+                </>
+              )}
+            </button>
 
             <span
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border ${
@@ -397,8 +485,46 @@ export function OnlineLobbyScreen() {
           </div>
         )}
 
+        {/* 异地/他窗口顶号下线提示条 */}
+        {online.sessionReplacedReason && (
+          <div className="rounded-2xl border border-amber-400/50 bg-amber-950/50 px-4 py-3 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-300 shrink-0" />
+              <span>{online.sessionReplacedReason}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setManualDisconnect(false);
+                  if (online.authMode === 'account' && online.accountId) {
+                    loginOnlineAccount(online.accountId, { wsUrl, forceTakeover: true });
+                  } else {
+                    connectOnline(activeNickname, wsUrl);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer"
+              >
+                重新接管连接
+              </button>
+              {online.authMode === 'account' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManualDisconnect(false);
+                    switchOnlineToGuest(activeNickname, { wsUrl });
+                  }}
+                  className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+                >
+                  切回游客模式
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* 错误提示条 */}
-        {online.lastError && (
+        {online.lastError && !online.sessionReplacedReason && !showAuthModal && (
           <div className="rounded-2xl border border-rose-500/40 bg-rose-950/50 px-4 py-3 text-xs text-rose-100 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-rose-300 shrink-0" />
@@ -464,7 +590,20 @@ export function OnlineLobbyScreen() {
                 }}
                 className="px-5 py-2.5 rounded-xl text-sm font-extrabold bg-gradient-to-r from-amber-500 to-orange-500 hover:brightness-110 text-slate-950 shadow-lg cursor-pointer"
               >
-                {online.status === 'RECONNECTING' ? '立即重试' : '进入四季酒馆'}
+                {online.status === 'RECONNECTING' ? '立即重试' : '游客进入酒馆'}
+              </button>
+            </div>
+            <div className="pt-1 flex items-center justify-center">
+              <button
+                type="button"
+                onClick={() => {
+                  clearOnlineError();
+                  setShowAuthModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-300 hover:text-sky-200 cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                已有轻账号？免密码直接输入邮箱登录或注册
               </button>
             </div>
           </div>
@@ -748,8 +887,14 @@ export function OnlineLobbyScreen() {
               </div>
             </section>
 
-            {/* 右侧栏：在线法师名录 + 酒馆约战公屏 */}
+            {/* 右侧栏：大法师排行榜 + 在线法师名录 + 酒馆约战公屏 */}
             <aside className="space-y-5">
+              {/* 大法师排行榜 */}
+              <LeaderboardPanel
+                entries={online.leaderboard}
+                myPlayerId={online.playerId}
+              />
+
               {/* 在线法师名录 */}
               <div className="rounded-3xl border border-slate-700/80 bg-slate-900/94 shadow-xl overflow-hidden">
                 <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
@@ -807,6 +952,11 @@ export function OnlineLobbyScreen() {
                                 {isMe && (
                                   <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-bold">
                                     我
+                                  </span>
+                                )}
+                                {p.isAccount && (
+                                  <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-400/25 font-semibold">
+                                    轻账号
                                   </span>
                                 )}
                               </div>
@@ -943,6 +1093,31 @@ export function OnlineLobbyScreen() {
         defaultNickname={activeNickname}
         onClose={() => setShowCreateModal(false)}
         onCreate={(opts) => createOnlineRoom(opts)}
+      />
+
+      {/* 轻账号登录 / 注册与游客切换弹窗 */}
+      <AccountAuthModal
+        open={showAuthModal}
+        currentAuthMode={online.authMode}
+        currentAccountId={online.accountId}
+        currentNickname={activeNickname}
+        pendingTakeover={online.pendingTakeover}
+        lastError={online.lastError}
+        onClose={() => setShowAuthModal(false)}
+        onLogin={(accountId, forceTakeover) => {
+          setManualDisconnect(false);
+          loginOnlineAccount(accountId, { wsUrl, nickname: activeNickname, forceTakeover });
+        }}
+        onRegister={(accountId, nickname) => {
+          setManualDisconnect(false);
+          registerOnlineAccount(accountId, nickname, { wsUrl });
+        }}
+        onSwitchToGuest={() => {
+          setManualDisconnect(false);
+          switchOnlineToGuest(activeNickname, { wsUrl });
+        }}
+        onDismissTakeover={dismissOnlineTakeover}
+        onClearError={clearOnlineError}
       />
     </div>
   );

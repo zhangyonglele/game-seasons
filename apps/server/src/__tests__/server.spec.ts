@@ -1142,4 +1142,352 @@ describe('M5 Authoritative Multiplayer Server, Fog of War, Clocks, Undo & SQLite
     expect(me.destinyPoints).toBeGreaterThanOrEqual(1);
     expect(me.turnFlags.destinyDieUsed).toBe(true);
   });
+
+  it('keeps guests completely stateless (0 SQLite user/session rows) while supporting guest reconnect, light account register/login, takeover guard, and private accountId isolation', () => {
+    const server = createSeasonsServer({
+      dbPath: ':memory:',
+      disableBackgroundTimers: true,
+    });
+    activeServers.push(server);
+
+    // 0. 多个游客连接、改名、聊天，绝不往 SQLite 的 users / sessions 表写入任何数据
+    for (let i = 0; i < 5; i++) {
+      const g = connectMockClient(server, `c_spam_guest_${i}`, `路人游客${i}`);
+      expect(g.playerId.startsWith('gst_')).toBe(true);
+      g.ws.emitClientMessage({
+        type: 'AUTH_UPDATE_NICKNAME',
+        payload: { nickname: `改名游客${i}` },
+      });
+      g.ws.close();
+    }
+    expect(server.db.getStorageStats().users).toBe(0);
+    expect(server.db.getStorageStats().sessions).toBe(0);
+
+    // 1. 游客连接并在大厅注册轻账号（此时才写入 users 与 sessions，仅 1 条轻账号记录）
+    const guestWs = new MockWsConnection('c_guest_upgrade');
+    server.roomManager.handleConnection(guestWs);
+    guestWs.emitClientMessage({
+      type: 'AUTH_HELLO',
+      payload: { nickname: '星辉旅人' },
+    });
+    const guestWelcome = guestWs.lastMessageOfType('AUTH_WELCOME')!;
+    expect(guestWelcome.payload.authMode).toBe('guest');
+    expect(guestWelcome.payload.accountId).toBeNull();
+    expect(guestWelcome.payload.playerId.startsWith('gst_')).toBe(true);
+    expect(server.db.getStorageStats().users).toBe(0);
+
+    // 非邮箱格式应被拒绝
+    guestWs.emitClientMessage({
+      type: 'AUTH_HELLO',
+      payload: {
+        authMode: 'register',
+        accountId: 'Alice_99',
+        nickname: '大法师爱丽丝',
+      },
+    });
+    expect(guestWs.lastMessageOfType('ERROR')?.payload.errorCode).toBe('INVALID_ACCOUNT_ID');
+    expect(server.db.getStorageStats().users).toBe(0);
+
+    // 注册有效邮箱格式轻账号
+    guestWs.emitClientMessage({
+      type: 'AUTH_HELLO',
+      payload: {
+        authMode: 'register',
+        accountId: 'Alice@Example.com',
+        nickname: '大法师爱丽丝',
+      },
+    });
+    const regWelcome = guestWs.lastMessageOfType('AUTH_WELCOME')!;
+    expect(regWelcome.payload.playerId.startsWith('usr_')).toBe(true);
+    expect(regWelcome.payload.authMode).toBe('account');
+    expect(regWelcome.payload.accountId).toBe('Alice@Example.com');
+    expect(regWelcome.payload.nickname).toBe('大法师爱丽丝');
+    const alicePlayerId = regWelcome.payload.playerId;
+    expect(server.db.getStorageStats().users).toBe(1);
+    expect(server.db.getStorageStats().registeredAccounts).toBe(1);
+    expect(server.db.getStorageStats().sessions).toBe(1);
+
+    // 重复注册（忽略大小写）应拒绝
+    const dupWs = new MockWsConnection('c_dup');
+    server.roomManager.handleConnection(dupWs);
+    dupWs.emitClientMessage({
+      type: 'AUTH_HELLO',
+      payload: { authMode: 'register', accountId: 'alice@example.com', nickname: '冒充者' },
+    });
+    expect(dupWs.lastMessageOfType('ERROR')?.payload.errorCode).toBe('ACCOUNT_ALREADY_EXISTS');
+
+    // 隐私隔离：公开大厅快照中绝不能泄露邮箱 accountId
+    const lobbyJson = JSON.stringify(server.roomManager.getLobbySnapshot());
+    expect(lobbyJson).not.toContain('Alice@Example.com');
+    expect(lobbyJson).not.toContain('alice@example.com');
+
+    // 创建房间 + 添加 Bot 并开局
+    guestWs.emitClientMessage({
+      type: 'ROOM_CREATE',
+      payload: {
+        roomName: '爱丽丝的牌桌',
+        config: createDefaultGameConfig({ playerCount: 2, difficulty: 'APPRENTICE', seed: 901 }),
+      },
+    });
+    guestWs.emitClientMessage({ type: 'ROOM_ADD_BOT', payload: {} });
+    guestWs.emitClientMessage({ type: 'ROOM_START_GAME', payload: {} });
+    const createdRoom = guestWs.lastMessageOfType('ROOM_UPDATED')!.payload
+      .room as unknown as RoomPublicSnapshot;
+    expect(createdRoom.status).toBe('IN_GAME');
+
+    // 2. 防误顶号保护：另一个设备在爱丽丝在线对局时尝试免密登录，不应直接顶掉原连接
+    const secondDeviceWs = new MockWsConnection('c_second_device');
+    server.roomManager.handleConnection(secondDeviceWs);
+    secondDeviceWs.emitClientMessage({
+      type: 'AUTH_HELLO',
+      payload: { authMode: 'login', accountId: 'alice@example.com' },
+    });
+    const takeoverReq = secondDeviceWs.lastMessageOfType('AUTH_TAKEOVER_REQUIRED');
+    expect(takeoverReq).toBeDefined();
+    expect(takeoverReq!.payload.inGame).toBe(true);
+    expect(takeoverReq!.payload.roomCode).toBe(createdRoom.roomCode);
+    expect(guestWs.isOpen).toBe(true); // 原设备未被顶掉
+
+    // 二次确认后强制接管：旧设备收到 SESSION_REPLACED 并关闭，新设备无缝进入对局并收到快照
+    secondDeviceWs.emitClientMessage({
+      type: 'AUTH_HELLO',
+      payload: { authMode: 'login', accountId: 'alice@example.com', forceTakeover: true },
+    });
+    expect(guestWs.lastMessageOfType('ERROR')?.payload.errorCode).toBe('SESSION_REPLACED');
+    expect(guestWs.isOpen).toBe(false);
+
+    const secondWelcome = secondDeviceWs.lastMessageOfType('AUTH_WELCOME')!;
+    expect(secondWelcome.payload.playerId).toBe(alicePlayerId);
+    expect(secondWelcome.payload.nickname).toBe('大法师爱丽丝'); // 保留原昵称
+    expect(secondWelcome.payload.activeRoomCode).toBe(createdRoom.roomCode);
+    expect(secondDeviceWs.lastMessageOfType('GAME_STATE_SNAPSHOT')).toBeDefined();
+
+    // 单轻账号 sessions 去重：换设备重新登录后 sessions 表仍严格只保留最新 1 条
+    expect(server.db.getStorageStats().sessions).toBe(1);
+
+    // 3. 保留游客模式与游客无状态断线重连（即使进行中误离房也能自动找回，且始终 0 写入 users/sessions）
+    const pGuest = connectMockClient(server, 'c_pure_guest', '纯粹游客');
+    expect(pGuest.playerId.startsWith('gst_')).toBe(true);
+    pGuest.ws.emitClientMessage({
+      type: 'ROOM_CREATE',
+      payload: {
+        config: createDefaultGameConfig({ playerCount: 2, difficulty: 'APPRENTICE', seed: 902 }),
+      },
+    });
+    pGuest.ws.emitClientMessage({ type: 'ROOM_ADD_BOT', payload: {} });
+    pGuest.ws.emitClientMessage({ type: 'ROOM_START_GAME', payload: {} });
+    const guestRoom = pGuest.ws.lastMessageOfType('ROOM_UPDATED')!.payload
+      .room as unknown as RoomPublicSnapshot;
+
+    // 游客在对局中离开房间（变为 PAUSED），再用原无状态 guest sessionToken 重连，应能自动回到原对局
+    pGuest.ws.emitClientMessage({ type: 'ROOM_LEAVE', payload: {} });
+    pGuest.ws.close();
+
+    const pGuestRe = connectMockClient(
+      server,
+      'c_pure_guest_re',
+      '纯粹游客',
+      pGuest.sessionToken,
+    );
+    expect(pGuestRe.playerId).toBe(pGuest.playerId);
+    expect(pGuestRe.activeRoomCode).toBe(guestRoom.roomCode);
+    expect(pGuestRe.ws.lastMessageOfType('GAME_STATE_SNAPSHOT')).toBeDefined();
+
+    // 全程仍然只有爱丽丝 1 个轻账号落库，没有任何游客写入 users 表
+    expect(server.db.getStorageStats().users).toBe(1);
+    expect(server.db.getStorageStats().registeredAccounts).toBe(1);
+  });
+
+  it('tracks persistent leaderboard ELO/win-rate and enforces 10-day match retention without erasing leaderboard stats', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'seasons-retention-'));
+    tempDirs.push(dir);
+    const dbPath = join(dir, 'seasons.db');
+
+    const server = createSeasonsServer({
+      dbPath,
+      disableBackgroundTimers: true,
+    });
+    activeServers.push(server);
+
+    const now = Date.now();
+    const twelveDaysAgo = now - 12 * 24 * 3600 * 1000;
+    const twoDaysAgo = now - 2 * 24 * 3600 * 1000;
+    const fortyDaysAgo = now - 40 * 24 * 3600 * 1000;
+
+    // 注册两个轻账号 + 一个长期休眠的无战绩游客
+    server.db.upsertUser({
+      id: 'usr_a',
+      username: '常胜法师',
+      accountId: 'victor@example.com',
+      createdAt: fortyDaysAgo,
+      lastActiveAt: now,
+    });
+    server.db.upsertUser({
+      id: 'usr_b',
+      username: '挑战者',
+      accountId: 'challenger@example.com',
+      createdAt: fortyDaysAgo,
+      lastActiveAt: now,
+    });
+    server.db.upsertUser({
+      id: 'usr_dormant_guest',
+      username: '过路游客',
+      createdAt: fortyDaysAgo,
+      lastActiveAt: fortyDaysAgo,
+    });
+
+    // 写入一场 12 天前已完成对局 + 指令日志
+    server.db.createMatch({
+      id: 'm_old_12d',
+      room_code: 'OLD001',
+      mode: 'ONLINE_PVP',
+      difficulty: 'ARCHMAGE',
+      player_count: 2,
+      rng_seed: 111,
+      config_json: JSON.stringify(createDefaultGameConfig({ playerCount: 2 })),
+      status: 'IN_GAME',
+      winner_id: null,
+      started_at: twelveDaysAgo - 1000,
+      finished_at: null,
+    });
+    server.db.appendMatchCommandLog({
+      matchId: 'm_old_12d',
+      seqNo: 1,
+      playerId: 'usr_a',
+      commandType: 'END_TURN',
+      payloadJson: JSON.stringify({ type: 'END_TURN', playerId: 'usr_a' }),
+      createdAt: twelveDaysAgo,
+    });
+    server.db.finishMatch('m_old_12d', 'usr_a', twelveDaysAgo, [
+      {
+        match_id: 'm_old_12d',
+        user_id: 'usr_a',
+        seat_index: 0,
+        color: 'blue',
+        final_prestige: 185,
+        crystals: 45,
+        cards_in_play_count: 8,
+        hand_penalty: 0,
+        bonus_penalty: 0,
+        rank: 1,
+      },
+      {
+        match_id: 'm_old_12d',
+        user_id: 'usr_b',
+        seat_index: 1,
+        color: 'red',
+        final_prestige: 130,
+        crystals: 30,
+        cards_in_play_count: 7,
+        hand_penalty: 0,
+        bonus_penalty: 0,
+        rank: 2,
+      },
+    ]);
+
+    // 写入一场 2 天前已完成对局（应在 10 天保留期内保留）
+    server.db.createMatch({
+      id: 'm_recent_2d',
+      room_code: 'NEW002',
+      mode: 'ONLINE_PVP',
+      difficulty: 'ARCHMAGE',
+      player_count: 2,
+      rng_seed: 222,
+      config_json: JSON.stringify(createDefaultGameConfig({ playerCount: 2 })),
+      status: 'IN_GAME',
+      winner_id: null,
+      started_at: twoDaysAgo - 1000,
+      finished_at: null,
+    });
+    server.db.appendMatchCommandLog({
+      matchId: 'm_recent_2d',
+      seqNo: 1,
+      playerId: 'usr_a',
+      commandType: 'END_TURN',
+      payloadJson: JSON.stringify({ type: 'END_TURN', playerId: 'usr_a' }),
+      createdAt: twoDaysAgo,
+    });
+    server.db.finishMatch('m_recent_2d', 'usr_a', twoDaysAgo, [
+      {
+        match_id: 'm_recent_2d',
+        user_id: 'usr_a',
+        seat_index: 0,
+        color: 'blue',
+        final_prestige: 195,
+        crystals: 50,
+        cards_in_play_count: 9,
+        hand_penalty: 0,
+        bonus_penalty: 0,
+        rank: 1,
+      },
+      {
+        match_id: 'm_recent_2d',
+        user_id: 'usr_b',
+        seat_index: 1,
+        color: 'red',
+        final_prestige: 150,
+        crystals: 35,
+        cards_in_play_count: 8,
+        hand_penalty: 0,
+        bonus_penalty: 0,
+        rank: 2,
+      },
+    ]);
+
+    // 写入一条已过期 session 与一个 8 天无活动的僵尸 PAUSED 房间
+    server.db.saveSession({
+      token: 'expired.tok',
+      user_id: 'usr_b',
+      active_room_id: null,
+      expires_at: now - 1000,
+    });
+    server.db.upsertActiveRoom({
+      room_id: 'rm_zombie',
+      room_code: 'ZMB999',
+      host_id: 'usr_a',
+      status: 'PAUSED',
+      password_hash: null,
+      config_json: JSON.stringify(createDefaultGameConfig({ playerCount: 2 })),
+      state_version: 5,
+      state_json: JSON.stringify({ seats: [], spectators: [], authState: null }),
+      updated_at: now - 8 * 24 * 3600 * 1000,
+    });
+
+    // 执行有界存储维护（10 天保留）
+    const report = server.roomManager.runStorageMaintenance(now);
+    expect(report.removedExpiredMatches).toBe(1);
+    expect(report.removedAbandonedRoomIds).toEqual(['rm_zombie']);
+    expect(report.removedExpiredSessions).toBe(1);
+    expect(report.removedDormantGuests).toBe(1);
+
+    // 12 天前对局及其指令日志已级联清除，2 天前对局完好保留
+    expect(server.db.getMatch('m_old_12d')).toBeUndefined();
+    expect(server.db.getMatchCommandLogs('m_old_12d')).toHaveLength(0);
+    expect(server.db.getMatch('m_recent_2d')).toBeDefined();
+    expect(server.db.getMatchCommandLogs('m_recent_2d')).toHaveLength(1);
+    expect(server.db.getUser('usr_dormant_guest')).toBeUndefined();
+
+    // 排行榜累计战绩与 ELO 仍完整保留（包含 12 天前那场战绩！）
+    const leaderboard = server.roomManager.getLeaderboard(10);
+    expect(leaderboard).toHaveLength(2);
+    expect(leaderboard[0]!.playerId).toBe('usr_a');
+    expect(leaderboard[0]!.rank).toBe(1);
+    expect(leaderboard[0]!.gamesPlayed).toBe(2);
+    expect(leaderboard[0]!.wins).toBe(2);
+    expect(leaderboard[0]!.winRate).toBe(100);
+    expect(leaderboard[0]!.highestPrestige).toBe(195);
+    expect(leaderboard[0]!.eloRating).toBeGreaterThan(1000);
+    expect(leaderboard[0]!.isAccount).toBe(true);
+
+    expect(leaderboard[1]!.playerId).toBe('usr_b');
+    expect(leaderboard[1]!.gamesPlayed).toBe(2);
+    expect(leaderboard[1]!.wins).toBe(0);
+    expect(leaderboard[1]!.eloRating).toBeLessThan(1000);
+
+    // 存储统计可用
+    const stats = server.db.getStorageStats();
+    expect(stats.matches).toBe(1);
+    expect(stats.registeredAccounts).toBe(2);
+    expect(stats.dbSizeBytes).toBeGreaterThan(0);
+  });
 });

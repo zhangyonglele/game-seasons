@@ -4,16 +4,23 @@ export interface SignedSessionPayload {
   userId: string;
   issuedAt: number;
   nonce: string;
+  guest?: boolean;
 }
 
 /**
  * 生成 HMAC-SHA256 签名的无状态/可验签 sessionToken，防止伪造他人 playerId。
+ * 游客模式使用 `isGuest: true` 纯无状态验签，无需写入 SQLite 的 users/sessions 表。
  */
-export function signSessionToken(userId: string, secret: string): string {
+export function signSessionToken(
+  userId: string,
+  secret: string,
+  options?: { isGuest?: boolean },
+): string {
   const payload: SignedSessionPayload = {
     userId,
     issuedAt: Date.now(),
     nonce: randomBytes(12).toString('hex'),
+    ...(options?.isGuest ? { guest: true } : {}),
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64');
   const sig = createHmac('sha256', secret).update(encoded).digest('hex');
@@ -49,6 +56,7 @@ export function verifySessionToken(token: string, secret: string): SignedSession
       userId: parsed.userId,
       issuedAt: parsed.issuedAt,
       nonce: parsed.nonce,
+      ...(parsed.guest === true ? { guest: true } : {}),
     };
   } catch {
     return null;

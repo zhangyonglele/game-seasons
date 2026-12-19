@@ -18,6 +18,7 @@ import type { GameClientAdapter, StructuredLogEntry } from '../adapters/GameClie
 import { LocalHotseatAdapter } from '../adapters/LocalHotseatAdapter';
 import {
   WebSocketAdapter,
+  readSavedOnlineSessionHint,
   resolveDefaultWebSocketUrl,
   type OnlineClientSnapshot,
 } from '../adapters/WebSocketAdapter';
@@ -96,6 +97,13 @@ interface GameStoreState {
   openOnlineLobby: (inviteRoomCode?: string | null) => void;
   closeOnlineLobby: () => void;
   connectOnline: (nickname: string, wsUrl?: string) => void;
+  loginOnlineAccount: (
+    accountId: string,
+    options?: { wsUrl?: string; nickname?: string; forceTakeover?: boolean },
+  ) => void;
+  registerOnlineAccount: (accountId: string, nickname: string, options?: { wsUrl?: string }) => void;
+  switchOnlineToGuest: (nickname?: string, options?: { wsUrl?: string }) => void;
+  dismissOnlineTakeover: () => void;
   disconnectOnline: () => void;
   clearOnlineError: () => void;
   updateOnlineNickname: (nickname: string) => void;
@@ -136,15 +144,22 @@ interface GameStoreState {
 
 const botRng = { rngState: 20261209 };
 
+const initialSessionHint = readSavedOnlineSessionHint();
+
 const EMPTY_ONLINE_SNAPSHOT: OnlineClientSnapshot = {
   status: 'DISCONNECTED',
   playerId: null,
-  nickname: '',
+  nickname: initialSessionHint.nickname,
   sessionToken: null,
+  authMode: initialSessionHint.authMode,
+  accountId: initialSessionHint.accountId,
+  pendingTakeover: null,
+  sessionReplacedReason: null,
   room: null,
   lobbyRooms: [],
   lobbyPlayers: [],
   lobbyChatMessages: [],
+  leaderboard: [],
   lobbyLastUpdatedAt: null,
   stateVersion: 0,
   gameState: null,
@@ -156,6 +171,7 @@ const EMPTY_ONLINE_SNAPSHOT: OnlineClientSnapshot = {
   playerLatencies: {},
   chatMessages: [],
   lastError: null,
+  lastErrorCode: null,
 };
 
 function readInviteRoomCodeFromUrl(): string | null {
@@ -171,6 +187,60 @@ function readInviteRoomCodeFromUrl(): string | null {
 
 const initialInviteCode = readInviteRoomCodeFromUrl();
 let onlineUnsubscribe: (() => void) | null = null;
+
+function ensureOnlineAdapter(
+  set: (partial: Partial<GameStoreState>) => void,
+  get: () => GameStoreState,
+): WebSocketAdapter {
+  let adapter = get().onlineAdapter;
+  if (!adapter) {
+    adapter = new WebSocketAdapter();
+    onlineUnsubscribe?.();
+    onlineUnsubscribe = adapter.subscribe((snap) => {
+      const prev = get();
+      const hadOnlineGame = prev.isOnlineMatch && prev.gameState !== null;
+      const hasOnlineGame = snap.gameState !== null;
+      const botIds = new Set(
+        (snap.room?.seats ?? []).filter((s) => s.isBot).map((s) => s.playerId),
+      );
+
+      set({
+        online: snap,
+        ...(snap.lastError && snap.lastError !== prev.online.lastError
+          ? { toastMessage: snap.lastError }
+          : {}),
+        ...(hasOnlineGame
+          ? {
+              isOnlineMatch: true,
+              showOnlineLobby: false,
+              adapter,
+              gameState: snap.gameState,
+              logs: snap.logs,
+              canUndo: snap.canUndo,
+              botPlayerIds: botIds,
+              privacyShieldForPlayerId: null,
+              tutorialActive: false,
+              poolDrawRitualDone: hadOnlineGame
+                ? prev.poolDrawRitualDone
+                : !snap.gameState!.config.manualDiceRoll || snap.stateVersion > 1,
+            }
+          : prev.isOnlineMatch
+            ? {
+                isOnlineMatch: false,
+                showOnlineLobby: true,
+                adapter: null,
+                gameState: null,
+                logs: [],
+                canUndo: false,
+                botPlayerIds: new Set(),
+              }
+            : {}),
+      });
+    });
+    set({ onlineAdapter: adapter });
+  }
+  return adapter;
+}
 
 export const useGameStore = create<GameStoreState>((set, get) => ({
   adapter: null,
@@ -193,7 +263,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   diceSoundEnabled: true,
 
   isOnlineMatch: false,
-  showOnlineLobby: Boolean(initialInviteCode),
+  showOnlineLobby: Boolean(initialInviteCode || initialSessionHint.wasInActiveGame),
   onlineAdapter: null,
   online: EMPTY_ONLINE_SNAPSHOT,
   pendingInviteRoomCode: initialInviteCode,
@@ -314,55 +384,36 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   },
 
   connectOnline: (nickname, wsUrl) => {
-    let adapter = get().onlineAdapter;
-    if (!adapter) {
-      adapter = new WebSocketAdapter();
-      onlineUnsubscribe?.();
-      onlineUnsubscribe = adapter.subscribe((snap) => {
-        const prev = get();
-        const hadOnlineGame = prev.isOnlineMatch && prev.gameState !== null;
-        const hasOnlineGame = snap.gameState !== null;
-        const botIds = new Set(
-          (snap.room?.seats ?? []).filter((s) => s.isBot).map((s) => s.playerId),
-        );
-
-        set({
-          online: snap,
-          ...(snap.lastError && snap.lastError !== prev.online.lastError
-            ? { toastMessage: snap.lastError }
-            : {}),
-          ...(hasOnlineGame
-            ? {
-                isOnlineMatch: true,
-                showOnlineLobby: false,
-                adapter,
-                gameState: snap.gameState,
-                logs: snap.logs,
-                canUndo: snap.canUndo,
-                botPlayerIds: botIds,
-                privacyShieldForPlayerId: null,
-                tutorialActive: false,
-                poolDrawRitualDone: hadOnlineGame
-                  ? prev.poolDrawRitualDone
-                  : !snap.gameState!.config.manualDiceRoll || snap.stateVersion > 1,
-              }
-            : prev.isOnlineMatch
-              ? {
-                  isOnlineMatch: false,
-                  showOnlineLobby: true,
-                  adapter: null,
-                  gameState: null,
-                  logs: [],
-                  canUndo: false,
-                  botPlayerIds: new Set(),
-                }
-              : {}),
-        });
-      });
-      set({ onlineAdapter: adapter });
-    }
-
+    const adapter = ensureOnlineAdapter(set, get);
     adapter.connect(wsUrl ?? resolveDefaultWebSocketUrl(), nickname);
+  },
+
+  loginOnlineAccount: (accountId, options) => {
+    const adapter = ensureOnlineAdapter(set, get);
+    adapter.loginAccount(accountId, {
+      ...options,
+      wsUrl: options?.wsUrl ?? resolveDefaultWebSocketUrl(),
+    });
+  },
+
+  registerOnlineAccount: (accountId, nickname, options) => {
+    const adapter = ensureOnlineAdapter(set, get);
+    adapter.registerAccount(accountId, nickname, {
+      ...options,
+      wsUrl: options?.wsUrl ?? resolveDefaultWebSocketUrl(),
+    });
+  },
+
+  switchOnlineToGuest: (nickname, options) => {
+    const adapter = ensureOnlineAdapter(set, get);
+    adapter.switchToGuestMode(nickname, {
+      ...options,
+      wsUrl: options?.wsUrl ?? resolveDefaultWebSocketUrl(),
+    });
+  },
+
+  dismissOnlineTakeover: () => {
+    get().onlineAdapter?.dismissTakeover();
   },
 
   disconnectOnline: () => {

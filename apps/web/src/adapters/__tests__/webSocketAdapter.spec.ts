@@ -5,7 +5,10 @@ import { WebSocketAdapter, type WsLike } from '../WebSocketAdapter';
 class FakeClientWs implements WsLike {
   public readyState = 1;
   public readonly sent: string[] = [];
-  private listeners = new Map<string, Array<(ev: { data?: unknown }) => void>>();
+  private listeners = new Map<
+    string,
+    Array<(ev: { data?: unknown; code?: number; reason?: string }) => void>
+  >();
 
   send(data: string): void {
     this.sent.push(data);
@@ -16,13 +19,16 @@ class FakeClientWs implements WsLike {
     this.emit('close', {});
   }
 
-  addEventListener(type: string, listener: (event: { data?: unknown }) => void): void {
+  addEventListener(
+    type: string,
+    listener: (event: { data?: unknown; code?: number; reason?: string }) => void,
+  ): void {
     const list = this.listeners.get(type) ?? [];
     list.push(listener);
     this.listeners.set(type, list);
   }
 
-  emit(type: string, ev: { data?: unknown }): void {
+  emit(type: string, ev: { data?: unknown; code?: number; reason?: string }): void {
     for (const fn of this.listeners.get(type) ?? []) {
       fn(ev);
     }
@@ -280,5 +286,126 @@ describe('WebSocketAdapter client protocol & state materialization', () => {
     adapter.disconnect();
     expect(adapter.getOnlineSnapshot().myLatencyMs).toBeNull();
     expect(adapter.getOnlineSnapshot().playerLatencies).toEqual({});
+  });
+
+  it('handles light account register/login, takeover confirmation, session replacement stop, guest switch, and leaderboard sync', () => {
+    const sockets: FakeClientWs[] = [];
+    const adapter = new WebSocketAdapter(() => {
+      const ws = new FakeClientWs();
+      sockets.push(ws);
+      return ws;
+    });
+
+    adapter.connect('ws://localhost:3001/ws', '游客甲');
+    const ws = sockets[0]!;
+    ws.emit('open', {});
+
+    ws.receiveServer({
+      type: 'AUTH_WELCOME',
+      payload: {
+        playerId: 'usr_guest_1',
+        nickname: '游客甲',
+        sessionToken: 'guest.tok.1',
+        authMode: 'guest',
+        accountId: null,
+      },
+    });
+    expect(adapter.getOnlineSnapshot().authMode).toBe('guest');
+    expect(adapter.getOnlineSnapshot().accountId).toBeNull();
+
+    // 尝试登录在线轻账号，收到防误顶号保护提示
+    adapter.loginAccount('alice@example.com');
+    const loginMsg = JSON.parse(ws.sent[ws.sent.length - 1]!) as {
+      type: string;
+      payload: { authMode: string; accountId: string; forceTakeover?: boolean };
+    };
+    expect(loginMsg.type).toBe('AUTH_HELLO');
+    expect(loginMsg.payload.authMode).toBe('login');
+    expect(loginMsg.payload.accountId).toBe('alice@example.com');
+    expect(loginMsg.payload.forceTakeover).toBeUndefined();
+
+    ws.receiveServer({
+      type: 'AUTH_TAKEOVER_REQUIRED',
+      payload: {
+        accountId: 'alice@example.com',
+        nickname: '大法师爱丽丝',
+        inRoom: true,
+        inGame: true,
+        roomCode: 'XYZ123',
+        message: '该账号当前正在对局中',
+      },
+    });
+    expect(adapter.getOnlineSnapshot().pendingTakeover?.accountId).toBe('alice@example.com');
+    expect(adapter.getOnlineSnapshot().pendingTakeover?.inGame).toBe(true);
+
+    // 用户确认接管
+    adapter.loginAccount('alice@example.com', { forceTakeover: true });
+    const forceMsg = JSON.parse(ws.sent[ws.sent.length - 1]!) as {
+      payload: { forceTakeover?: boolean };
+    };
+    expect(forceMsg.payload.forceTakeover).toBe(true);
+
+    ws.receiveServer({
+      type: 'AUTH_WELCOME',
+      payload: {
+        playerId: 'usr_alice',
+        nickname: '大法师爱丽丝',
+        sessionToken: 'acc.tok.alice',
+        authMode: 'account',
+        accountId: 'alice@example.com',
+      },
+    });
+    expect(adapter.getOnlineSnapshot().authMode).toBe('account');
+    expect(adapter.getOnlineSnapshot().accountId).toBe('alice@example.com');
+    expect(adapter.getOnlineSnapshot().pendingTakeover).toBeNull();
+
+    // 接收大厅快照中的排行榜
+    ws.receiveServer({
+      type: 'LOBBY_SNAPSHOT',
+      payload: {
+        rooms: [],
+        players: [],
+        lobbyChat: [],
+        leaderboard: [
+          {
+            rank: 1,
+            playerId: 'usr_alice',
+            nickname: '大法师爱丽丝',
+            isAccount: true,
+            eloRating: 1048,
+            gamesPlayed: 4,
+            wins: 3,
+            winRate: 75,
+            avgPrestige: 168,
+            highestPrestige: 204,
+            online: true,
+          },
+        ],
+        serverTs: Date.now(),
+      },
+    });
+    expect(adapter.getOnlineSnapshot().leaderboard).toHaveLength(1);
+    expect(adapter.getOnlineSnapshot().leaderboard[0]!.eloRating).toBe(1048);
+
+    // 切回游客模式
+    adapter.switchToGuestMode('游客甲');
+    const guestSwitchMsg = JSON.parse(ws.sent[ws.sent.length - 1]!) as {
+      type: string;
+      payload: { authMode: string };
+    };
+    expect(guestSwitchMsg.type).toBe('AUTH_HELLO');
+    expect(guestSwitchMsg.payload.authMode).toBe('guest');
+
+    // 被其他设备顶号下线：不应自动重连进入 RECONNECTING
+    ws.receiveServer({
+      type: 'ERROR',
+      payload: {
+        errorCode: 'SESSION_REPLACED',
+        message: '该账号已在其他设备或窗口登录，当前连接已下线',
+      },
+    });
+    ws.emit('close', { code: 4000 });
+    expect(adapter.getOnlineSnapshot().status).toBe('DISCONNECTED');
+    expect(adapter.getOnlineSnapshot().sessionReplacedReason).toContain('其他设备');
   });
 });

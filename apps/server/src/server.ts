@@ -1,7 +1,11 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
-import { SeasonsDatabase } from './db/database';
+import {
+  DEFAULT_MATCH_RETENTION_MS,
+  DEFAULT_SESSION_TTL_MS,
+  SeasonsDatabase,
+} from './db/database';
 import { RoomManager, type RoomManagerOptions } from './room/roomManager';
 import { attachWebSocketServer } from './ws/wsTransport';
 
@@ -28,8 +32,13 @@ export interface SeasonsServerOptions {
   dbPath?: string;
   staticDir?: string;
   sessionSecret?: string;
+  sessionTtlMs?: number;
   disconnectGraceMs?: number;
   clockTickIntervalMs?: number;
+  staleRoomMaxIdleMs?: number;
+  abandonedGameMaxIdleMs?: number;
+  matchRetentionMs?: number;
+  maxDbSizeBytes?: number;
   disableBackgroundTimers?: boolean;
   commandRateLimit?: { capacity: number; refillPerSec: number };
 }
@@ -113,11 +122,18 @@ export function createSeasonsServer(options: SeasonsServerOptions = {}): Seasons
   };
 
   const db = new SeasonsDatabase(dbPath);
+  const sessionTtlMs = options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
+  const matchRetentionMs = options.matchRetentionMs ?? DEFAULT_MATCH_RETENTION_MS;
   const managerOpts: RoomManagerOptions = {
     db,
     sessionSecret: options.sessionSecret,
+    sessionTtlMs,
     disconnectGraceMs: options.disconnectGraceMs,
     clockTickIntervalMs: options.clockTickIntervalMs,
+    staleRoomMaxIdleMs: options.staleRoomMaxIdleMs,
+    abandonedGameMaxIdleMs: options.abandonedGameMaxIdleMs,
+    matchRetentionMs,
+    maxDbSizeBytes: options.maxDbSizeBytes,
     disableBackgroundTimers: options.disableBackgroundTimers,
     commandRateLimit: options.commandRateLimit,
   };
@@ -144,6 +160,18 @@ export function createSeasonsServer(options: SeasonsServerOptions = {}): Seasons
         onlinePlayers: roomManager.getOnlinePlayerCount(),
         dbPath: db.dbPath,
         journalMode: db.getJournalMode(),
+        sessionTtlDays: Math.round((sessionTtlMs / (24 * 3600 * 1000)) * 10) / 10,
+        matchRetentionDays: Math.round((matchRetentionMs / (24 * 3600 * 1000)) * 10) / 10,
+        storage: db.getStorageStats(),
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/leaderboard') {
+      const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit') ?? 20) || 20));
+      sendJson(res, 200, {
+        ok: true,
+        leaderboard: roomManager.getLeaderboard(limit),
       });
       return;
     }

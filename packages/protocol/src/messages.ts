@@ -93,23 +93,55 @@ export const LobbyPlayerPresenceSchema = z.object({
   roomCode: z.string().nullable(),
   roomName: z.string().nullable(),
   latencyMs: z.number().int().min(0).max(99999).optional(),
+  isAccount: z.boolean().optional(),
 });
 export type LobbyPlayerPresence = z.infer<typeof LobbyPlayerPresenceSchema>;
+
+export const LeaderboardEntrySchema = z.object({
+  rank: z.number().int().positive(),
+  playerId: z.string(),
+  nickname: z.string(),
+  isAccount: z.boolean(),
+  eloRating: z.number().int(),
+  gamesPlayed: z.number().int().nonnegative(),
+  wins: z.number().int().nonnegative(),
+  winRate: z.number().min(0).max(100),
+  avgPrestige: z.number().int(),
+  highestPrestige: z.number().int(),
+  online: z.boolean(),
+});
+export type LeaderboardEntry = z.infer<typeof LeaderboardEntrySchema>;
 
 export const LobbySnapshotPayloadSchema = z.object({
   rooms: z.array(LobbyRoomSummarySchema),
   players: z.array(LobbyPlayerPresenceSchema),
   lobbyChat: z.array(RoomChatEntrySchema),
+  leaderboard: z.array(LeaderboardEntrySchema).optional(),
   serverTs: z.number().int(),
 });
 export type LobbySnapshotPayload = z.infer<typeof LobbySnapshotPayloadSchema>;
+
+export const LIGHT_ACCOUNT_EMAIL_REGEX = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+
+export function isValidLightAccountEmail(raw: string | undefined): raw is string {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (trimmed.length < 5 || trimmed.length > 120) return false;
+  return LIGHT_ACCOUNT_EMAIL_REGEX.test(trimmed);
+}
+
+export const AuthModeSchema = z.enum(['guest', 'login', 'register']);
+export type AuthMode = z.infer<typeof AuthModeSchema>;
 
 export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('AUTH_HELLO'),
     payload: z.object({
       sessionToken: z.string().min(1).optional(),
-      nickname: z.string().trim().min(1).max(24),
+      nickname: z.string().trim().min(1).max(24).optional(),
+      authMode: AuthModeSchema.optional(),
+      accountId: z.string().trim().min(1).max(120).optional(),
+      forceTakeover: z.boolean().optional(),
     }),
   }),
   z.object({
@@ -233,6 +265,19 @@ export const ServerMessageSchema = z.discriminatedUnion('type', [
       nickname: z.string().optional(),
       sessionToken: z.string(),
       activeRoomCode: z.string().optional(),
+      authMode: z.enum(['guest', 'account']).optional(),
+      accountId: z.string().nullable().optional(),
+    }),
+  }),
+  z.object({
+    type: z.literal('AUTH_TAKEOVER_REQUIRED'),
+    payload: z.object({
+      accountId: z.string(),
+      nickname: z.string(),
+      inRoom: z.boolean(),
+      inGame: z.boolean(),
+      roomCode: z.string().nullable().optional(),
+      message: z.string(),
     }),
   }),
   z.object({

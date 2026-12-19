@@ -11,9 +11,11 @@ import {
 import {
   ClientMessageSchema,
   createDefaultGameConfig,
+  isValidLightAccountEmail,
   type ClientMessage,
   type DomainEvent,
   type GameConfig,
+  type LeaderboardEntry,
   type LobbyPlayerPresence,
   type LobbyPlayerStatus,
   type LobbyRoomSummary,
@@ -33,14 +35,27 @@ import {
   verifyRoomPassword,
   verifySessionToken,
 } from '../auth/sessionAuth';
-import type { MatchPlayerRow, SeasonsDatabase } from '../db/database';
+import {
+  DEFAULT_ABANDONED_GAME_MAX_IDLE_MS,
+  DEFAULT_MATCH_RETENTION_MS,
+  DEFAULT_MAX_DB_SIZE_BYTES,
+  DEFAULT_SESSION_TTL_MS,
+  DEFAULT_STALE_ROOM_MAX_IDLE_MS,
+  type MatchPlayerRow,
+  type SeasonsDatabase,
+  type StorageMaintenanceReport,
+} from '../db/database';
 import type { WsConnection } from '../ws/wsTransport';
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const SESSION_TTL_MS = 30 * 24 * 3600 * 1000;
 const RING_BUFFER_LIMIT = 120;
 const MAX_CHAT_HISTORY = 50;
 const MAX_UNDO_STACK = 20;
+
+function deriveDefaultNicknameFromEmail(email: string): string {
+  const localPart = email.split('@')[0]?.trim() || '旅行法师';
+  return localPart.slice(0, 24);
+}
 
 interface VersionedEventBatch {
   fromVersion: number;
@@ -105,6 +120,7 @@ interface ClientSessionContext {
   authenticated: boolean;
   playerId: string | null;
   nickname: string;
+  accountId: string | null;
   sessionToken: string | null;
   roomId: string | null;
   latencyMs: number | null;
@@ -116,10 +132,15 @@ interface ClientSessionContext {
 export interface RoomManagerOptions {
   db: SeasonsDatabase;
   sessionSecret?: string;
+  /** 统一登录持久化有效期（同时控制游客无状态 Token 与轻账号 sessions 表过期时间，默认 2 天） */
+  sessionTtlMs?: number;
   disconnectGraceMs?: number;
   clockTickIntervalMs?: number;
   staleRoomCleanupIntervalMs?: number;
   staleRoomMaxIdleMs?: number;
+  abandonedGameMaxIdleMs?: number;
+  matchRetentionMs?: number;
+  maxDbSizeBytes?: number;
   /** 可关闭自动定时器和 Bot 延迟便于单元测试确定性控制 */
   disableBackgroundTimers?: boolean;
   /** 可选覆盖单连接指令频控（默认突发 15、恢复 10/s） */
@@ -129,8 +150,12 @@ export interface RoomManagerOptions {
 export class RoomManager {
   private readonly db: SeasonsDatabase;
   private readonly sessionSecret: string;
+  private readonly sessionTtlMs: number;
   private readonly disconnectGraceMs: number;
   private readonly staleRoomMaxIdleMs: number;
+  private readonly abandonedGameMaxIdleMs: number;
+  private readonly matchRetentionMs: number;
+  private readonly maxDbSizeBytes: number;
   private readonly commandRateLimit: { capacity: number; refillPerSec: number };
 
   private readonly roomsById = new Map<string, ActiveRoomRuntime>();
@@ -145,10 +170,16 @@ export class RoomManager {
   constructor(options: RoomManagerOptions) {
     this.db = options.db;
     this.sessionSecret = options.sessionSecret ?? 'seasons-dev-secret-change-in-prod';
+    this.sessionTtlMs = options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
     this.disconnectGraceMs = options.disconnectGraceMs ?? 90_000;
-    this.staleRoomMaxIdleMs = options.staleRoomMaxIdleMs ?? 24 * 3600 * 1000;
+    this.staleRoomMaxIdleMs = options.staleRoomMaxIdleMs ?? DEFAULT_STALE_ROOM_MAX_IDLE_MS;
+    this.abandonedGameMaxIdleMs =
+      options.abandonedGameMaxIdleMs ?? DEFAULT_ABANDONED_GAME_MAX_IDLE_MS;
+    this.matchRetentionMs = options.matchRetentionMs ?? DEFAULT_MATCH_RETENTION_MS;
+    this.maxDbSizeBytes = options.maxDbSizeBytes ?? DEFAULT_MAX_DB_SIZE_BYTES;
     this.commandRateLimit = options.commandRateLimit ?? { capacity: 15, refillPerSec: 10 };
 
+    this.runStorageMaintenance();
     this.restoreFromDatabase();
 
     if (!options.disableBackgroundTimers) {
@@ -318,6 +349,7 @@ export class RoomManager {
         status,
         roomCode: room && room.status !== 'CLOSED' ? room.roomCode : null,
         roomName: room && room.status !== 'CLOSED' ? room.roomName : null,
+        isAccount: ctx.accountId !== null,
         ...(ctx.latencyMs !== null ? { latencyMs: ctx.latencyMs } : {}),
       });
     }
@@ -338,24 +370,52 @@ export class RoomManager {
       rooms,
       players,
       lobbyChat: this.lobbyChat.slice(-MAX_CHAT_HISTORY),
+      leaderboard: this.getLeaderboard(20),
       serverTs: Date.now(),
     };
   }
 
-  cleanupStaleRooms(nowMs = Date.now()): number {
-    const removedDb = this.db.cleanupStaleRooms(this.staleRoomMaxIdleMs, nowMs);
+  getLeaderboard(limit = 20): LeaderboardEntry[] {
+    const records = this.db.getLeaderboard(limit);
+    return records.map((rec, idx) => {
+      const active = this.activeConnByUserId.get(rec.playerId);
+      return {
+        rank: idx + 1,
+        ...rec,
+        online: Boolean(active && active.authenticated && active.conn.isOpen),
+      };
+    });
+  }
+
+  runStorageMaintenance(nowMs = Date.now()): StorageMaintenanceReport {
+    const report = this.db.runStorageMaintenance({
+      staleRoomMaxIdleMs: this.staleRoomMaxIdleMs,
+      abandonedGameMaxIdleMs: this.abandonedGameMaxIdleMs,
+      matchRetentionMs: this.matchRetentionMs,
+      maxDbSizeBytes: this.maxDbSizeBytes,
+      nowMs,
+    });
+
+    const abandonedSet = new Set(report.removedAbandonedRoomIds);
     for (const [roomId, room] of this.roomsById.entries()) {
       const anyOnline = room.seats.some((s) => !s.isBot && s.online);
       if (
-        !anyOnline &&
-        (room.status === 'WAITING' || room.status === 'CLOSED' || room.status === 'FINISHED') &&
-        nowMs - room.updatedAt > this.staleRoomMaxIdleMs
+        abandonedSet.has(roomId) ||
+        (!anyOnline &&
+          (room.status === 'WAITING' || room.status === 'CLOSED' || room.status === 'FINISHED') &&
+          nowMs - room.updatedAt > this.staleRoomMaxIdleMs)
       ) {
         this.roomsById.delete(roomId);
         this.roomIdByCode.delete(room.roomCode);
       }
     }
-    return removedDb;
+
+    return report;
+  }
+
+  cleanupStaleRooms(nowMs = Date.now()): number {
+    const report = this.runStorageMaintenance(nowMs);
+    return report.removedStaleRooms + report.removedAbandonedRoomIds.length;
   }
 
   /**
@@ -367,6 +427,7 @@ export class RoomManager {
       authenticated: false,
       playerId: null,
       nickname: 'Guest',
+      accountId: null,
       sessionToken: null,
       roomId: null,
       latencyMs: null,
@@ -616,45 +677,352 @@ export class RoomManager {
     }
   }
 
-  private handleAuthHello(
-    ctx: ClientSessionContext,
-    payload: { sessionToken?: string; nickname: string },
-  ): void {
-    let playerId: string | null = null;
-    let sessionToken: string | null = null;
-    let activeRoomId: string | null = null;
+  private findActiveRoomForUser(
+    userId: string,
+    preferredRoomId?: string | null,
+  ): ActiveRoomRuntime | null {
+    if (preferredRoomId) {
+      const preferred = this.roomsById.get(preferredRoomId);
+      if (
+        preferred &&
+        preferred.status !== 'CLOSED' &&
+        (preferred.seats.some((s) => s.playerId === userId) ||
+          preferred.spectators.some((s) => s.playerId === userId))
+      ) {
+        return preferred;
+      }
+    }
 
-    if (payload.sessionToken) {
-      const verified = verifySessionToken(payload.sessionToken, this.sessionSecret);
-      if (verified) {
-        const storedSession = this.db.getSession(payload.sessionToken);
-        if (storedSession && storedSession.expires_at > Date.now() && storedSession.user_id === verified.userId) {
-          playerId = verified.userId;
-          sessionToken = payload.sessionToken;
-          activeRoomId = storedSession.active_room_id;
+    let bestSeated: ActiveRoomRuntime | null = null;
+    let bestSeatedPriority = -1;
+    let bestSpectating: ActiveRoomRuntime | null = null;
+
+    for (const room of this.roomsById.values()) {
+      if (room.status === 'CLOSED') continue;
+      if (room.seats.some((s) => s.playerId === userId)) {
+        const priority =
+          room.status === 'IN_GAME' || room.status === 'PAUSED' || room.status === 'STARTING'
+            ? 2
+            : room.status === 'WAITING'
+              ? 1
+              : 0;
+        if (
+          priority > bestSeatedPriority ||
+          (priority === bestSeatedPriority && (!bestSeated || room.updatedAt > bestSeated.updatedAt))
+        ) {
+          bestSeated = room;
+          bestSeatedPriority = priority;
+        }
+      } else if (room.spectators.some((s) => s.playerId === userId)) {
+        if (!bestSpectating || room.updatedAt > bestSpectating.updatedAt) {
+          bestSpectating = room;
         }
       }
     }
 
-    if (!playerId || !sessionToken) {
-      playerId = `usr_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-      sessionToken = signSessionToken(playerId, this.sessionSecret);
+    return bestSeated ?? bestSpectating;
+  }
+
+  private detachConnectionIdentity(ctx: ClientSessionContext): void {
+    if (!ctx.playerId) return;
+    const oldPlayerId = ctx.playerId;
+    const current = this.activeConnByUserId.get(oldPlayerId);
+    if (current === ctx) {
+      this.activeConnByUserId.delete(oldPlayerId);
     }
 
-    this.db.upsertUser({
-      id: playerId,
-      username: payload.nickname,
-    });
-    this.db.saveSession({
-      token: sessionToken,
-      user_id: playerId,
-      active_room_id: activeRoomId,
-      expires_at: Date.now() + SESSION_TTL_MS,
-    });
+    if (ctx.roomId) {
+      const oldRoom = this.roomsById.get(ctx.roomId);
+      ctx.roomId = null;
+      if (oldRoom) {
+        const seat = oldRoom.seats.find((s) => s.playerId === oldPlayerId);
+        if (seat) {
+          seat.online = false;
+          seat.latencyMs = undefined;
+          if (oldRoom.status === 'IN_GAME' || oldRoom.status === 'PAUSED') {
+            const deadline = Date.now() + this.disconnectGraceMs;
+            seat.reconnectDeadlineTs = deadline;
+            oldRoom.status = 'PAUSED';
+            this.persistRoom(oldRoom);
+            this.broadcastToRoom(oldRoom, {
+              type: 'PLAYER_PRESENCE',
+              payload: {
+                playerId: oldPlayerId,
+                online: false,
+                reconnectDeadlineTs: deadline,
+              },
+            });
+          } else {
+            this.persistRoom(oldRoom);
+            this.broadcastToRoom(oldRoom, {
+              type: 'PLAYER_PRESENCE',
+              payload: { playerId: oldPlayerId, online: false },
+            });
+          }
+          this.broadcastRoomUpdated(oldRoom);
+        } else {
+          const spec = oldRoom.spectators.find((s) => s.playerId === oldPlayerId);
+          if (spec) {
+            spec.online = false;
+            this.broadcastRoomUpdated(oldRoom);
+          }
+        }
+      }
+    }
+  }
 
-    // 若同 userId 已有旧连接，替换为新连接
+  private handleAuthHello(
+    ctx: ClientSessionContext,
+    payload: Extract<ClientMessage, { type: 'AUTH_HELLO' }>['payload'],
+  ): void {
+    const explicitAuthMode = payload.authMode;
+    const authMode = explicitAuthMode ?? 'guest';
+    let playerId: string | null = null;
+    let sessionToken: string | null = null;
+    let preferredRoomId: string | null = null;
+    let accountId: string | null = null;
+    let resolvedNickname = payload.nickname?.trim() || '旅行法师';
+    let sameSessionReconnect = false;
+
+    // 校验携带的 sessionToken：
+    // - 游客 Token（guest: true）纯无状态 HMAC 验签 + 有效期检查，零数据库读写；
+    // - 轻账号 Token 走 HMAC 验签 + sessions 表校验。
+    let verifiedAccountTokenUserId: string | null = null;
+    let verifiedAccountTokenRoomId: string | null = null;
+    let verifiedStatelessGuestId: string | null = null;
+    if (payload.sessionToken) {
+      const verified = verifySessionToken(payload.sessionToken, this.sessionSecret);
+      if (verified) {
+        if (verified.guest === true) {
+          if (Date.now() - verified.issuedAt < this.sessionTtlMs) {
+            verifiedStatelessGuestId = verified.userId;
+          }
+        } else {
+          const storedSession = this.db.getSession(payload.sessionToken);
+          if (
+            storedSession &&
+            storedSession.expires_at > Date.now() &&
+            storedSession.user_id === verified.userId
+          ) {
+            verifiedAccountTokenUserId = verified.userId;
+            verifiedAccountTokenRoomId = storedSession.active_room_id;
+          }
+        }
+      }
+    }
+
+    if (authMode === 'register') {
+      if (!isValidLightAccountEmail(payload.accountId)) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: {
+            errorCode: 'INVALID_ACCOUNT_ID',
+            message: '轻账号须为有效的邮箱格式（例如 name@example.com）',
+          },
+        });
+        return;
+      }
+      const cleanAccountId = payload.accountId.trim();
+      const existing = this.db.getUserByAccountId(cleanAccountId);
+      if (existing) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: {
+            errorCode: 'ACCOUNT_ALREADY_EXISTS',
+            message: `邮箱「${cleanAccountId}」已被注册，请直接登录或更换其他邮箱`,
+          },
+        });
+        return;
+      }
+
+      resolvedNickname =
+        payload.nickname?.trim() ||
+        (ctx.authenticated ? ctx.nickname : '') ||
+        deriveDefaultNicknameFromEmail(cleanAccountId);
+
+      // 若当前作为游客正在房间/牌局内，原位保留 playerId 并首次落库为轻账号，避免丢失当前座位；
+      // 否则分配标准 usr_xxx 轻账号 ID（不污染原无状态游客身份）
+      if (ctx.authenticated && ctx.playerId && ctx.accountId === null && ctx.roomId) {
+        playerId = ctx.playerId;
+        preferredRoomId = ctx.roomId;
+      } else {
+        if (ctx.authenticated && ctx.playerId) {
+          this.detachConnectionIdentity(ctx);
+        }
+        playerId = `usr_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+      }
+      sessionToken = signSessionToken(playerId, this.sessionSecret, { isGuest: false });
+      accountId = cleanAccountId;
+      this.db.upsertUser({
+        id: playerId,
+        username: resolvedNickname,
+        accountId: cleanAccountId,
+      });
+    } else if (authMode === 'login') {
+      if (!isValidLightAccountEmail(payload.accountId)) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: {
+            errorCode: 'INVALID_ACCOUNT_ID',
+            message: '请输入有效的邮箱格式轻账号（例如 name@example.com）',
+          },
+        });
+        return;
+      }
+      const cleanAccountId = payload.accountId.trim();
+      const targetUser = this.db.getUserByAccountId(cleanAccountId);
+      if (!targetUser) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: {
+            errorCode: 'ACCOUNT_NOT_FOUND',
+            message: `未找到邮箱轻账号「${cleanAccountId}」，请检查拼写或先注册`,
+          },
+        });
+        return;
+      }
+
+      sameSessionReconnect = Boolean(
+        payload.sessionToken &&
+          verifiedAccountTokenUserId &&
+          verifiedAccountTokenUserId === targetUser.id,
+      );
+
+      // 小保护：若该轻账号当前已在其他窗口/设备在线且非同一 session 自动重连，需二次确认接管
+      const prevOnline = this.activeConnByUserId.get(targetUser.id);
+      if (
+        prevOnline &&
+        prevOnline !== ctx &&
+        prevOnline.conn.isOpen &&
+        !sameSessionReconnect &&
+        !payload.forceTakeover
+      ) {
+        const prevRoom = this.findActiveRoomForUser(targetUser.id, prevOnline.roomId);
+        const inGame = Boolean(
+          prevRoom &&
+            (prevRoom.status === 'IN_GAME' ||
+              prevRoom.status === 'PAUSED' ||
+              prevRoom.status === 'STARTING'),
+        );
+        this.send(ctx, {
+          type: 'AUTH_TAKEOVER_REQUIRED',
+          payload: {
+            accountId: targetUser.account_id ?? cleanAccountId,
+            nickname: targetUser.username,
+            inRoom: Boolean(prevRoom),
+            inGame,
+            roomCode: prevRoom?.roomCode ?? null,
+            message: inGame
+              ? `轻账号「${targetUser.account_id ?? cleanAccountId}」(${targetUser.username}) 当前正在对局中（房号 #${prevRoom!.roomCode}）。确认接管将断开原设备并直接回到该对局。`
+              : prevRoom
+                ? `轻账号「${targetUser.account_id ?? cleanAccountId}」(${targetUser.username}) 当前已在房间 #${prevRoom.roomCode} 中在线。确认接管将断开原设备连接。`
+                : `轻账号「${targetUser.account_id ?? cleanAccountId}」(${targetUser.username}) 当前已在其他设备/窗口在线。确认接管将断开原设备连接。`,
+          },
+        });
+        return;
+      }
+
+      if (ctx.authenticated && ctx.playerId && ctx.playerId !== targetUser.id) {
+        this.detachConnectionIdentity(ctx);
+      }
+
+      playerId = targetUser.id;
+      accountId = targetUser.account_id;
+      resolvedNickname =
+        targetUser.username ||
+        payload.nickname?.trim() ||
+        deriveDefaultNicknameFromEmail(cleanAccountId);
+      sessionToken =
+        sameSessionReconnect && payload.sessionToken
+          ? payload.sessionToken
+          : signSessionToken(playerId, this.sessionSecret, { isGuest: false });
+      preferredRoomId = sameSessionReconnect ? verifiedAccountTokenRoomId : null;
+    } else {
+      // 游客模式（纯无状态 HMAC 鉴权，零 SQLite 写入；同时兼容未指定 authMode 时的轻账号 Token 自动重连）
+      if (verifiedStatelessGuestId && payload.sessionToken) {
+        const upgradedAccount = this.db.getUser(verifiedStatelessGuestId);
+        if (upgradedAccount && upgradedAccount.account_id !== null) {
+          // 该 ID 已在房间内原位升级为轻账号：仅在隐式重连时续连轻账号，显式切回游客则发放新游客 ID
+          if (explicitAuthMode !== 'guest') {
+            if (ctx.authenticated && ctx.playerId && ctx.playerId !== upgradedAccount.id) {
+              this.detachConnectionIdentity(ctx);
+            }
+            playerId = upgradedAccount.id;
+            accountId = upgradedAccount.account_id;
+            resolvedNickname = upgradedAccount.username || payload.nickname?.trim() || '旅行法师';
+            sessionToken = signSessionToken(playerId, this.sessionSecret, { isGuest: false });
+            sameSessionReconnect = true;
+          }
+        } else {
+          if (ctx.authenticated && ctx.playerId && ctx.playerId !== verifiedStatelessGuestId) {
+            this.detachConnectionIdentity(ctx);
+          }
+          playerId = verifiedStatelessGuestId;
+          accountId = null;
+          // 滑动续期无状态游客 Token（零数据库写入）
+          sessionToken = signSessionToken(playerId, this.sessionSecret, { isGuest: true });
+          resolvedNickname = payload.nickname?.trim() || '旅行法师';
+          sameSessionReconnect = true;
+        }
+      } else if (verifiedAccountTokenUserId && payload.sessionToken) {
+        const storedUser = this.db.getUser(verifiedAccountTokenUserId);
+        if (storedUser) {
+          if (storedUser.account_id !== null && explicitAuthMode !== 'guest') {
+            if (ctx.authenticated && ctx.playerId && ctx.playerId !== storedUser.id) {
+              this.detachConnectionIdentity(ctx);
+            }
+            playerId = storedUser.id;
+            sessionToken = payload.sessionToken;
+            preferredRoomId = verifiedAccountTokenRoomId;
+            accountId = storedUser.account_id;
+            resolvedNickname = storedUser.username || payload.nickname?.trim() || '旅行法师';
+            sameSessionReconnect = true;
+          } else if (storedUser.account_id === null) {
+            // 兼容老版本曾落库的游客 Token，平滑切换为无状态游客 Token
+            if (ctx.authenticated && ctx.playerId && ctx.playerId !== storedUser.id) {
+              this.detachConnectionIdentity(ctx);
+            }
+            playerId = storedUser.id;
+            accountId = null;
+            preferredRoomId = verifiedAccountTokenRoomId;
+            sessionToken = signSessionToken(playerId, this.sessionSecret, { isGuest: true });
+            resolvedNickname = payload.nickname?.trim() || storedUser.username || '旅行法师';
+            sameSessionReconnect = true;
+          }
+        }
+      }
+
+      if (!playerId || !sessionToken) {
+        if (ctx.authenticated && ctx.playerId) {
+          this.detachConnectionIdentity(ctx);
+        }
+        playerId = `gst_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+        sessionToken = signSessionToken(playerId, this.sessionSecret, { isGuest: true });
+        accountId = null;
+        resolvedNickname = payload.nickname?.trim() || '旅行法师';
+      }
+    }
+
+    // 仅注册轻账号持久化至 users 表；游客零写入 users/sessions 表，防止游客刷爆数据库
+    const isRegisteredAccount = accountId !== null;
+    if (isRegisteredAccount) {
+      this.db.upsertUser({
+        id: playerId,
+        username: resolvedNickname,
+        accountId,
+      });
+    }
+
+    // 若同 userId 已有旧连接，礼貌通知并替换为新连接
     const prev = this.activeConnByUserId.get(playerId);
     if (prev && prev !== ctx) {
+      this.send(prev, {
+        type: 'ERROR',
+        payload: {
+          errorCode: 'SESSION_REPLACED',
+          message: '该账号已在其他设备或窗口登录，当前连接已下线',
+        },
+      });
       prev.authenticated = false;
       prev.roomId = null;
       prev.conn.close(4000, 'Replaced by newer session connection');
@@ -662,47 +1030,54 @@ export class RoomManager {
 
     ctx.authenticated = true;
     ctx.playerId = playerId;
-    ctx.nickname = payload.nickname;
+    ctx.nickname = resolvedNickname;
+    ctx.accountId = accountId;
     ctx.sessionToken = sessionToken;
+    ctx.roomId = null;
     this.activeConnByUserId.set(playerId, ctx);
 
-    // 检查是否可自动恢复到原房间（包括服务端重启后从 SQLite 恢复的房间）
+    // 按 userId 反查活跃房间（游客与轻账号均支持服务端重启恢复、换页/断线自动回房）
     let activeRoomCode: string | undefined;
-    if (activeRoomId) {
-      const room = this.roomsById.get(activeRoomId);
-      if (room && room.status !== 'CLOSED') {
-        const seat = room.seats.find((s) => s.playerId === playerId);
-        const spec = room.spectators.find((s) => s.playerId === playerId);
-        if (seat || spec) {
-          ctx.roomId = room.roomId;
-          activeRoomCode = room.roomCode;
-          if (seat) {
-            seat.online = true;
-            seat.nickname = payload.nickname;
-            seat.reconnectDeadlineTs = undefined;
-            if (room.status === 'PAUSED' && this.areAllHumanSeatsOnline(room)) {
-              room.status = 'IN_GAME';
-            }
+    const recoveredRoom = this.findActiveRoomForUser(playerId, preferredRoomId);
+    if (recoveredRoom) {
+      const seat = recoveredRoom.seats.find((s) => s.playerId === playerId);
+      const spec = recoveredRoom.spectators.find((s) => s.playerId === playerId);
+      if (seat || spec) {
+        ctx.roomId = recoveredRoom.roomId;
+        activeRoomCode = recoveredRoom.roomCode;
+        if (seat) {
+          seat.online = true;
+          seat.nickname = resolvedNickname;
+          seat.reconnectDeadlineTs = undefined;
+          if (recoveredRoom.status === 'PAUSED' && this.areAllHumanSeatsOnline(recoveredRoom)) {
+            recoveredRoom.status = 'IN_GAME';
           }
-          if (spec) {
-            spec.online = true;
-            spec.nickname = payload.nickname;
-          }
-          this.persistRoom(room);
-        } else {
-          this.db.updateSessionActiveRoom(playerId, null);
         }
-      } else {
-        this.db.updateSessionActiveRoom(playerId, null);
+        if (spec) {
+          spec.online = true;
+          spec.nickname = resolvedNickname;
+        }
+        this.persistRoom(recoveredRoom);
       }
+    }
+
+    if (isRegisteredAccount) {
+      this.db.replaceUserSession({
+        token: sessionToken,
+        user_id: playerId,
+        active_room_id: ctx.roomId,
+        expires_at: Date.now() + this.sessionTtlMs,
+      });
     }
 
     this.send(ctx, {
       type: 'AUTH_WELCOME',
       payload: {
         playerId,
-        nickname: payload.nickname,
+        nickname: resolvedNickname,
         sessionToken,
+        authMode: isRegisteredAccount ? 'account' : 'guest',
+        accountId,
         ...(activeRoomCode ? { activeRoomCode } : {}),
       },
     });
@@ -729,7 +1104,9 @@ export class RoomManager {
     const clean = nickname.trim().slice(0, 24);
     if (!clean || !ctx.playerId || !ctx.sessionToken) return;
     ctx.nickname = clean;
-    this.db.upsertUser({ id: ctx.playerId, username: clean });
+    if (ctx.accountId !== null) {
+      this.db.upsertUser({ id: ctx.playerId, username: clean });
+    }
 
     if (ctx.roomId) {
       const room = this.roomsById.get(ctx.roomId);
@@ -758,6 +1135,8 @@ export class RoomManager {
         playerId: ctx.playerId,
         nickname: clean,
         sessionToken: ctx.sessionToken,
+        authMode: ctx.accountId ? 'account' : 'guest',
+        accountId: ctx.accountId,
       },
     });
     this.broadcastLobbySnapshot();
@@ -899,7 +1278,9 @@ export class RoomManager {
     this.roomsById.set(roomId, room);
     this.roomIdByCode.set(roomCode, roomId);
     ctx.roomId = roomId;
-    this.db.updateSessionActiveRoom(ctx.playerId!, roomId);
+    if (ctx.accountId !== null) {
+      this.db.updateSessionActiveRoom(ctx.playerId!, roomId);
+    }
     this.persistRoom(room);
 
     this.broadcastRoomUpdated(room);
@@ -985,7 +1366,9 @@ export class RoomManager {
     }
 
     ctx.roomId = room.roomId;
-    this.db.updateSessionActiveRoom(playerId, room.roomId);
+    if (ctx.accountId !== null) {
+      this.db.updateSessionActiveRoom(playerId, room.roomId);
+    }
     this.persistRoom(room);
 
     this.broadcastToRoom(room, {
@@ -1009,13 +1392,20 @@ export class RoomManager {
     const room = this.roomsById.get(ctx.roomId);
     const playerId = ctx.playerId;
     ctx.roomId = null;
-    this.db.updateSessionActiveRoom(playerId, null);
 
-    if (!room) return;
+    if (!room) {
+      if (ctx.accountId !== null) {
+        this.db.updateSessionActiveRoom(playerId, null);
+      }
+      return;
+    }
 
     // 观战者随时可直接离开
     const specIdx = room.spectators.findIndex((s) => s.playerId === playerId);
     if (specIdx !== -1) {
+      if (ctx.accountId !== null) {
+        this.db.updateSessionActiveRoom(playerId, null);
+      }
       room.spectators.splice(specIdx, 1);
       this.persistRoom(room);
       this.broadcastRoomUpdated(room);
@@ -1023,7 +1413,7 @@ export class RoomManager {
       return;
     }
 
-    // 对局进行中离开视作掉线保护（不可直接删除座位破坏对局状态）
+    // 对局进行中离开视作掉线保护（保留座位与 active_room_id，方便重连/刷新直接回到对局）
     if (room.status === 'IN_GAME' || room.status === 'PAUSED') {
       const seat = room.seats.find((s) => s.playerId === playerId);
       if (seat) {
@@ -1043,6 +1433,10 @@ export class RoomManager {
       }
       this.broadcastLobbySnapshot();
       return;
+    }
+
+    if (ctx.accountId !== null) {
+      this.db.updateSessionActiveRoom(playerId, null);
     }
 
     // WAITING / FINISHED 阶段移除座位；若无真人则关闭房间

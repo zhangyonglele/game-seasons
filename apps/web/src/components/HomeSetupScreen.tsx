@@ -8,6 +8,7 @@ import {
   Swords,
 } from 'lucide-react';
 import { Suspense, lazy, useState } from 'react';
+import { readSavedOnlineSessionHint } from '../adapters/WebSocketAdapter';
 import { ELEMENT_LABELS } from '../data/cardTexts';
 import { useGameStore } from '../store/gameStore';
 import { ElementIcon } from './ElementIcon';
@@ -25,11 +26,19 @@ export function HomeSetupScreen() {
   const [localModalOpen, setLocalModalOpen] = useState(false);
   const [selectedDifficulty, setSelectedDifficulty] = useState<GameDifficulty>('ARCHMAGE');
   const [inspectingTokenElement, setInspectingTokenElement] = useState<ElementType | null>(null);
+  const savedOnlineHint = readSavedOnlineSessionHint();
 
   const openLocalSetup = (difficulty: GameDifficulty = 'ARCHMAGE') => {
     setSelectedDifficulty(difficulty);
     setLocalModalOpen(true);
   };
+
+  const onlineSubtitle =
+    savedOnlineHint.authMode === 'account' && savedOnlineHint.accountId
+      ? `已记住轻账号（${savedOnlineHint.nickname || savedOnlineHint.accountId}）· 排行榜与跨设备续玩`
+      : savedOnlineHint.hasSavedToken
+        ? '已保留游客重连凭证 · 排行榜、轻账号与观战'
+        : '跨设备权威联机 · 轻账号、排行榜与断线重连';
 
   const menuItems = [
     {
@@ -45,7 +54,7 @@ export function HomeSetupScreen() {
     {
       id: 'online',
       title: '多人联机大厅',
-      subtitle: '跨设备权威联机 · 公开房间与观战',
+      subtitle: onlineSubtitle,
       icon: Globe,
       primary: false,
       accentText: 'text-sky-300',
