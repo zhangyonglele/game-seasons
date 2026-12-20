@@ -16,6 +16,7 @@ import {
   type ClientMessage,
   type RoomPublicSnapshot,
   type ServerMessage,
+  type UndoStateSummary,
 } from '@seasons/protocol';
 import { createSeasonsServer, type SeasonsServerInstance } from '../server';
 import { attachWebSocketServer, type WsConnection } from '../ws/wsTransport';
@@ -97,6 +98,7 @@ function getLatestProjectedView(ws: MockWsConnection): {
   stateVersion: number;
   view: ProjectedGameState;
   canUndo?: boolean;
+  undoState?: UndoStateSummary;
 } {
   for (let i = ws.sentMessages.length - 1; i >= 0; i--) {
     const m = ws.sentMessages[i]!;
@@ -105,6 +107,7 @@ function getLatestProjectedView(ws: MockWsConnection): {
         stateVersion: m.payload.stateVersion,
         view: m.payload.view as unknown as ProjectedGameState,
         canUndo: m.payload.canUndo,
+        undoState: m.payload.undoState,
       };
     }
   }
@@ -419,7 +422,7 @@ describe('M5 Authoritative Multiplayer Server, Fog of War, Clocks, Undo & SQLite
     expect(tick1.payload.playerClocks[activeId]).toBe(295);
     expect(tick1.payload.playerClocks[otherId]).toBe(300);
 
-    // 信息熵安全 Undo：执行纯确定性奖励行动（提升召唤等级），应可安全撤销
+    // 默认开房未开启悔棋（allowUndo: false）：执行操作后不可悔棋，主动发 GAME_UNDO_REQUEST 返回 UNDO_DISABLED
     const gaugeBefore = turnSnap.view.players.find((p) => p.id === activeId)!.summoningGauge;
     actor.ws.emitClientMessage({
       type: 'GAME_COMMAND',
@@ -431,19 +434,17 @@ describe('M5 Authoritative Multiplayer Server, Fog of War, Clocks, Undo & SQLite
     });
     expect(actor.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
     const afterBonus = getLatestProjectedView(actor.ws);
-    expect(afterBonus.canUndo).toBe(true);
+    expect(afterBonus.canUndo).toBe(false);
+    expect(afterBonus.undoState?.enabled).toBe(false);
     expect(afterBonus.view.players.find((p) => p.id === activeId)!.summoningGauge).toBe(
       gaugeBefore + 1,
     );
 
-    // 发送 GAME_UNDO_REQUEST 回滚
     actor.ws.emitClientMessage({
       type: 'GAME_UNDO_REQUEST',
       payload: {},
     });
-    const afterUndo = getLatestProjectedView(actor.ws);
-    expect(afterUndo.view.players.find((p) => p.id === activeId)!.summoningGauge).toBe(gaugeBefore);
-    expect(afterUndo.canUndo).toBe(false);
+    expect(actor.ws.lastMessageOfType('ERROR')?.payload.errorCode).toBe('UNDO_DISABLED');
 
     // 验证棋钟在跨玩家中断时自动暂停回合玩家并转扣栈顶 targetPlayerId
     const { state: baseState } = createInitialGameState({
@@ -1563,5 +1564,677 @@ describe('M5 Authoritative Multiplayer Server, Fog of War, Clocks, Undo & SQLite
       payload: { roomCode: created.roomCode, abandon: true },
     });
     expect(server.roomManager.getRoomPublicSnapshotByCode(created.roomCode)).toBeNull();
+  });
+
+  it('supports room-level allowUndo with negotiated approval, 1-per-player quota, anti-griefing cooldown/cap, clock fairness, log retention, and solo-bot immediate undo', () => {
+    const server = createSeasonsServer({
+      dbPath: ':memory:',
+      disableBackgroundTimers: true,
+      undoCooldownMs: 5_000,
+      commandRateLimit: { capacity: 100, refillPerSec: 100 },
+    });
+    activeServers.push(server);
+    const p1 = connectMockClient(server, 'u1', '法师甲');
+    const p2 = connectMockClient(server, 'u2', '法师乙');
+    const spec = connectMockClient(server, 'u_spec', '观战者');
+
+    p1.ws.emitClientMessage({
+      type: 'ROOM_CREATE',
+      payload: {
+        config: createDefaultGameConfig({
+          playerCount: 2,
+          difficulty: 'APPRENTICE',
+          allowUndo: false,
+          seed: 777,
+        }),
+        turnClockInitialSec: 300,
+        turnClockIncrementSec: 15,
+      },
+    });
+    const roomSnap = p1.ws.lastMessageOfType('ROOM_UPDATED')!.payload
+      .room as unknown as RoomPublicSnapshot;
+    p2.ws.emitClientMessage({ type: 'ROOM_JOIN', payload: { roomCode: roomSnap.roomCode } });
+    spec.ws.emitClientMessage({
+      type: 'ROOM_JOIN',
+      payload: { roomCode: roomSnap.roomCode, asSpectator: true },
+    });
+    p2.ws.emitClientMessage({ type: 'ROOM_READY', payload: { ready: true } });
+
+    // M7: 房主开启 allowUndo 时，应重置非房主真人席位的准备状态
+    p1.ws.emitClientMessage({
+      type: 'ROOM_UPDATE_CONFIG',
+      payload: {
+        config: createDefaultGameConfig({
+          ...roomSnap.config,
+          allowUndo: true,
+        }),
+      },
+    });
+    const updatedRoom = p1.ws.lastMessageOfType('ROOM_UPDATED')!.payload
+      .room as unknown as RoomPublicSnapshot;
+    expect(updatedRoom.config.allowUndo).toBe(true);
+    expect(updatedRoom.seats.find((s) => s.playerId === p2.playerId)!.ready).toBe(false);
+
+    p2.ws.emitClientMessage({ type: 'ROOM_READY', payload: { ready: true } });
+    p1.ws.emitClientMessage({ type: 'ROOM_START_GAME', payload: {} });
+
+    const clients = new Map([
+      [p1.playerId, p1],
+      [p2.playerId, p2],
+    ]);
+    const seqByPlayer: Record<string, number> = { [p1.playerId]: 1, [p2.playerId]: 1 };
+
+    // 1. 选骰阶段（非安全操作）也支持协商悔棋；观战者不能发起
+    const initSnap = getLatestProjectedView(p1.ws);
+    expect(initSnap.undoState?.enabled).toBe(true);
+    expect(initSnap.undoState?.remainingByPlayer[p1.playerId]).toBe(1);
+    expect(initSnap.undoState?.remainingByPlayer[p2.playerId]).toBe(1);
+    expect(initSnap.canUndo).toBe(false);
+
+    const firstId = initSnap.view.players[initSnap.view.activePlayerIndex]!.id;
+    const secondId = firstId === p1.playerId ? p2.playerId : p1.playerId;
+    const firstClient = clients.get(firstId)!;
+    const secondClient = clients.get(secondId)!;
+
+    const firstDie = initSnap.view.board.currentRoundDice[0]!;
+    firstClient.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: seqByPlayer[firstId]!++,
+        expectedVersion: initSnap.stateVersion,
+        command: { playerId: firstId, type: 'PICK_DIE', dieId: firstDie.id },
+      },
+    });
+    expect(firstClient.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+    const firstAfterPick = getLatestProjectedView(firstClient.ws);
+    expect(firstAfterPick.canUndo).toBe(true);
+    expect(firstAfterPick.undoState?.previewAction).toEqual({
+      actionSummary: '选择季节骰',
+      includesBotActions: false,
+    });
+    const secondAfterPick = getLatestProjectedView(secondClient.ws);
+    expect(secondAfterPick.canUndo).toBe(false);
+    expect(secondAfterPick.undoState?.previewAction).toBeNull();
+
+    // 观战者发起悔棋应被拒绝
+    spec.ws.emitClientMessage({ type: 'GAME_UNDO_REQUEST', payload: {} });
+    expect(spec.ws.lastMessageOfType('ERROR')?.payload.errorCode).toBe('UNDO_FORBIDDEN');
+
+    // 2. 发起悔棋 -> 进入 PENDING，阻塞游戏指令、暂停棋钟、越权响应被拒
+    firstClient.ws.emitClientMessage({ type: 'GAME_UNDO_REQUEST', payload: {} });
+    const pendingMsg1 = secondClient.ws.lastMessageOfType('GAME_UNDO_STATE')!;
+    expect(pendingMsg1.payload.outcome).toBe('PENDING');
+    const req1 = pendingMsg1.payload.undoState.pendingRequest!;
+    expect(req1.requesterId).toBe(firstId);
+    expect(req1.approverIds).toEqual([secondId]);
+    expect(req1.actionSummary).toBe('选择季节骰');
+    expect(typeof req1.serverNow).toBe('number');
+
+    // 越权校验：发起者不能自己 APPROVE，对手不能 CANCEL，观战者不能 APPROVE
+    firstClient.ws.emitClientMessage({
+      type: 'GAME_UNDO_RESPOND',
+      payload: { requestId: req1.requestId, decision: 'APPROVE' },
+    });
+    expect(firstClient.ws.lastMessageOfType('ERROR')?.payload.errorCode).toBe('UNDO_FORBIDDEN');
+    secondClient.ws.emitClientMessage({
+      type: 'GAME_UNDO_RESPOND',
+      payload: { requestId: req1.requestId, decision: 'CANCEL' },
+    });
+    expect(secondClient.ws.lastMessageOfType('ERROR')?.payload.errorCode).toBe('UNDO_FORBIDDEN');
+    spec.ws.emitClientMessage({
+      type: 'GAME_UNDO_RESPOND',
+      payload: { requestId: req1.requestId, decision: 'APPROVE' },
+    });
+    expect(spec.ws.lastMessageOfType('ERROR')?.payload.errorCode).toBe('UNDO_FORBIDDEN');
+
+    // 待确认期间，对手发 GAME_COMMAND 应返回 UNDO_PENDING
+    const secondDie = getLatestProjectedView(secondClient.ws).view.board.currentRoundDice[1]!;
+    secondClient.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: seqByPlayer[secondId]!++,
+        expectedVersion: getLatestProjectedView(secondClient.ws).stateVersion,
+        command: { playerId: secondId, type: 'PICK_DIE', dieId: secondDie.id },
+      },
+    });
+    expect(secondClient.ws.lastMessageOfType('COMMAND_ACK')?.payload.errorCode).toBe('UNDO_PENDING');
+
+    // 棋钟在等待悔棋确认期间不扣秒
+    server.roomManager.tickAllClocks(10, req1.createdAt + 5_000);
+    expect(secondClient.ws.lastMessageOfType('TIMER_TICK')).toBeUndefined();
+
+    // C1: 发起者取消请求 -> 不消耗次数，但触发冷却，冷却期内立即重试被 UNDO_COOLDOWN 拦截
+    firstClient.ws.emitClientMessage({
+      type: 'GAME_UNDO_RESPOND',
+      payload: { requestId: req1.requestId, decision: 'CANCEL' },
+    });
+    const cancelledMsg = firstClient.ws.lastMessageOfType('GAME_UNDO_STATE')!;
+    expect(cancelledMsg.payload.outcome).toBe('CANCELLED');
+    expect(cancelledMsg.payload.undoState.remainingByPlayer[firstId]).toBe(1);
+    expect(cancelledMsg.payload.undoState.canRequest).toBe(false);
+
+    firstClient.ws.emitClientMessage({ type: 'GAME_UNDO_REQUEST', payload: {} });
+    expect(firstClient.ws.lastMessageOfType('ERROR')?.payload.errorCode).toBe('UNDO_COOLDOWN');
+
+    // 冷却结束后 tickAllClocks 自动恢复按钮可用，允许同一步第 2 次发起，再取消后达上限锁定
+    server.roomManager.tickAllClocks(1, Date.now() + 6_000);
+    expect(firstClient.ws.lastMessageOfType('GAME_UNDO_STATE')!.payload.undoState.canRequest).toBe(
+      true,
+    );
+
+    // 3. 第 2 次发起并触发超时 -> 不消耗次数，但该检查点锁定不可再刷
+    firstClient.ws.emitClientMessage({ type: 'GAME_UNDO_REQUEST', payload: {} });
+    const reqTimeout = firstClient.ws.lastMessageOfType('GAME_UNDO_STATE')!.payload.undoState
+      .pendingRequest!;
+    server.roomManager.tickAllClocks(1, reqTimeout.expiresAt + 100);
+    const expiredMsg = firstClient.ws.lastMessageOfType('GAME_UNDO_STATE')!;
+    expect(expiredMsg.payload.outcome).toBe('EXPIRED');
+    expect(expiredMsg.payload.undoState.pendingRequest).toBeNull();
+    expect(expiredMsg.payload.undoState.remainingByPlayer[firstId]).toBe(1);
+    expect(expiredMsg.payload.undoState.canRequest).toBe(false);
+
+    firstClient.ws.emitClientMessage({ type: 'GAME_UNDO_REQUEST', payload: {} });
+    expect(firstClient.ws.lastMessageOfType('ERROR')?.payload.errorCode).toBe(
+      'UNDO_REJECTED_ALREADY',
+    );
+
+    // 4. 对手选骰进入 PLAYER_TURN
+    secondClient.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: seqByPlayer[secondId]!++,
+        expectedVersion: getLatestProjectedView(secondClient.ws).stateVersion,
+        command: { playerId: secondId, type: 'PICK_DIE', dieId: secondDie.id },
+      },
+    });
+    expect(secondClient.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+
+    // 清空冷却（模拟过了 10 秒）
+    server.roomManager.tickAllClocks(0, Date.now() + 60_000);
+
+    const turnSnap = getLatestProjectedView(p1.ws);
+    expect(turnSnap.view.phase).toBe('PLAYER_TURN');
+    const turnActorId = turnSnap.view.players[turnSnap.view.activePlayerIndex]!.id;
+    const turnOtherId = turnActorId === p1.playerId ? p2.playerId : p1.playerId;
+    const turnActor = clients.get(turnActorId)!;
+    const turnOther = clients.get(turnOtherId)!;
+
+    // 测试拒绝：先执行一次奖励行动，发起悔棋，对手拒绝 -> 不消耗次数且该步锁定
+    turnActor.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: seqByPlayer[turnActorId]!++,
+        expectedVersion: turnSnap.stateVersion,
+        command: {
+          playerId: turnActorId,
+          type: 'USE_BONUS_ACTION',
+          bonusType: 'INCREASE_SUMMONING_GAUGE',
+        },
+      },
+    });
+    expect(turnActor.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+
+    turnActor.ws.emitClientMessage({ type: 'GAME_UNDO_REQUEST', payload: {} });
+    const reqReject = turnOther.ws.lastMessageOfType('GAME_UNDO_STATE')!.payload.undoState
+      .pendingRequest!;
+    turnOther.ws.emitClientMessage({
+      type: 'GAME_UNDO_RESPOND',
+      payload: { requestId: reqReject.requestId, decision: 'REJECT' },
+    });
+    expect(turnActor.ws.lastMessageOfType('GAME_UNDO_STATE')!.payload.outcome).toBe('REJECTED');
+    expect(
+      turnActor.ws.lastMessageOfType('GAME_UNDO_STATE')!.payload.undoState.remainingByPlayer[
+        turnActorId
+      ],
+    ).toBe(1);
+    turnActor.ws.emitClientMessage({ type: 'GAME_UNDO_REQUEST', payload: {} });
+    expect(turnActor.ws.lastMessageOfType('ERROR')?.payload.errorCode).toBe(
+      'UNDO_REJECTED_ALREADY',
+    );
+
+    // 清空冷却后执行 END_TURN（棋钟 +15s，回合交接给对手），对手思考 10s
+    server.roomManager.tickAllClocks(0, Date.now() + 120_000);
+    const clockBeforeEndTurn = turnActor.ws.lastMessageOfType('TIMER_TICK')!.payload.playerClocks;
+    const actorClockBeforeEndTurn = clockBeforeEndTurn[turnActorId]!;
+    const otherClockBeforeEndTurn = clockBeforeEndTurn[turnOtherId]!;
+
+    turnActor.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: seqByPlayer[turnActorId]!++,
+        expectedVersion: getLatestProjectedView(turnActor.ws).stateVersion,
+        command: { playerId: turnActorId, type: 'END_TURN' },
+      },
+    });
+    expect(turnActor.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+    const afterEndTurn = getLatestProjectedView(turnActor.ws);
+    expect(afterEndTurn.view.players[afterEndTurn.view.activePlayerIndex]!.id).toBe(turnOtherId);
+    expect(afterEndTurn.canUndo).toBe(true);
+
+    // 对手思考消耗 10 秒
+    server.roomManager.tickAllClocks(10, Date.now() + 130_000);
+    expect(turnOther.ws.lastMessageOfType('TIMER_TICK')!.payload.playerClocks[turnOtherId]).toBe(
+      otherClockBeforeEndTurn - 10,
+    );
+
+    // 发起悔棋撤回 END_TURN，对手同意 -> 回滚回合、还原对手耗时、撤销 +15s、保留回滚前历史事件
+    turnActor.ws.emitClientMessage({ type: 'GAME_UNDO_REQUEST', payload: {} });
+    const reqApprove = turnOther.ws.lastMessageOfType('GAME_UNDO_STATE')!.payload.undoState
+      .pendingRequest!;
+    expect(reqApprove.actionSummary).toBe('结束回合');
+
+    turnOther.ws.emitClientMessage({
+      type: 'GAME_UNDO_RESPOND',
+      payload: { requestId: reqApprove.requestId, decision: 'APPROVE' },
+    });
+
+    const approvedNotice = turnActor.ws.lastMessageOfType('GAME_UNDO_STATE')!;
+    expect(approvedNotice.payload.outcome).toBe('APPROVED');
+    expect(approvedNotice.payload.undoState.remainingByPlayer[turnActorId]).toBe(0);
+    expect(approvedNotice.payload.undoState.remainingByPlayer[turnOtherId]).toBe(1);
+
+    const afterRollback = getLatestProjectedView(turnActor.ws);
+    expect(afterRollback.view.players[afterRollback.view.activePlayerIndex]!.id).toBe(turnActorId);
+    expect(afterRollback.canUndo).toBe(false);
+
+    // H2: 回滚下发的 GAME_STATE_SNAPSHOT 应保留回滚点之前的历史事件，不清空日志
+    const rollbackSnap = turnActor.ws.lastMessageOfType('GAME_STATE_SNAPSHOT')!;
+    expect(rollbackSnap.payload.recentEvents.length).toBeGreaterThan(0);
+
+    // M1: 棋钟应撤销 +15s 且还原对手被耽误的 10s
+    const tickAfterRollback = turnActor.ws.lastMessageOfType('TIMER_TICK')!;
+    expect(tickAfterRollback.payload.playerClocks[turnActorId]).toBe(actorClockBeforeEndTurn);
+    expect(tickAfterRollback.payload.playerClocks[turnOtherId]).toBe(otherClockBeforeEndTurn);
+
+    // 再次操作（再次结束回合）后，因为本局 1 次机会已用完，不能再悔棋
+    turnActor.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: seqByPlayer[turnActorId]!++,
+        expectedVersion: afterRollback.stateVersion,
+        command: {
+          playerId: turnActorId,
+          type: 'END_TURN',
+        },
+      },
+    });
+    expect(turnActor.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+    expect(getLatestProjectedView(turnActor.ws).canUndo).toBe(false);
+    turnActor.ws.emitClientMessage({ type: 'GAME_UNDO_REQUEST', payload: {} });
+    expect(turnActor.ws.lastMessageOfType('ERROR')?.payload.errorCode).toBe(
+      'UNDO_QUOTA_EXHAUSTED',
+    );
+  });
+
+  it('requires unanimous approval in 3-player rooms and auto-approves in solo human vs bot rooms', () => {
+    const server = createSeasonsServer({
+      dbPath: ':memory:',
+      disableBackgroundTimers: true,
+    });
+    activeServers.push(server);
+
+    // Case A: 3人局需其余 2 位真人全员同意
+    const a = connectMockClient(server, 'u3_1', '甲');
+    const b = connectMockClient(server, 'u3_2', '乙');
+    const c = connectMockClient(server, 'u3_3', '丙');
+
+    a.ws.emitClientMessage({
+      type: 'ROOM_CREATE',
+      payload: {
+        config: createDefaultGameConfig({
+          playerCount: 3,
+          difficulty: 'APPRENTICE',
+          allowUndo: true,
+          seed: 333,
+        }),
+      },
+    });
+    const code3 = (a.ws.lastMessageOfType('ROOM_UPDATED')!.payload.room as unknown as RoomPublicSnapshot)
+      .roomCode;
+    b.ws.emitClientMessage({ type: 'ROOM_JOIN', payload: { roomCode: code3 } });
+    c.ws.emitClientMessage({ type: 'ROOM_JOIN', payload: { roomCode: code3 } });
+    b.ws.emitClientMessage({ type: 'ROOM_READY', payload: { ready: true } });
+    c.ws.emitClientMessage({ type: 'ROOM_READY', payload: { ready: true } });
+    a.ws.emitClientMessage({ type: 'ROOM_START_GAME', payload: {} });
+
+    const byId = new Map([
+      [a.playerId, a],
+      [b.playerId, b],
+      [c.playerId, c],
+    ]);
+    const snap3 = getLatestProjectedView(a.ws);
+    const actor3Id = snap3.view.players[snap3.view.activePlayerIndex]!.id;
+    const others3 = [a.playerId, b.playerId, c.playerId].filter((id) => id !== actor3Id);
+    const actor3 = byId.get(actor3Id)!;
+    const other3A = byId.get(others3[0]!)!;
+    const other3B = byId.get(others3[1]!)!;
+
+    actor3.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: 1,
+        expectedVersion: snap3.stateVersion,
+        command: {
+          playerId: actor3Id,
+          type: 'PICK_DIE',
+          dieId: snap3.view.board.currentRoundDice[0]!.id,
+        },
+      },
+    });
+    expect(actor3.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+
+    actor3.ws.emitClientMessage({ type: 'GAME_UNDO_REQUEST', payload: {} });
+    const req3 = other3A.ws.lastMessageOfType('GAME_UNDO_STATE')!.payload.undoState.pendingRequest!;
+    expect(req3.approverIds).toHaveLength(2);
+
+    // 第 1 位对手同意后仍为 PENDING
+    other3A.ws.emitClientMessage({
+      type: 'GAME_UNDO_RESPOND',
+      payload: { requestId: req3.requestId, decision: 'APPROVE' },
+    });
+    const afterFirstVote = actor3.ws.lastMessageOfType('GAME_UNDO_STATE')!;
+    expect(afterFirstVote.payload.outcome).toBe('PENDING');
+    expect(afterFirstVote.payload.undoState.pendingRequest?.votes[other3A.playerId]).toBe(
+      'APPROVED',
+    );
+    expect(afterFirstVote.payload.undoState.pendingRequest?.votes[other3B.playerId]).toBe(
+      'PENDING',
+    );
+
+    // 第 2 位对手同意后立刻回滚并消耗次数
+    other3B.ws.emitClientMessage({
+      type: 'GAME_UNDO_RESPOND',
+      payload: { requestId: req3.requestId, decision: 'APPROVE' },
+    });
+    expect(actor3.ws.lastMessageOfType('GAME_UNDO_STATE')!.payload.outcome).toBe('APPROVED');
+    expect(
+      getLatestProjectedView(actor3.ws).view.players.find((p) => p.id === actor3Id)!.selectedDieId,
+    ).toBeNull();
+
+    // Case B: 纯人机桌（1 真人 + 1 Bot）开启允许悔棋时直接生效，即使 Bot 紧接着行动过也能回滚
+    const solo = connectMockClient(server, 'u_solo', '独行法师');
+    solo.ws.emitClientMessage({
+      type: 'ROOM_CREATE',
+      payload: {
+        config: createDefaultGameConfig({
+          playerCount: 2,
+          difficulty: 'APPRENTICE',
+          allowUndo: true,
+          seed: 901,
+        }),
+      },
+    });
+    solo.ws.emitClientMessage({ type: 'ROOM_ADD_BOT', payload: { nickname: '人机甲' } });
+    solo.ws.emitClientMessage({ type: 'ROOM_START_GAME', payload: {} });
+
+    const soloBefore = getLatestProjectedView(solo.ws);
+    expect(soloBefore.view.phase).toBe('ROUND_PICK_DICE');
+    const pickedBefore = new Set(
+      soloBefore.view.players.map((p) => p.selectedDieId).filter(Boolean),
+    );
+    const availableDie = soloBefore.view.board.currentRoundDice.find(
+      (d) => !pickedBefore.has(d.id),
+    )!;
+    solo.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: 1,
+        expectedVersion: soloBefore.stateVersion,
+        command: { playerId: solo.playerId, type: 'PICK_DIE', dieId: availableDie.id },
+      },
+    });
+    expect(solo.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+    expect(getLatestProjectedView(solo.ws).canUndo).toBe(true);
+
+    // 直接请求悔棋 -> 无其他真人审批者，立刻回滚至选骰前
+    solo.ws.emitClientMessage({ type: 'GAME_UNDO_REQUEST', payload: {} });
+    expect(solo.ws.lastMessageOfType('GAME_UNDO_STATE')!.payload.outcome).toBe('APPROVED');
+    const soloAfterUndo = getLatestProjectedView(solo.ws);
+    expect(soloAfterUndo.view.phase).toBe('ROUND_PICK_DICE');
+    expect(
+      soloAfterUndo.view.players.find((p) => p.id === solo.playerId)!.selectedDieId,
+    ).toBeNull();
+    expect(soloAfterUndo.undoState?.remainingByPlayer[solo.playerId]).toBe(0);
+  });
+
+  it('handles disconnect/pause/resume, session takeover with autoRejoin: false, EK_01 free-cancel exclusion, requester clock non-refund, and SQLite quota persistence across restarts', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'seasons-undo-persist-'));
+    tempDirs.push(dir);
+    const dbPath = join(dir, 'undo.db');
+
+    const server1 = createSeasonsServer({
+      dbPath,
+      disableBackgroundTimers: true,
+      undoCooldownMs: 0,
+    });
+    activeServers.push(server1);
+
+    // 轻账号登录以便测试顶号 + autoRejoin: false
+    const wsA = new MockWsConnection('acc_a1');
+    server1.roomManager.handleConnection(wsA);
+    wsA.emitClientMessage({
+      type: 'AUTH_HELLO',
+      payload: { authMode: 'register', accountId: 'undo_a@example.com', nickname: '账号甲' },
+    });
+    const welA = wsA.lastMessageOfType('AUTH_WELCOME')!;
+    const aId = welA.payload.playerId;
+
+    const wsB = new MockWsConnection('acc_b1');
+    server1.roomManager.handleConnection(wsB);
+    wsB.emitClientMessage({
+      type: 'AUTH_HELLO',
+      payload: { authMode: 'register', accountId: 'undo_b@example.com', nickname: '账号乙' },
+    });
+    const welB = wsB.lastMessageOfType('AUTH_WELCOME')!;
+    const bId = welB.payload.playerId;
+
+    wsA.emitClientMessage({
+      type: 'ROOM_CREATE',
+      payload: {
+        config: createDefaultGameConfig({
+          playerCount: 2,
+          difficulty: 'APPRENTICE',
+          allowUndo: true,
+          seed: 515,
+        }),
+        turnClockInitialSec: 300,
+        turnClockIncrementSec: 0,
+      },
+    });
+    const roomCode = (
+      wsA.lastMessageOfType('ROOM_UPDATED')!.payload.room as unknown as RoomPublicSnapshot
+    ).roomCode;
+    wsB.emitClientMessage({ type: 'ROOM_JOIN', payload: { roomCode } });
+    wsB.emitClientMessage({ type: 'ROOM_READY', payload: { ready: true } });
+    wsA.emitClientMessage({ type: 'ROOM_START_GAME', payload: {} });
+
+    const byId = new Map([
+      [aId, { ws: wsA, token: welA.payload.sessionToken, accountId: 'undo_a@example.com' }],
+      [bId, { ws: wsB, token: welB.payload.sessionToken, accountId: 'undo_b@example.com' }],
+    ]);
+
+    const snap0 = getLatestProjectedView(wsA);
+    const firstId = snap0.view.players[snap0.view.activePlayerIndex]!.id;
+    const otherId = firstId === aId ? bId : aId;
+    const first = byId.get(firstId)!;
+    const other = byId.get(otherId)!;
+
+    first.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: 1,
+        expectedVersion: snap0.stateVersion,
+        command: {
+          playerId: firstId,
+          type: 'PICK_DIE',
+          dieId: snap0.view.board.currentRoundDice[0]!.id,
+        },
+      },
+    });
+    expect(first.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+
+    // 1. H1: 发起悔棋后对手掉线 -> 房间先切 PAUSED，通知发起者取消且 canRequest 为 false
+    first.ws.emitClientMessage({ type: 'GAME_UNDO_REQUEST', payload: {} });
+    expect(first.ws.lastMessageOfType('GAME_UNDO_STATE')!.payload.outcome).toBe('PENDING');
+
+    other.ws.close();
+    const afterDisconnectUndo = first.ws.lastMessageOfType('GAME_UNDO_STATE')!;
+    expect(afterDisconnectUndo.payload.outcome).toBe('CANCELLED');
+    expect(afterDisconnectUndo.payload.undoState.canRequest).toBe(false);
+    expect(afterDisconnectUndo.payload.undoState.pendingRequest).toBeNull();
+
+    // PAUSED 期间点击悔棋应返回明确 ROOM_PAUSED 错误（不静默丢弃）
+    first.ws.emitClientMessage({ type: 'GAME_UNDO_REQUEST', payload: {} });
+    expect(first.ws.lastMessageOfType('ERROR')?.payload.errorCode).toBe('ROOM_PAUSED');
+
+    // 对手重连恢复 IN_GAME 后，在线的发起者应自动收到刷新后的 canRequest: true
+    const wsOtherRejoin = new MockWsConnection('acc_other_rejoin');
+    server1.roomManager.handleConnection(wsOtherRejoin);
+    wsOtherRejoin.emitClientMessage({
+      type: 'AUTH_HELLO',
+      payload: { sessionToken: other.token, autoRejoin: true },
+    });
+    other.ws = wsOtherRejoin;
+    expect(first.ws.lastMessageOfType('GAME_UNDO_STATE')!.payload.undoState.canRequest).toBe(true);
+
+    // 2. H5: 发起悔棋后，审批人账号在另一端 forceTakeover + autoRejoin: false 顶号 -> 房间应暂停并取消悔棋
+    first.ws.emitClientMessage({ type: 'GAME_UNDO_REQUEST', payload: {} });
+    expect(first.ws.lastMessageOfType('GAME_UNDO_STATE')!.payload.outcome).toBe('PENDING');
+
+    const wsTakeover = new MockWsConnection('acc_other_takeover');
+    server1.roomManager.handleConnection(wsTakeover);
+    wsTakeover.emitClientMessage({
+      type: 'AUTH_HELLO',
+      payload: {
+        authMode: 'login',
+        accountId: other.accountId,
+        forceTakeover: true,
+        autoRejoin: false,
+      },
+    });
+    expect(server1.roomManager.getRoomPublicSnapshotByCode(roomCode)?.status).toBe('PAUSED');
+    expect(first.ws.lastMessageOfType('GAME_UNDO_STATE')!.payload.outcome).toBe('CANCELLED');
+    expect(first.ws.lastMessageOfType('GAME_UNDO_STATE')!.payload.undoState.pendingRequest).toBeNull();
+
+    // 审批人通过 ROOM_JOIN 回到房间，恢复 IN_GAME
+    wsTakeover.emitClientMessage({ type: 'ROOM_JOIN', payload: { roomCode } });
+    other.ws = wsTakeover;
+    expect(server1.roomManager.getRoomPublicSnapshotByCode(roomCode)?.status).toBe('IN_GAME');
+
+    // 3. M1: 验证发起者自己行动后的思考耗时不会被悔棋退还（进入 PLAYER_TURN 测试）
+    other.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: 1,
+        expectedVersion: getLatestProjectedView(other.ws).stateVersion,
+        command: {
+          playerId: otherId,
+          type: 'PICK_DIE',
+          dieId: getLatestProjectedView(other.ws).view.board.currentRoundDice[1]!.id,
+        },
+      },
+    });
+    expect(other.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+
+    const turnSnap = getLatestProjectedView(first.ws);
+    expect(turnSnap.view.phase).toBe('PLAYER_TURN');
+    const actorId = turnSnap.view.players[turnSnap.view.activePlayerIndex]!.id;
+    const approverId = actorId === aId ? bId : aId;
+    const actor = byId.get(actorId)!;
+    const approver = byId.get(approverId)!;
+
+    // 发起者在自己回合做一个不结束回合的动作，然后继续思考消耗 25 秒
+    actor.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: 2,
+        expectedVersion: turnSnap.stateVersion,
+        command: {
+          playerId: actorId,
+          type: 'USE_BONUS_ACTION',
+          bonusType: 'INCREASE_SUMMONING_GAUGE',
+        },
+      },
+    });
+    expect(actor.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+    server1.roomManager.tickAllClocks(25);
+    const clockBeforeUndo = actor.ws.lastMessageOfType('TIMER_TICK')!.payload.playerClocks[actorId]!;
+    expect(clockBeforeUndo).toBe(275);
+
+    // 发起悔棋并获批 -> 发起者棋钟保持 275s（不退还自己的 25s 思考耗时）
+    actor.ws.emitClientMessage({ type: 'GAME_UNDO_REQUEST', payload: {} });
+    const req = approver.ws.lastMessageOfType('GAME_UNDO_STATE')!.payload.undoState.pendingRequest!;
+    approver.ws.emitClientMessage({
+      type: 'GAME_UNDO_RESPOND',
+      payload: { requestId: req.requestId, decision: 'APPROVE' },
+    });
+    expect(actor.ws.lastMessageOfType('TIMER_TICK')!.payload.playerClocks[actorId]).toBe(275);
+    expect(
+      actor.ws.lastMessageOfType('GAME_UNDO_STATE')!.payload.undoState.remainingByPlayer[actorId],
+    ).toBe(0);
+
+    // 4. SQLite 重启热恢复后，undoUsedByPlayer 配额（0/1）应保持不变
+    await server1.stop();
+    activeServers.pop();
+
+    const server2 = createSeasonsServer({
+      dbPath,
+      disableBackgroundTimers: true,
+    });
+    activeServers.push(server2);
+
+    const wsActorRecovered = new MockWsConnection('acc_actor_rec');
+    server2.roomManager.handleConnection(wsActorRecovered);
+    wsActorRecovered.emitClientMessage({
+      type: 'AUTH_HELLO',
+      payload: { authMode: 'login', accountId: actor.accountId, autoRejoin: true },
+    });
+    const recoveredSnap = getLatestProjectedView(wsActorRecovered);
+    expect(recoveredSnap.undoState?.enabled).toBe(true);
+    expect(recoveredSnap.undoState?.remainingByPlayer[actorId]).toBe(0);
+    expect(recoveredSnap.undoState?.remainingByPlayer[approverId]).toBe(1);
+
+    // 5. H3: 扩展 1 EK_01_SELECT_9_OF_18 提交未满员锁定时不创建悔棋检查点（自带免费取消）
+    const ekP1 = connectMockClient(server2, 'ek_u1', '结界甲');
+    const ekP2 = connectMockClient(server2, 'ek_u2', '结界乙');
+    ekP1.ws.emitClientMessage({
+      type: 'ROOM_CREATE',
+      payload: {
+        config: createDefaultGameConfig({
+          playerCount: 2,
+          difficulty: 'MAGICIAN',
+          expansions: ['ENCHANTED_KINGDOM'],
+          enchantmentMode: 'SPECIFIED',
+          specifiedEnchantmentId: 'EK_01_ELEMENTAL_CONSTRUCTION',
+          allowUndo: true,
+          seed: 808,
+        }),
+      },
+    });
+    const ekCode = (
+      ekP1.ws.lastMessageOfType('ROOM_UPDATED')!.payload.room as unknown as RoomPublicSnapshot
+    ).roomCode;
+    ekP2.ws.emitClientMessage({ type: 'ROOM_JOIN', payload: { roomCode: ekCode } });
+    ekP2.ws.emitClientMessage({ type: 'ROOM_READY', payload: { ready: true } });
+    ekP1.ws.emitClientMessage({ type: 'ROOM_START_GAME', payload: {} });
+
+    const ekSnap = getLatestProjectedView(ekP1.ws);
+    expect(ekSnap.view.phase).toBe('PRELUDE_DRAFT');
+    const pack18 = ekSnap.view.prelude!.myDraftPack;
+    expect(pack18).toHaveLength(18);
+    ekP1.ws.emitClientMessage({
+      type: 'GAME_COMMAND',
+      payload: {
+        clientSeq: 1,
+        expectedVersion: ekSnap.stateVersion,
+        command: {
+          playerId: ekP1.playerId,
+          type: 'ELEMENTAL_CONSTRUCTION_SUBMIT',
+          selectedCardInstanceIds: pack18.slice(0, 9).map((c) => c.instanceId),
+        },
+      },
+    });
+    expect(ekP1.ws.lastMessageOfType('COMMAND_ACK')?.payload.ok).toBe(true);
+    expect(getLatestProjectedView(ekP1.ws).canUndo).toBe(false);
   });
 });

@@ -19,6 +19,7 @@ import {
   Layers,
   Sparkles,
   Trophy,
+  Undo2,
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -26,7 +27,16 @@ import { ELEMENT_LABELS, SEASON_LABELS, formatDestinyFace } from '../data/cardTe
 import { useGameStore } from '../store/gameStore';
 import { CrystalBadge, ElementIcon, PipsView, TimingBadge } from './ElementIcon';
 
-type RuleTab = 'overview' | 'dice' | 'seasons' | 'cards' | 'bonuses' | 'scoring' | 'ek' | 'pod';
+type RuleTab =
+  | 'overview'
+  | 'dice'
+  | 'seasons'
+  | 'cards'
+  | 'bonuses'
+  | 'scoring'
+  | 'ek'
+  | 'pod'
+  | 'undo';
 
 const TABS: readonly { id: RuleTab; label: string; icon: typeof BookOpen }[] = [
   { id: 'overview', label: '3 分钟速通', icon: Compass },
@@ -37,6 +47,7 @@ const TABS: readonly { id: RuleTab; label: string; icon: typeof BookOpen }[] = [
   { id: 'scoring', label: '算分与心法', icon: Trophy },
   { id: 'ek', label: '扩展 1：魔法王国', icon: Sparkles },
   { id: 'pod', label: '扩展 2：命运之路', icon: Dices },
+  { id: 'undo', label: '联机悔棋规则', icon: Undo2 },
 ];
 
 export function RulebookModal() {
@@ -721,6 +732,81 @@ export function RulebookModal() {
                     </div>
                   ))}
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* ==================== 9. 联机悔棋规则 ==================== */}
+          {tab === 'undo' && (
+            <div className="space-y-4">
+              <div className="rounded-2xl p-4 bg-gradient-to-r from-emerald-500/15 via-slate-800/80 to-teal-500/15 border border-emerald-400/35">
+                <h3 className="text-base font-extrabold text-emerald-200 flex items-center gap-2">
+                  <Undo2 className="w-4 h-4" />
+                  联机协商悔棋（房间可选 · 每人每局 1 次）
+                </h3>
+                <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">
+                  开设联机牌桌时默认<strong>关闭</strong>，房主可在开房弹窗或开局前的等待桌勾选「开启联机协商悔棋」。大厅房卡与等待桌都会展示醒目的「允许悔棋」标识；关闭时对局顶栏不显示悔棋按钮。
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <div className="rounded-2xl p-4 bg-slate-950/60 border border-emerald-500/30 space-y-2">
+                  <div className="font-extrabold text-emerald-300">✓ 支持回退的操作范围</div>
+                  <ul className="space-y-1.5 text-slate-300 list-disc pl-4 leading-relaxed">
+                    <li>
+                      回退你刚刚执行的<strong>最新 1 步真人操作</strong>：包括选错季节骰、掷骰、召唤/激活卡牌、晶化能量、使用奖励行动/特殊能力标记、中断选择，甚至<strong>刚点击了结束回合</strong>。
+                    </li>
+                    <li>
+                      若你在该步之后紧接着由<strong>人机（AI）自动行动</strong>，悔棋会连同人机的后续行动与随机种子一并干净回退。
+                    </li>
+                    <li>
+                      对局日志会精准回退至该步之前，不会丢失更早的历史记录。
+                    </li>
+                  </ul>
+                </div>
+
+                <div className="rounded-2xl p-4 bg-slate-950/60 border border-rose-500/30 space-y-2">
+                  <div className="font-extrabold text-rose-300">✕ 不可悔棋的边界条件</div>
+                  <ul className="space-y-1.5 text-slate-300 list-disc pl-4 leading-relaxed">
+                    <li>
+                      <strong>其他真人玩家已行动</strong>：一旦下一位真人玩家执行了任何操作，你之前的动作即锁定，无法跨人回退。
+                    </li>
+                    <li>
+                      <strong>本局次数已用完（0/1）</strong>：每位玩家整局仅限成功悔棋 1 次，重启断线重连后依然保持计数，不会重置。
+                    </li>
+                    <li>
+                      <strong>对局已结束 / 暂停 / 观战</strong>：终局算分后、断线暂停期间或观战身份均不可发起；序章未满员锁定自带免费取消，不占用悔棋次数。
+                    </li>
+                  </ul>
+                </div>
+              </div>
+
+              <div className="rounded-2xl p-4 bg-slate-950/65 border border-slate-800 space-y-2.5 text-xs">
+                <div className="font-extrabold text-amber-200">协商表决、棋钟与防骚扰机制</div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-slate-300">
+                  <div className="rounded-xl p-3 bg-slate-900/80 border border-slate-800 space-y-1">
+                    <div className="font-bold text-white">1. 全员同意生效</div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      2–4 人联机需其他在线真人玩家<strong>全员同意</strong>（30 秒内未确认自动取消）；纯人机桌无其他真人审批者，确认后立即生效。
+                    </p>
+                  </div>
+                  <div className="rounded-xl p-3 bg-slate-900/80 border border-slate-800 space-y-1">
+                    <div className="font-bold text-white">2. 棋钟公平结算</div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      等待表决期间全员棋钟自动暂停。同意回滚后会<strong>退还对手期间消耗的时间</strong>并撤销你的该步加秒，但不退还发起者自己的思考耗时。
+                    </p>
+                  </div>
+                  <div className="rounded-xl p-3 bg-slate-900/80 border border-slate-800 space-y-1">
+                    <div className="font-bold text-white">3. 次数与防刷保护</div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      仅全员同意并执行成功后消耗 1 次机会；拒绝/撤回/超时不消耗。同一步被拒或超时后锁定不可再刷，取消后也有冷却与次数上限。
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl px-4 py-2.5 bg-slate-950/50 border border-slate-800 text-[11px] text-slate-400">
+                提示：<strong className="text-slate-200">本地单机 / 热座模式</strong>仍保留原有的「安全撤销」（无需对手确认，仅限本回合未触发抽牌/重掷/对手中断的纯确定性操作）。
               </div>
             </div>
           )}

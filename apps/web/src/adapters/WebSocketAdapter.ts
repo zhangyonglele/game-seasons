@@ -16,6 +16,8 @@ import type {
   RoomChatEntry,
   RoomPublicSnapshot,
   ServerMessage,
+  UndoOutcome,
+  UndoStateSummary,
 } from '@seasons/protocol';
 import type { GameClientAdapter, StructuredLogEntry } from './GameClientAdapter';
 
@@ -54,6 +56,8 @@ export interface OnlineClientSnapshot {
   gameState: GameState | null;
   logs: StructuredLogEntry[];
   canUndo: boolean;
+  undoState: UndoStateSummary | null;
+  lastUndoNotice: { id: number; text: string; outcome?: UndoOutcome } | null;
   playerClocks: Record<string, number>;
   clockActivePlayerIds: string[];
   myLatencyMs: number | null;
@@ -204,6 +208,7 @@ export class WebSocketAdapter implements GameClientAdapter {
 
   private clientSeq = 1;
   private logIdSeq = 0;
+  private undoNoticeSeq = 0;
 
   private snapshot: OnlineClientSnapshot;
 
@@ -239,6 +244,8 @@ export class WebSocketAdapter implements GameClientAdapter {
       gameState: null,
       logs: [],
       canUndo: false,
+      undoState: null,
+      lastUndoNotice: null,
       playerClocks: {},
       clockActivePlayerIds: [],
       myLatencyMs: null,
@@ -320,6 +327,17 @@ export class WebSocketAdapter implements GameClientAdapter {
     this.sendRaw({
       type: 'GAME_UNDO_REQUEST',
       payload: {},
+    });
+    return true;
+  }
+
+  respondUndo(requestId: string, decision: 'APPROVE' | 'REJECT' | 'CANCEL'): boolean {
+    if (!this.ws || this.ws.readyState !== 1) {
+      return false;
+    }
+    this.sendRaw({
+      type: 'GAME_UNDO_RESPOND',
+      payload: { requestId, decision },
     });
     return true;
   }
@@ -459,6 +477,8 @@ export class WebSocketAdapter implements GameClientAdapter {
       stateVersion: 0,
       logs: [],
       canUndo: false,
+      undoState: null,
+      lastUndoNotice: null,
       playerClocks: {},
       clockActivePlayerIds: [],
       chatMessages: [],
@@ -533,6 +553,8 @@ export class WebSocketAdapter implements GameClientAdapter {
       stateVersion: 0,
       logs: [],
       canUndo: false,
+      undoState: null,
+      lastUndoNotice: null,
       playerClocks: {},
       clockActivePlayerIds: [],
       myLatencyMs: null,
@@ -633,6 +655,8 @@ export class WebSocketAdapter implements GameClientAdapter {
       stateVersion: 0,
       logs: [],
       canUndo: false,
+      undoState: null,
+      lastUndoNotice: null,
       playerClocks: {},
       clockActivePlayerIds: [],
       chatMessages: [],
@@ -885,12 +909,24 @@ export class WebSocketAdapter implements GameClientAdapter {
       this.ws = null;
       this.clearPingTimers();
 
+      const clearedUndoPatch = {
+        canUndo: false,
+        undoState: this.snapshot.undoState
+          ? {
+              ...this.snapshot.undoState,
+              canRequest: false,
+              pendingRequest: null,
+            }
+          : null,
+      };
+
       // 被其他设备/窗口顶号（close code 4000），停止自动重连避免互踢死循环
       if (ev.code === 4000) {
         this.shouldReconnect = false;
         this.patchSnapshot({
           status: 'DISCONNECTED',
           myLatencyMs: null,
+          ...clearedUndoPatch,
           sessionReplacedReason:
             this.snapshot.sessionReplacedReason ?? '该账号已在其他设备或窗口登录，当前连接已下线',
         });
@@ -898,14 +934,14 @@ export class WebSocketAdapter implements GameClientAdapter {
       }
 
       if (!this.shouldReconnect) {
-        this.patchSnapshot({ status: 'DISCONNECTED', myLatencyMs: null });
+        this.patchSnapshot({ status: 'DISCONNECTED', myLatencyMs: null, ...clearedUndoPatch });
         return;
       }
 
       const delay =
         BACKOFF_DELAYS_MS[Math.min(this.reconnectAttempt, BACKOFF_DELAYS_MS.length - 1)]!;
       this.reconnectAttempt += 1;
-      this.patchSnapshot({ status: 'RECONNECTING', myLatencyMs: null });
+      this.patchSnapshot({ status: 'RECONNECTING', myLatencyMs: null, ...clearedUndoPatch });
       this.reconnectTimer = setTimeout(() => {
         this.reconnectTimer = null;
         if (this.shouldReconnect) {
@@ -983,6 +1019,8 @@ export class WebSocketAdapter implements GameClientAdapter {
                 stateVersion: 0,
                 logs: [],
                 canUndo: false,
+                undoState: null,
+                lastUndoNotice: null,
                 playerClocks: {},
                 clockActivePlayerIds: [],
                 chatMessages: [],
@@ -1101,6 +1139,8 @@ export class WebSocketAdapter implements GameClientAdapter {
                 stateVersion: 0,
                 logs: [],
                 canUndo: false,
+                undoState: null,
+                lastUndoNotice: null,
               }
             : {}),
         });
@@ -1116,11 +1156,13 @@ export class WebSocketAdapter implements GameClientAdapter {
         } else {
           safeLocalSet(IN_ACTIVE_GAME_KEY, '1');
         }
+        const nextUndoState = msg.payload.undoState ?? null;
         this.patchSnapshot({
           stateVersion: msg.payload.stateVersion,
           gameState: uiState,
           logs: nextLogs,
-          canUndo: Boolean(msg.payload.canUndo),
+          canUndo: Boolean(nextUndoState?.canRequest ?? msg.payload.canUndo),
+          undoState: nextUndoState,
           lastError: null,
           lastErrorCode: null,
         });
@@ -1134,13 +1176,32 @@ export class WebSocketAdapter implements GameClientAdapter {
         if (uiState.phase === 'GAME_OVER') {
           safeLocalRemove(IN_ACTIVE_GAME_KEY);
         }
+        const nextUndoState = msg.payload.undoState ?? this.snapshot.undoState;
         this.patchSnapshot({
           stateVersion: msg.payload.stateVersion,
           gameState: uiState,
           logs: nextLogs,
-          canUndo: Boolean(msg.payload.canUndo),
+          canUndo: Boolean(nextUndoState?.canRequest ?? msg.payload.canUndo),
+          undoState: nextUndoState,
           lastError: null,
           lastErrorCode: null,
+        });
+        break;
+      }
+
+      case 'GAME_UNDO_STATE': {
+        const nextUndoState = msg.payload.undoState;
+        const nextNotice = msg.payload.notice
+          ? {
+              id: ++this.undoNoticeSeq,
+              text: msg.payload.notice,
+              outcome: msg.payload.outcome,
+            }
+          : this.snapshot.lastUndoNotice;
+        this.patchSnapshot({
+          undoState: nextUndoState,
+          canUndo: nextUndoState.canRequest,
+          lastUndoNotice: nextNotice,
         });
         break;
       }
@@ -1215,7 +1276,14 @@ export class WebSocketAdapter implements GameClientAdapter {
           lastError: msg.payload.message,
           lastErrorCode: msg.payload.errorCode,
           ...(msg.payload.errorCode === 'KICKED'
-            ? { room: null, gameState: null, stateVersion: 0 }
+            ? {
+                room: null,
+                gameState: null,
+                stateVersion: 0,
+                canUndo: false,
+                undoState: null,
+                lastUndoNotice: null,
+              }
             : {}),
         });
         break;

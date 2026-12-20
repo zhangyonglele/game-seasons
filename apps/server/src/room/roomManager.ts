@@ -21,6 +21,7 @@ import {
   type LobbyRoomSummary,
   type LobbySnapshotPayload,
   type PlayerCommand,
+  type PendingUndoRequest,
   type RecoverableRoomSummary,
   type RoomChatEntry,
   type RoomPublicSnapshot,
@@ -28,6 +29,9 @@ import {
   type RoomSpectator,
   type RoomStatus,
   type ServerMessage,
+  type UndoOutcome,
+  type UndoStateSummary,
+  type UndoVoteDecision,
 } from '@seasons/protocol';
 import {
   TokenBucketRateLimiter,
@@ -51,7 +55,49 @@ import type { WsConnection } from '../ws/wsTransport';
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const RING_BUFFER_LIMIT = 120;
 const MAX_CHAT_HISTORY = 50;
-const MAX_UNDO_STACK = 20;
+const MAX_UNDOS_PER_PLAYER = 1;
+const UNDO_REQUEST_TIMEOUT_MS = 30_000;
+const MAX_UNDO_ATTEMPTS_PER_CHECKPOINT = 2;
+const DEFAULT_UNDO_COOLDOWN_MS = 10_000;
+
+function describeCommandForUndo(command: PlayerCommand): string {
+  switch (command.type) {
+    case 'ROLL_SEASON_DICE':
+      return '掷季节骰';
+    case 'PICK_DIE':
+      return '选择季节骰';
+    case 'USE_DIE_STAR':
+      return '使用骰子星标（提升召唤等级）';
+    case 'USE_DIE_DRAW':
+      return '使用骰子抽牌';
+    case 'TRANSMUTE_ENERGY':
+      return '晶化能量';
+    case 'SUMMON_CARD':
+      return '召唤力量牌';
+    case 'ACTIVATE_CARD':
+      return '激活场上卡牌';
+    case 'USE_BONUS_ACTION':
+      return '使用奖励行动';
+    case 'USE_SPECIAL_ABILITY_TOKEN':
+      return '使用特殊能力标记';
+    case 'USE_ENCHANTMENT_ACTION':
+      return '使用结界行动';
+    case 'END_TURN':
+      return '结束回合';
+    case 'RESOLVE_INTERRUPT':
+      return '完成中断选择';
+    case 'SPLIT_LIBRARIES':
+      return '完成序章分牌';
+    case 'ELEMENTAL_CONSTRUCTION_SUBMIT':
+      return '提交元素构筑选牌';
+    case 'DRAFT_PICK_CARD':
+      return '完成轮抽选牌';
+    case 'PICK_SPECIAL_ABILITY_TOKEN':
+      return '选择特殊能力标记';
+    default:
+      return '上一步操作';
+  }
+}
 
 function deriveDefaultNicknameFromEmail(email: string): string {
   const localPart = email.split('@')[0]?.trim() || '旅行法师';
@@ -70,6 +116,14 @@ interface UndoCheckpoint {
   state: GameState;
   commandSeqNo: number;
   actorPlayerId: string;
+  commandType: PlayerCommand['type'];
+  actionSummary: string;
+  playerClocksSnapshot: Record<string, number>;
+  clockIncrementApplied: { playerId: string; amount: number } | null;
+  botRngSnapshot: { rngState: number };
+  attemptCount: number;
+  lockedOut: boolean;
+  lockedOutReason?: string;
 }
 
 interface PersistedRoomPayload {
@@ -83,6 +137,7 @@ interface PersistedRoomPayload {
   commandSeqNo: number;
   recentChat: RoomChatEntry[];
   authState: GameState | null;
+  undoUsedByPlayer?: Record<string, number>;
 }
 
 interface ActiveRoomRuntime {
@@ -104,7 +159,12 @@ interface ActiveRoomRuntime {
   authState: GameState | null;
   recentChat: RoomChatEntry[];
   eventRing: VersionedEventBatch[];
-  undoStack: UndoCheckpoint[];
+  /** 用于快照下发与悔棋回滚后保留历史日志的事件序列（独立于增量追帧 eventRing） */
+  snapshotEventHistory: VersionedEventBatch[];
+  lastUndoCheckpoint: UndoCheckpoint | null;
+  undoUsedByPlayer: Record<string, number>;
+  undoCooldownUntilByPlayer: Record<string, number>;
+  pendingUndoRequest: PendingUndoRequest | null;
   lastClientSeqByPlayer: Map<
     string,
     { seq: number; ack: Extract<ServerMessage, { type: 'COMMAND_ACK' }> }
@@ -146,6 +206,8 @@ export interface RoomManagerOptions {
   disableBackgroundTimers?: boolean;
   /** 可选覆盖单连接指令频控（默认突发 15、恢复 10/s） */
   commandRateLimit?: { capacity: number; refillPerSec: number };
+  /** 悔棋被拒/取消/超时后的冷却时长（默认 10s，用于防止反复刷请求） */
+  undoCooldownMs?: number;
 }
 
 function normalizeRestoredGameState(raw: GameState | null | undefined): GameState | null {
@@ -206,6 +268,7 @@ export class RoomManager {
   private readonly matchRetentionMs: number;
   private readonly maxDbSizeBytes: number;
   private readonly commandRateLimit: { capacity: number; refillPerSec: number };
+  private readonly undoCooldownMs: number;
 
   private readonly roomsById = new Map<string, ActiveRoomRuntime>();
   private readonly roomIdByCode = new Map<string, string>();
@@ -227,6 +290,7 @@ export class RoomManager {
     this.matchRetentionMs = options.matchRetentionMs ?? DEFAULT_MATCH_RETENTION_MS;
     this.maxDbSizeBytes = options.maxDbSizeBytes ?? DEFAULT_MAX_DB_SIZE_BYTES;
     this.commandRateLimit = options.commandRateLimit ?? { capacity: 15, refillPerSec: 10 };
+    this.undoCooldownMs = options.undoCooldownMs ?? DEFAULT_UNDO_COOLDOWN_MS;
 
     this.runStorageMaintenance();
     this.restoreFromDatabase();
@@ -293,7 +357,11 @@ export class RoomManager {
           authState: restoredAuthState,
           recentChat: payload.recentChat ?? [],
           eventRing: [],
-          undoStack: [],
+          snapshotEventHistory: [],
+          lastUndoCheckpoint: null,
+          undoUsedByPlayer: payload.undoUsedByPlayer ?? {},
+          undoCooldownUntilByPlayer: {},
+          pendingUndoRequest: null,
           lastClientSeqByPlayer: new Map(),
           commandQueue: [],
           drainingQueue: false,
@@ -535,6 +603,27 @@ export class RoomManager {
       }
 
       if (room.status !== 'IN_GAME' || !room.authState) continue;
+
+      // 协商悔棋等待确认期间暂停棋钟，并在超时后自动取消
+      if (room.pendingUndoRequest) {
+        this.expirePendingUndoIfNeeded(room, nowMs);
+        continue;
+      }
+
+      // 若悔棋冷却到期，清理记录并同步按钮可用状态
+      if (room.config.allowUndo) {
+        let cooldownCleared = false;
+        for (const [pid, until] of Object.entries(room.undoCooldownUntilByPlayer)) {
+          if (nowMs >= until) {
+            delete room.undoCooldownUntilByPlayer[pid];
+            cooldownCleared = true;
+          }
+        }
+        if (cooldownCleared) {
+          this.broadcastUndoStateToAll(room);
+        }
+      }
+
       const activeIds = this.getClockActivePlayerIds(room.authState);
       if (activeIds.length === 0) continue;
 
@@ -737,6 +826,9 @@ export class RoomManager {
       case 'GAME_UNDO_REQUEST':
         this.handleUndoRequest(ctx, msg.payload.targetVersion);
         break;
+      case 'GAME_UNDO_RESPOND':
+        this.handleUndoRespond(ctx, msg.payload);
+        break;
       case 'SYNC_REQUEST':
         this.handleSyncRequest(ctx, msg.payload.lastKnownVersion);
         break;
@@ -809,6 +901,7 @@ export class RoomManager {
             const deadline = Date.now() + this.disconnectGraceMs;
             seat.reconnectDeadlineTs = deadline;
             oldRoom.status = 'PAUSED';
+            this.cancelPendingUndoOrSync(oldRoom, '有玩家暂时离开，悔棋请求已自动取消');
             this.persistRoom(oldRoom);
             this.broadcastToRoom(oldRoom, {
               type: 'PLAYER_PRESENCE',
@@ -1081,6 +1174,7 @@ export class RoomManager {
 
     // 若同 userId 已有旧连接，礼貌通知并替换为新连接
     const prev = this.activeConnByUserId.get(playerId);
+    const prevRoomId = prev && prev !== ctx ? prev.roomId : null;
     if (prev && prev !== ctx) {
       this.send(prev, {
         type: 'ERROR',
@@ -1107,8 +1201,50 @@ export class RoomManager {
     let activeRoomCode: string | undefined;
     let recoverableRoom: RecoverableRoomSummary | undefined;
     let autoRejoined = false;
+    let resumedFromPause = false;
     let sessionActiveRoomId: string | null = null;
     const recoveredRoom = this.findActiveRoomForUser(playerId, preferredRoomId);
+
+    // 若顶号后新连接选择暂不自动回到原对局房间，需将原房该席位标为离线并暂停对局/取消待确认悔棋
+    if (prevRoomId && (!shouldAutoRejoin || recoveredRoom?.roomId !== prevRoomId)) {
+      const prevRoom = this.roomsById.get(prevRoomId);
+      if (prevRoom) {
+        const prevSeat = prevRoom.seats.find((s) => s.playerId === playerId);
+        if (prevSeat) {
+          prevSeat.online = false;
+          prevSeat.latencyMs = undefined;
+          if (prevRoom.status === 'IN_GAME' || prevRoom.status === 'PAUSED') {
+            const deadline = Date.now() + this.disconnectGraceMs;
+            prevSeat.reconnectDeadlineTs = deadline;
+            prevRoom.status = 'PAUSED';
+            this.cancelPendingUndoOrSync(prevRoom, '有玩家切换会话暂离，悔棋请求已自动取消');
+            this.persistRoom(prevRoom);
+            this.broadcastToRoom(prevRoom, {
+              type: 'PLAYER_PRESENCE',
+              payload: {
+                playerId,
+                online: false,
+                reconnectDeadlineTs: deadline,
+              },
+            });
+          } else {
+            this.persistRoom(prevRoom);
+            this.broadcastToRoom(prevRoom, {
+              type: 'PLAYER_PRESENCE',
+              payload: { playerId, online: false },
+            });
+          }
+          this.broadcastRoomUpdated(prevRoom);
+        } else {
+          const prevSpec = prevRoom.spectators.find((s) => s.playerId === playerId);
+          if (prevSpec) {
+            prevSpec.online = false;
+            this.broadcastRoomUpdated(prevRoom);
+          }
+        }
+      }
+    }
+
     if (recoveredRoom) {
       const seat = recoveredRoom.seats.find((s) => s.playerId === playerId);
       const spec = recoveredRoom.spectators.find((s) => s.playerId === playerId);
@@ -1136,6 +1272,7 @@ export class RoomManager {
             seat.reconnectDeadlineTs = undefined;
             if (recoveredRoom.status === 'PAUSED' && this.areAllHumanSeatsOnline(recoveredRoom)) {
               recoveredRoom.status = 'IN_GAME';
+              resumedFromPause = true;
             }
           }
           if (spec) {
@@ -1180,6 +1317,9 @@ export class RoomManager {
         this.broadcastRoomUpdated(room);
         if (room.authState) {
           this.sendSnapshotToClient(room, ctx);
+          if (resumedFromPause && room.config.allowUndo) {
+            this.broadcastUndoStateToAll(room);
+          }
         }
       }
     }
@@ -1281,6 +1421,7 @@ export class RoomManager {
         const deadline = Date.now() + this.disconnectGraceMs;
         seat.reconnectDeadlineTs = deadline;
         room.status = 'PAUSED';
+        this.cancelPendingUndoOrSync(room, '有玩家暂时掉线，悔棋请求已自动取消');
         this.persistRoom(room);
         this.broadcastToRoom(room, {
           type: 'PLAYER_PRESENCE',
@@ -1354,7 +1495,11 @@ export class RoomManager {
       authState: null,
       recentChat: [],
       eventRing: [],
-      undoStack: [],
+      snapshotEventHistory: [],
+      lastUndoCheckpoint: null,
+      undoUsedByPlayer: {},
+      undoCooldownUntilByPlayer: {},
+      pendingUndoRequest: null,
       lastClientSeqByPlayer: new Map(),
       commandQueue: [],
       drainingQueue: false,
@@ -1416,12 +1561,14 @@ export class RoomManager {
       this.detachPlayerFromCurrentRoom(ctx);
     }
 
+    let resumedFromPause = false;
     if (existingSeat) {
       existingSeat.online = true;
       existingSeat.nickname = ctx.nickname;
       existingSeat.reconnectDeadlineTs = undefined;
       if (room.status === 'PAUSED' && this.areAllHumanSeatsOnline(room)) {
         room.status = 'IN_GAME';
+        resumedFromPause = true;
       }
     } else if (existingSpec) {
       existingSpec.online = true;
@@ -1467,6 +1614,9 @@ export class RoomManager {
 
     if (room.authState) {
       this.sendSnapshotToClient(room, ctx);
+      if (resumedFromPause && room.config.allowUndo) {
+        this.broadcastUndoStateToAll(room);
+      }
     }
   }
 
@@ -1547,6 +1697,7 @@ export class RoomManager {
         seat.online = false;
         seat.reconnectDeadlineTs = Date.now() + this.disconnectGraceMs;
         room.status = 'PAUSED';
+        this.cancelPendingUndoOrSync(room, '有玩家暂时离开，悔棋请求已自动取消');
         this.persistRoom(room);
         this.broadcastToRoom(room, {
           type: 'PLAYER_PRESENCE',
@@ -1612,7 +1763,15 @@ export class RoomManager {
       return;
     }
 
+    const configChanged = JSON.stringify(room.config) !== JSON.stringify(validated);
     room.config = validated;
+    if (configChanged) {
+      for (const seat of room.seats) {
+        if (!seat.isHost && !seat.isBot) {
+          seat.ready = false;
+        }
+      }
+    }
     this.persistRoom(room);
     this.broadcastRoomUpdated(room);
     this.broadcastLobbySnapshot();
@@ -1731,6 +1890,14 @@ export class RoomManager {
       return;
     }
 
+    if (!this.areAllHumanSeatsOnline(room)) {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: { errorCode: 'PLAYERS_OFFLINE', message: '有已入座玩家当前离线，无法开始对局' },
+      });
+      return;
+    }
+
     room.status = 'STARTING';
     const seed = (room.config.seed ?? ((Date.now() ^ (Math.random() * 0x7fffffff)) >>> 0)) || 1;
     const matchConfig = createDefaultGameConfig({
@@ -1753,16 +1920,19 @@ export class RoomManager {
     room.authState = state;
     room.stateVersion = 1;
     room.commandSeqNo = 0;
-    room.undoStack = [];
+    room.lastUndoCheckpoint = null;
+    room.undoUsedByPlayer = {};
+    room.undoCooldownUntilByPlayer = {};
+    room.pendingUndoRequest = null;
     room.lastClientSeqByPlayer.clear();
-    room.eventRing = [
-      {
-        fromVersion: 0,
-        toVersion: 1,
-        events,
-        authStateAfter: state,
-      },
-    ];
+    const initialBatch: VersionedEventBatch = {
+      fromVersion: 0,
+      toVersion: 1,
+      events,
+      authStateAfter: state,
+    };
+    room.eventRing = [initialBatch];
+    room.snapshotEventHistory = [initialBatch];
     room.playerClocks = {};
     for (const s of room.seats) {
       room.playerClocks[s.playerId] = room.turnClockInitialSec;
@@ -1813,7 +1983,11 @@ export class RoomManager {
     room.stateVersion = 0;
     room.commandSeqNo = 0;
     room.eventRing = [];
-    room.undoStack = [];
+    room.snapshotEventHistory = [];
+    room.lastUndoCheckpoint = null;
+    room.undoUsedByPlayer = {};
+    room.undoCooldownUntilByPlayer = {};
+    room.pendingUndoRequest = null;
     room.lastClientSeqByPlayer.clear();
     for (const seat of room.seats) {
       seat.ready = seat.isHost || seat.isBot;
@@ -1926,6 +2100,22 @@ export class RoomManager {
       return;
     }
 
+    this.expirePendingUndoIfNeeded(room);
+
+    if (room.pendingUndoRequest) {
+      const ack: Extract<ServerMessage, { type: 'COMMAND_ACK' }> = {
+        type: 'COMMAND_ACK',
+        payload: {
+          clientSeq,
+          ok: false,
+          errorCode: 'UNDO_PENDING',
+          message: '当前有待确认的悔棋请求，请先同意或拒绝后再继续操作',
+        },
+      };
+      this.send(ctx, ack);
+      return;
+    }
+
     // 2. 乐观并发锁校验：序章同步屏障指令豁免 expectedVersion 互斥，避免并行锁牌冲突
     const isSyncBarrierCmd =
       (room.authState.phase === 'PRELUDE_DRAFT' &&
@@ -1957,6 +2147,8 @@ export class RoomManager {
     const prevState = room.authState;
     const prevVersion = room.stateVersion;
     const prevCommandSeqNo = room.commandSeqNo;
+    const prevPlayerClocks = { ...room.playerClocks };
+    const prevBotRng = { ...room.botRng };
 
     const result = dispatch(prevState, boundCommand);
     if (!result.ok) {
@@ -1974,37 +2166,56 @@ export class RoomManager {
       return;
     }
 
-    // 4. 信息熵安全 Undo 栈维护
-    const sameTurnPureAction =
-      result.undoSafe &&
-      prevState.phase === 'PLAYER_TURN' &&
-      result.state.phase === 'PLAYER_TURN' &&
-      prevState.activePlayerIndex === result.state.activePlayerIndex &&
-      prevState.interruptStack.length === 0 &&
-      result.state.interruptStack.length === 0;
+    const clockIncrementApplied =
+      (boundCommand.type === 'END_TURN' || boundCommand.type === 'RESOLVE_INTERRUPT') &&
+      room.turnClockIncrementSec > 0
+        ? { playerId, amount: room.turnClockIncrementSec }
+        : null;
 
-    if (sameTurnPureAction) {
-      room.undoStack.push({
+    // 4. 协商式悔棋检查点维护（仅当房间开启 allowUndo 时记录最新一步真人操作）
+    if (!room.config.allowUndo || result.state.phase === 'GAME_OVER') {
+      room.lastUndoCheckpoint = null;
+    } else if (
+      boundCommand.type === 'DRAFT_CANCEL_LOCK' ||
+      boundCommand.type === 'CANCEL_TOKEN_PICK_LOCK'
+    ) {
+      if (room.lastUndoCheckpoint?.actorPlayerId === playerId) {
+        room.lastUndoCheckpoint = null;
+      }
+    } else if (
+      (boundCommand.type === 'DRAFT_PICK_CARD' &&
+        prevState.phase === 'PRELUDE_DRAFT' &&
+        result.state.phase === 'PRELUDE_DRAFT' &&
+        prevState.prelude?.draftRound === result.state.prelude?.draftRound) ||
+      (boundCommand.type === 'ELEMENTAL_CONSTRUCTION_SUBMIT' &&
+        prevState.phase === 'PRELUDE_DRAFT' &&
+        result.state.phase === 'PRELUDE_DRAFT') ||
+      (boundCommand.type === 'PICK_SPECIAL_ABILITY_TOKEN' &&
+        prevState.phase === 'PRELUDE_TOKEN_PICK' &&
+        result.state.phase === 'PRELUDE_TOKEN_PICK')
+    ) {
+      // 同轮尚未同步提交的序章锁定自带免费取消按钮，不作为悔棋检查点
+      room.lastUndoCheckpoint = null;
+    } else {
+      room.lastUndoCheckpoint = {
         version: prevVersion,
         state: prevState,
         commandSeqNo: prevCommandSeqNo,
         actorPlayerId: playerId,
-      });
-      if (room.undoStack.length > MAX_UNDO_STACK) {
-        room.undoStack.shift();
-      }
-    } else {
-      // 任何抽牌、掷骰、换人、跨玩家中断或进入非回合阶段，立即清空 undoStack
-      room.undoStack = [];
+        commandType: boundCommand.type,
+        actionSummary: describeCommandForUndo(boundCommand),
+        playerClocksSnapshot: prevPlayerClocks,
+        clockIncrementApplied,
+        botRngSnapshot: prevBotRng,
+        attemptCount: 0,
+        lockedOut: false,
+      };
     }
 
     // 5. 棋钟加秒（完成回合或响应中断后增加步进秒数）
-    if (
-      (boundCommand.type === 'END_TURN' || boundCommand.type === 'RESOLVE_INTERRUPT') &&
-      room.turnClockIncrementSec > 0
-    ) {
+    if (clockIncrementApplied) {
       const curClock = room.playerClocks[playerId] ?? room.turnClockInitialSec;
-      room.playerClocks[playerId] = curClock + room.turnClockIncrementSec;
+      room.playerClocks[playerId] = curClock + clockIncrementApplied.amount;
     }
 
     // 6. 提交状态变更并单事务落盘 SQLite (active_rooms + match_command_logs + 终局 matches)
@@ -2017,7 +2228,8 @@ export class RoomManager {
 
     if (result.state.phase === 'GAME_OVER') {
       room.status = 'FINISHED';
-      room.undoStack = [];
+      room.lastUndoCheckpoint = null;
+      room.pendingUndoRequest = null;
     }
 
     this.pushEventRing(room, prevVersion, nextVersion, result.events, result.state);
@@ -2042,71 +2254,442 @@ export class RoomManager {
 
   private handleUndoRequest(ctx: ClientSessionContext, targetVersion?: number): void {
     const room = this.getClientRoom(ctx);
-    if (!room || !room.authState || room.status !== 'IN_GAME') return;
+    if (!room || !room.authState) {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: { errorCode: 'UNDO_UNAVAILABLE', message: '当前没有进行中的对局' },
+      });
+      return;
+    }
+
+    if (room.status === 'PAUSED') {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: { errorCode: 'ROOM_PAUSED', message: '对局已暂停，等待掉线玩家重连后方可操作' },
+      });
+      this.send(ctx, {
+        type: 'GAME_UNDO_STATE',
+        payload: { undoState: this.buildUndoStateForViewer(room, ctx.playerId) },
+      });
+      return;
+    }
+
+    if (room.status !== 'IN_GAME') {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: { errorCode: 'UNDO_UNAVAILABLE', message: '当前对局状态无法悔棋' },
+      });
+      return;
+    }
 
     this.enqueueRoomWork(room, () => {
-      if (!room.authState || room.undoStack.length === 0) {
+      const playerId = ctx.playerId;
+      if (!room.authState || room.status !== 'IN_GAME' || room.authState.phase === 'GAME_OVER') {
         this.send(ctx, {
           type: 'ERROR',
-          payload: { errorCode: 'UNDO_UNAVAILABLE', message: 'No safe undo checkpoint available' },
+          payload: { errorCode: 'UNDO_UNAVAILABLE', message: '当前对局状态无法悔棋' },
         });
         return;
       }
 
-      const state = room.authState;
-      const activePlayer = state.players[state.activePlayerIndex];
-      if (
-        state.phase !== 'PLAYER_TURN' ||
-        state.interruptStack.length > 0 ||
-        !activePlayer ||
-        activePlayer.id !== ctx.playerId
-      ) {
+      this.expirePendingUndoIfNeeded(room);
+
+      if (!room.config.allowUndo) {
         this.send(ctx, {
           type: 'ERROR',
-          payload: { errorCode: 'UNDO_FORBIDDEN', message: 'Only the active turn player can undo' },
+          payload: { errorCode: 'UNDO_DISABLED', message: '本房间未开启悔棋功能' },
         });
         return;
       }
 
-      let checkpoint: UndoCheckpoint | undefined;
-      if (targetVersion !== undefined) {
-        const idx = room.undoStack.findIndex((c) => c.version === targetVersion);
-        if (idx === -1) {
+      const requesterSeat = playerId
+        ? room.seats.find((s) => s.playerId === playerId && !s.isBot)
+        : undefined;
+      if (!playerId || !requesterSeat) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: { errorCode: 'UNDO_FORBIDDEN', message: '只有参战玩家才能发起悔棋' },
+        });
+        return;
+      }
+
+      if (room.pendingUndoRequest) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: { errorCode: 'UNDO_PENDING', message: '当前已有待确认的悔棋请求' },
+        });
+        return;
+      }
+
+      if ((room.undoUsedByPlayer[playerId] ?? 0) >= MAX_UNDOS_PER_PLAYER) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: {
+            errorCode: 'UNDO_QUOTA_EXHAUSTED',
+            message: `你的本局悔棋次数已用完（0/${MAX_UNDOS_PER_PLAYER}）`,
+          },
+        });
+        return;
+      }
+
+      const checkpoint = room.lastUndoCheckpoint;
+      if (!checkpoint) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: { errorCode: 'UNDO_UNAVAILABLE', message: '当前没有可悔棋的上一步操作' },
+        });
+        return;
+      }
+
+      if (checkpoint.actorPlayerId !== playerId) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: {
+            errorCode: 'UNDO_FORBIDDEN',
+            message: '仅可撤回你自己刚执行的上一步操作（其他玩家行动后不可悔棋）',
+          },
+        });
+        return;
+      }
+
+      if (checkpoint.lockedOut) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: {
+            errorCode: 'UNDO_REJECTED_ALREADY',
+            message: checkpoint.lockedOutReason ?? '本步操作已无法再次发起悔棋',
+          },
+        });
+        return;
+      }
+
+      if (checkpoint.attemptCount >= MAX_UNDO_ATTEMPTS_PER_CHECKPOINT) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: {
+            errorCode: 'UNDO_ATTEMPTS_EXHAUSTED',
+            message: '同一步操作已达悔棋发起上限',
+          },
+        });
+        return;
+      }
+
+      const now = Date.now();
+      const cooldownUntil = room.undoCooldownUntilByPlayer[playerId] ?? 0;
+      if (this.undoCooldownMs > 0 && now < cooldownUntil) {
+        const waitSec = Math.max(1, Math.ceil((cooldownUntil - now) / 1000));
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: {
+            errorCode: 'UNDO_COOLDOWN',
+            message: `悔棋请求过于频繁，请 ${waitSec} 秒后再试`,
+          },
+        });
+        return;
+      }
+
+      if (targetVersion !== undefined && checkpoint.version !== targetVersion) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: { errorCode: 'UNDO_UNAVAILABLE', message: '请求回退的版本已过期' },
+        });
+        return;
+      }
+
+      const approverIds = room.seats
+        .filter((s) => !s.isBot && s.playerId !== playerId)
+        .map((s) => s.playerId);
+
+      // 若有其他真人席位处于离线状态，先拒绝发起避免永久卡死
+      const hasOfflineApprover = approverIds.some((id) => {
+        const seat = room.seats.find((s) => s.playerId === id);
+        return Boolean(seat && !seat.online);
+      });
+      if (hasOfflineApprover) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: { errorCode: 'ROOM_PAUSED', message: '有对手当前离线，暂无法发起悔棋' },
+        });
+        return;
+      }
+
+      checkpoint.attemptCount += 1;
+
+      // 纯人机桌（房间内无其他真人玩家）直接执行悔棋并消耗本局唯一一次机会
+      if (approverIds.length === 0) {
+        this.executeApprovedUndoLocked(room, playerId, requesterSeat.nickname, checkpoint);
+        return;
+      }
+
+      const votes: Record<string, UndoVoteDecision> = {};
+      for (const approverId of approverIds) {
+        votes[approverId] = 'PENDING';
+      }
+
+      room.pendingUndoRequest = {
+        requestId: `undo_${randomBytes(4).toString('hex')}`,
+        requesterId: playerId,
+        requesterName: requesterSeat.nickname,
+        actionSummary: checkpoint.actionSummary,
+        includesBotActions: room.stateVersion > checkpoint.version + 1,
+        stateVersion: room.stateVersion,
+        createdAt: now,
+        expiresAt: now + UNDO_REQUEST_TIMEOUT_MS,
+        serverNow: now,
+        approverIds,
+        votes,
+      };
+
+      this.broadcastUndoStateToAll(room, {
+        outcome: 'PENDING',
+        notice: `${requesterSeat.nickname} 请求悔棋（撤回「${checkpoint.actionSummary}」），等待其他玩家确认`,
+      });
+    });
+  }
+
+  private handleUndoRespond(
+    ctx: ClientSessionContext,
+    payload: Extract<ClientMessage, { type: 'GAME_UNDO_RESPOND' }>['payload'],
+  ): void {
+    const room = this.getClientRoom(ctx);
+    if (!room || !room.authState) {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: { errorCode: 'UNDO_REQUEST_NOT_FOUND', message: '该悔棋请求已失效或已结束' },
+      });
+      return;
+    }
+
+    if (room.status === 'PAUSED') {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: { errorCode: 'ROOM_PAUSED', message: '对局已暂停，等待掉线玩家重连后方可操作' },
+      });
+      this.send(ctx, {
+        type: 'GAME_UNDO_STATE',
+        payload: { undoState: this.buildUndoStateForViewer(room, ctx.playerId) },
+      });
+      return;
+    }
+
+    if (room.status !== 'IN_GAME') {
+      this.send(ctx, {
+        type: 'ERROR',
+        payload: { errorCode: 'UNDO_REQUEST_NOT_FOUND', message: '该悔棋请求已失效或已结束' },
+      });
+      return;
+    }
+
+    this.enqueueRoomWork(room, () => {
+      if (!room.authState || room.status !== 'IN_GAME' || room.authState.phase === 'GAME_OVER') {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: { errorCode: 'UNDO_REQUEST_NOT_FOUND', message: '该悔棋请求已失效或已结束' },
+        });
+        return;
+      }
+
+      this.expirePendingUndoIfNeeded(room);
+
+      const playerId = ctx.playerId;
+      const pending = room.pendingUndoRequest;
+      if (!playerId || !pending || pending.requestId !== payload.requestId) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: { errorCode: 'UNDO_REQUEST_NOT_FOUND', message: '该悔棋请求已失效或已结束' },
+        });
+        return;
+      }
+
+      const now = Date.now();
+      if (payload.decision === 'CANCEL') {
+        if (pending.requesterId !== playerId) {
           this.send(ctx, {
             type: 'ERROR',
-            payload: { errorCode: 'UNDO_UNAVAILABLE', message: 'Requested undo version not found' },
+            payload: { errorCode: 'UNDO_FORBIDDEN', message: '仅发起者可取消悔棋请求' },
           });
           return;
         }
-        checkpoint = room.undoStack[idx];
-        room.undoStack = room.undoStack.slice(0, idx);
-      } else {
-        checkpoint = room.undoStack.pop();
-      }
-
-      if (!checkpoint || checkpoint.actorPlayerId !== ctx.playerId) {
-        this.send(ctx, {
-          type: 'ERROR',
-          payload: { errorCode: 'UNDO_FORBIDDEN', message: 'Undo checkpoint belongs to another player' },
+        room.pendingUndoRequest = null;
+        if (this.undoCooldownMs > 0) {
+          room.undoCooldownUntilByPlayer[playerId] = now + this.undoCooldownMs;
+        }
+        if (
+          room.lastUndoCheckpoint &&
+          room.lastUndoCheckpoint.attemptCount >= MAX_UNDO_ATTEMPTS_PER_CHECKPOINT
+        ) {
+          room.lastUndoCheckpoint.lockedOut = true;
+          room.lastUndoCheckpoint.lockedOutReason = '同一步操作已达悔棋发起上限';
+        }
+        this.broadcastUndoStateToAll(room, {
+          outcome: 'CANCELLED',
+          notice: `${pending.requesterName} 取消了悔棋请求`,
         });
         return;
       }
 
-      room.authState = checkpoint.state;
-      room.commandSeqNo = checkpoint.commandSeqNo;
-      room.stateVersion += 1;
-      room.eventRing = [];
-      room.updatedAt = Date.now();
+      if (!pending.approverIds.includes(playerId)) {
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: { errorCode: 'UNDO_FORBIDDEN', message: '你不在本次悔棋的确认名单中' },
+        });
+        return;
+      }
 
-      this.db.runInTransaction(() => {
-        if (room.matchId) {
-          this.db.truncateMatchCommandLogsAfter(room.matchId, checkpoint.commandSeqNo);
+      if (pending.votes[playerId] !== 'PENDING') {
+        return;
+      }
+
+      const responderSeat = room.seats.find((s) => s.playerId === playerId);
+      const responderName = responderSeat?.nickname ?? ctx.nickname;
+
+      if (payload.decision === 'REJECT') {
+        if (room.lastUndoCheckpoint) {
+          room.lastUndoCheckpoint.lockedOut = true;
+          room.lastUndoCheckpoint.lockedOutReason = '对手已拒绝本次悔棋请求';
         }
-        this.persistRoomRaw(room);
-      });
+        if (this.undoCooldownMs > 0) {
+          room.undoCooldownUntilByPlayer[pending.requesterId] = now + this.undoCooldownMs;
+        }
+        room.pendingUndoRequest = null;
+        this.broadcastUndoStateToAll(room, {
+          outcome: 'REJECTED',
+          notice: `${responderName} 拒绝了 ${pending.requesterName} 的悔棋请求`,
+        });
+        return;
+      }
 
-      this.broadcastSnapshotToAll(room, []);
+      // APPROVE
+      pending.votes[playerId] = 'APPROVED';
+      const allApproved = pending.approverIds.every((id) => pending.votes[id] === 'APPROVED');
+      if (!allApproved) {
+        this.broadcastUndoStateToAll(room, {
+          outcome: 'PENDING',
+          notice: `${responderName} 已同意悔棋，等待其余玩家确认`,
+        });
+        return;
+      }
+
+      const checkpoint = room.lastUndoCheckpoint;
+      if (!checkpoint || checkpoint.actorPlayerId !== pending.requesterId) {
+        room.pendingUndoRequest = null;
+        this.broadcastUndoStateToAll(room, {
+          outcome: 'CANCELLED',
+          notice: '悔棋检查点已失效',
+        });
+        return;
+      }
+
+      this.executeApprovedUndoLocked(room, pending.requesterId, pending.requesterName, checkpoint);
     });
+  }
+
+  private executeApprovedUndoLocked(
+    room: ActiveRoomRuntime,
+    requesterId: string,
+    requesterName: string,
+    checkpoint: UndoCheckpoint,
+  ): void {
+    // 棋钟还原：还原其他玩家在回滚期间消耗的思考时间，并撤销发起者该步获得的加秒（但不退还发起者自己的额外思考耗时）
+    const nextClocks: Record<string, number> = { ...checkpoint.playerClocksSnapshot };
+    const currentRequesterClock = room.playerClocks[requesterId] ?? room.turnClockInitialSec;
+    const revertedIncrement =
+      checkpoint.clockIncrementApplied?.playerId === requesterId
+        ? checkpoint.clockIncrementApplied.amount
+        : 0;
+    const requesterWithoutIncrement = Math.max(0, currentRequesterClock - revertedIncrement);
+    const prevRequesterClock =
+      checkpoint.playerClocksSnapshot[requesterId] ?? requesterWithoutIncrement;
+    nextClocks[requesterId] = Math.min(prevRequesterClock, requesterWithoutIncrement);
+
+    room.authState = checkpoint.state;
+    room.commandSeqNo = checkpoint.commandSeqNo;
+    room.playerClocks = nextClocks;
+    room.botRng = { ...checkpoint.botRngSnapshot };
+    room.stateVersion += 1;
+    // 清空增量追帧 ring，但保留回滚点之前的历史事件供快照日志与局内派生状态使用
+    room.eventRing = [];
+    room.snapshotEventHistory = room.snapshotEventHistory.filter(
+      (b) => b.toVersion <= checkpoint.version,
+    );
+    room.lastClientSeqByPlayer.clear();
+    room.undoUsedByPlayer[requesterId] = (room.undoUsedByPlayer[requesterId] ?? 0) + 1;
+    room.lastUndoCheckpoint = null;
+    room.pendingUndoRequest = null;
+    room.updatedAt = Date.now();
+
+    this.db.runInTransaction(() => {
+      if (room.matchId) {
+        this.db.truncateMatchCommandLogsAfter(room.matchId, checkpoint.commandSeqNo);
+      }
+      this.persistRoomRaw(room);
+    });
+
+    this.broadcastSnapshotToAll(room);
+    const activeIds = this.getClockActivePlayerIds(room.authState);
+    this.broadcastToRoom(room, {
+      type: 'TIMER_TICK',
+      payload: {
+        playerClocks: { ...room.playerClocks },
+        activePlayerId: activeIds[0] ?? null,
+        activePlayerIds: activeIds,
+      },
+    });
+    this.broadcastUndoStateToAll(room, {
+      outcome: 'APPROVED',
+      notice: `${requesterName} 悔棋成功（已回退「${checkpoint.actionSummary}」）`,
+    });
+
+    // 防御性驱动 Bot（若回滚后轮到 Bot 可避免卡死）
+    this.driveBotTurns(room);
+  }
+
+  private expirePendingUndoIfNeeded(room: ActiveRoomRuntime, nowMs = Date.now()): boolean {
+    const pending = room.pendingUndoRequest;
+    if (!pending || nowMs < pending.expiresAt) return false;
+    if (room.lastUndoCheckpoint && room.lastUndoCheckpoint.actorPlayerId === pending.requesterId) {
+      room.lastUndoCheckpoint.lockedOut = true;
+      room.lastUndoCheckpoint.lockedOutReason = '本次悔棋请求已超时，无法重复发起';
+    }
+    if (this.undoCooldownMs > 0) {
+      room.undoCooldownUntilByPlayer[pending.requesterId] = nowMs + this.undoCooldownMs;
+    }
+    room.pendingUndoRequest = null;
+    this.broadcastUndoStateToAll(room, {
+      outcome: 'EXPIRED',
+      notice: '悔棋请求已超时自动取消',
+    });
+    return true;
+  }
+
+  private cancelPendingUndoOrSync(room: ActiveRoomRuntime, notice: string): void {
+    if (room.pendingUndoRequest) {
+      room.pendingUndoRequest = null;
+      this.broadcastUndoStateToAll(room, {
+        outcome: 'CANCELLED',
+        notice,
+      });
+      return;
+    }
+    if (room.authState && room.config.allowUndo) {
+      this.broadcastUndoStateToAll(room);
+    }
+  }
+
+  private broadcastUndoStateToAll(
+    room: ActiveRoomRuntime,
+    meta?: { notice?: string; outcome?: UndoOutcome },
+  ): void {
+    for (const client of this.getConnectedClientsInRoom(room.roomId)) {
+      this.send(client, {
+        type: 'GAME_UNDO_STATE',
+        payload: {
+          undoState: this.buildUndoStateForViewer(room, client.playerId),
+          notice: meta?.notice,
+          outcome: meta?.outcome,
+        },
+      });
+    }
   }
 
   private handleSyncRequest(ctx: ClientSessionContext, lastKnownVersion: number): void {
@@ -2130,6 +2713,7 @@ export class RoomManager {
           }
         }
         const view = projectStateForViewer(room.authState, viewerId);
+        const undoState = this.buildUndoStateForViewer(room, ctx.playerId);
         this.send(ctx, {
           type: 'GAME_PATCH_EVENTS',
           payload: {
@@ -2137,7 +2721,8 @@ export class RoomManager {
             stateVersion: room.stateVersion,
             events: missingEvents,
             view: view as unknown as Record<string, unknown>,
-            canUndo: this.canPlayerUndo(room, ctx.playerId),
+            canUndo: undoState.canRequest,
+            undoState,
           },
         });
         return;
@@ -2236,10 +2821,11 @@ export class RoomManager {
       room.authState = res.state;
       room.stateVersion = nextVersion;
       room.commandSeqNo = nextSeqNo;
-      room.undoStack = [];
       room.updatedAt = Date.now();
       if (res.state.phase === 'GAME_OVER') {
         room.status = 'FINISHED';
+        room.lastUndoCheckpoint = null;
+        room.pendingUndoRequest = null;
       }
 
       this.pushEventRing(room, prevVersion, nextVersion, res.events, res.state);
@@ -2311,6 +2897,7 @@ export class RoomManager {
       commandSeqNo: room.commandSeqNo,
       recentChat: room.recentChat,
       authState: room.authState,
+      undoUsedByPlayer: room.undoUsedByPlayer,
     };
 
     this.db.upsertActiveRoom({
@@ -2333,9 +2920,14 @@ export class RoomManager {
     events: DomainEvent[],
     authStateAfter: GameState,
   ): void {
-    room.eventRing.push({ fromVersion, toVersion, events, authStateAfter });
+    const batch: VersionedEventBatch = { fromVersion, toVersion, events, authStateAfter };
+    room.eventRing.push(batch);
     if (room.eventRing.length > RING_BUFFER_LIMIT) {
       room.eventRing.shift();
+    }
+    room.snapshotEventHistory.push(batch);
+    if (room.snapshotEventHistory.length > RING_BUFFER_LIMIT) {
+      room.snapshotEventHistory.shift();
     }
   }
 
@@ -2361,7 +2953,7 @@ export class RoomManager {
     });
   }
 
-  private broadcastSnapshotToAll(room: ActiveRoomRuntime, rawEvents: DomainEvent[]): void {
+  private broadcastSnapshotToAll(room: ActiveRoomRuntime, rawEvents?: DomainEvent[]): void {
     if (!room.authState) return;
     for (const client of this.getConnectedClientsInRoom(room.roomId)) {
       this.sendSnapshotToClient(room, client, rawEvents);
@@ -2378,20 +2970,22 @@ export class RoomManager {
     const view = projectStateForViewer(room.authState, viewerId);
     const eventsToProject =
       rawEvents ??
-      room.eventRing.flatMap((batch) =>
+      room.snapshotEventHistory.flatMap((batch) =>
         projectEventsForViewer(batch.events, viewerId, { authState: batch.authStateAfter }),
       );
     const recentEvents = rawEvents
       ? projectEventsForViewer(rawEvents, viewerId, { authState: room.authState })
       : eventsToProject;
 
+    const undoState = this.buildUndoStateForViewer(room, client.playerId);
     this.send(client, {
       type: 'GAME_STATE_SNAPSHOT',
       payload: {
         stateVersion: room.stateVersion,
         view: view as unknown as Record<string, unknown>,
         recentEvents,
-        canUndo: this.canPlayerUndo(room, client.playerId),
+        canUndo: undoState.canRequest,
+        undoState,
       },
     });
   }
@@ -2407,6 +3001,7 @@ export class RoomManager {
       const viewerId = this.getViewerIdForRoom(room, client.playerId);
       const view = projectStateForViewer(room.authState, viewerId);
       const events = projectEventsForViewer(rawEvents, viewerId, { authState: room.authState });
+      const undoState = this.buildUndoStateForViewer(room, client.playerId);
       this.send(client, {
         type: 'GAME_PATCH_EVENTS',
         payload: {
@@ -2414,20 +3009,91 @@ export class RoomManager {
           stateVersion: toVersion,
           events,
           view: view as unknown as Record<string, unknown>,
-          canUndo: this.canPlayerUndo(room, client.playerId),
+          canUndo: undoState.canRequest,
+          undoState,
         },
       });
     }
   }
 
-  private canPlayerUndo(room: ActiveRoomRuntime, playerId: string | null): boolean {
-    if (!playerId || !room.authState || room.undoStack.length === 0) return false;
-    if (room.authState.phase !== 'PLAYER_TURN' || room.authState.interruptStack.length > 0) {
-      return false;
+  private buildUndoStateForViewer(
+    room: ActiveRoomRuntime,
+    playerId: string | null,
+  ): UndoStateSummary {
+    const enabled = Boolean(room.config.allowUndo);
+    const remainingByPlayer: Record<string, number> = {};
+    for (const seat of room.seats) {
+      if (!seat.isBot) {
+        const used = room.undoUsedByPlayer[seat.playerId] ?? 0;
+        remainingByPlayer[seat.playerId] = Math.max(0, MAX_UNDOS_PER_PLAYER - used);
+      }
     }
-    const active = room.authState.players[room.authState.activePlayerIndex];
-    const top = room.undoStack[room.undoStack.length - 1];
-    return Boolean(active && top && active.id === playerId && top.actorPlayerId === playerId);
+
+    const now = Date.now();
+    const pendingRequest = room.pendingUndoRequest
+      ? {
+          ...room.pendingUndoRequest,
+          serverNow: now,
+          approverIds: [...room.pendingUndoRequest.approverIds],
+          votes: { ...room.pendingUndoRequest.votes },
+        }
+      : null;
+
+    let canRequest = false;
+    let cannotRequestReason: string | undefined;
+
+    if (!enabled) {
+      cannotRequestReason = '本房间未开启悔棋功能';
+    } else if (!playerId || !room.seats.some((s) => s.playerId === playerId && !s.isBot)) {
+      cannotRequestReason = '观战模式不可发起悔棋';
+    } else if (room.status === 'PAUSED') {
+      cannotRequestReason = '对局已暂停，等待掉线玩家重连';
+    } else if (room.status !== 'IN_GAME' || !room.authState || room.authState.phase === 'GAME_OVER') {
+      cannotRequestReason = '当前对局状态无法悔棋';
+    } else if (room.pendingUndoRequest) {
+      cannotRequestReason = '正在等待悔棋确认';
+    } else if ((room.undoUsedByPlayer[playerId] ?? 0) >= MAX_UNDOS_PER_PLAYER) {
+      cannotRequestReason = `本局悔棋次数已用完（0/${MAX_UNDOS_PER_PLAYER}）`;
+    } else if (!room.lastUndoCheckpoint) {
+      cannotRequestReason = '暂无可悔棋的上一步操作';
+    } else if (room.lastUndoCheckpoint.actorPlayerId !== playerId) {
+      cannotRequestReason = '其他玩家已行动，无法悔棋';
+    } else if (room.lastUndoCheckpoint.lockedOut) {
+      cannotRequestReason =
+        room.lastUndoCheckpoint.lockedOutReason ?? '本步操作已无法再次发起悔棋';
+    } else if (room.lastUndoCheckpoint.attemptCount >= MAX_UNDO_ATTEMPTS_PER_CHECKPOINT) {
+      cannotRequestReason = '同一步操作已达悔棋发起上限';
+    } else if (this.undoCooldownMs > 0 && now < (room.undoCooldownUntilByPlayer[playerId] ?? 0)) {
+      const waitSec = Math.max(
+        1,
+        Math.ceil(((room.undoCooldownUntilByPlayer[playerId] ?? 0) - now) / 1000),
+      );
+      cannotRequestReason = `悔棋冷却中，请 ${waitSec} 秒后再试`;
+    } else {
+      canRequest = true;
+    }
+
+    const previewAction =
+      canRequest && room.lastUndoCheckpoint
+        ? {
+            actionSummary: room.lastUndoCheckpoint.actionSummary,
+            includesBotActions: room.stateVersion > room.lastUndoCheckpoint.version + 1,
+          }
+        : null;
+
+    return {
+      enabled,
+      maxPerPlayer: MAX_UNDOS_PER_PLAYER,
+      remainingByPlayer,
+      canRequest,
+      cannotRequestReason,
+      previewAction,
+      pendingRequest,
+    };
+  }
+
+  private canPlayerUndo(room: ActiveRoomRuntime, playerId: string | null): boolean {
+    return this.buildUndoStateForViewer(room, playerId).canRequest;
   }
 
   private getViewerIdForRoom(room: ActiveRoomRuntime, playerId: string | null): string | null {

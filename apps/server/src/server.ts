@@ -41,6 +41,7 @@ export interface SeasonsServerOptions {
   maxDbSizeBytes?: number;
   disableBackgroundTimers?: boolean;
   commandRateLimit?: { capacity: number; refillPerSec: number };
+  undoCooldownMs?: number;
 }
 
 export interface SeasonsServerInstance {
@@ -136,6 +137,7 @@ export function createSeasonsServer(options: SeasonsServerOptions = {}): Seasons
     maxDbSizeBytes: options.maxDbSizeBytes,
     disableBackgroundTimers: options.disableBackgroundTimers,
     commandRateLimit: options.commandRateLimit,
+    undoCooldownMs: options.undoCooldownMs,
   };
   const roomManager = new RoomManager(managerOpts);
 

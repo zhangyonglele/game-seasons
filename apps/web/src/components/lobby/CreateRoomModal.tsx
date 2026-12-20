@@ -11,8 +11,8 @@ import {
   type GameConfig,
   type GameDifficulty,
 } from '@seasons/protocol';
-import { Clock, Crown, Dices, Lock, Plus, Sparkles, Users, X } from 'lucide-react';
-import { useState } from 'react';
+import { Clock, Crown, Dices, Lock, Plus, Sparkles, Undo2, Users, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { CLOCK_PRESETS, DIFFICULTY_META } from './lobbyHelpers';
 
 interface CreateRoomModalProps {
@@ -41,6 +41,7 @@ export function CreateRoomModal({
   const [useBgaBalanceErrata, setUseBgaBalanceErrata] = useState(true);
   const [finiteEnergyPool, setFiniteEnergyPool] = useState(true);
   const [manualDiceRoll, setManualDiceRoll] = useState(true);
+  const [allowUndo, setAllowUndo] = useState(false);
   const [enableEK, setEnableEK] = useState(false);
   const [enablePOD, setEnablePOD] = useState(false);
   const [enchantmentMode, setEnchantmentMode] = useState<EnchantmentMode>('RANDOM');
@@ -49,6 +50,13 @@ export function CreateRoomModal({
   );
   const [enableSpecialAbilityTokens, setEnableSpecialAbilityTokens] = useState(true);
   const [password, setPassword] = useState('');
+
+  useEffect(() => {
+    if (open) {
+      setAllowUndo(false);
+      setPassword('');
+    }
+  }, [open]);
 
   if (!open) return null;
 
@@ -80,6 +88,7 @@ export function CreateRoomModal({
         useBgaBalanceErrata,
         finiteEnergyPool,
         manualDiceRoll,
+        allowUndo,
         expansions,
         enchantmentMode: anyExpansionActive ? enchantmentMode : 'NONE',
         specifiedEnchantmentId:
@@ -324,6 +333,65 @@ export function CreateRoomModal({
                   {p.label}
                 </button>
               ))}
+            </div>
+          </div>
+
+          {/* 联机协商悔棋专属配置卡 */}
+          <div
+            className={`rounded-2xl border p-3.5 transition-all space-y-2.5 ${
+              allowUndo
+                ? 'border-emerald-400/50 bg-emerald-950/25 shadow-sm shadow-emerald-950/40'
+                : 'border-slate-700/80 bg-slate-950/55 hover:border-slate-600'
+            }`}
+          >
+            <label className="flex items-start justify-between gap-3 cursor-pointer">
+              <div className="flex items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={allowUndo}
+                  onChange={(e) => setAllowUndo(e.target.checked)}
+                  className="mt-1 accent-emerald-400"
+                />
+                <div>
+                  <div className="text-xs font-extrabold text-white flex items-center gap-1.5 flex-wrap">
+                    <Undo2
+                      className={`w-3.5 h-3.5 ${allowUndo ? 'text-emerald-300' : 'text-slate-400'}`}
+                    />
+                    <span>开启联机协商悔棋</span>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                        allowUndo
+                          ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
+                          : 'bg-slate-800 border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      {allowUndo ? '已开启 · 每人每局 1 次' : '默认关闭'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                    适合熟人好友局防止手滑误操作；关闭时局内将隐藏悔棋按钮。
+                  </p>
+                </div>
+              </div>
+            </label>
+
+            <div className="rounded-xl bg-slate-950/70 border border-slate-800/90 px-3 py-2.5 text-[11px] text-slate-300 space-y-1.5 leading-relaxed">
+              <div className="font-bold text-slate-200">悔棋规则与影响范围：</div>
+              <ul className="space-y-1 text-slate-400 list-disc pl-4">
+                <li>
+                  <span className="text-slate-200 font-semibold">可回退范围：</span>
+                  撤回你刚执行的最新 1 步操作（含选骰、抽牌、召唤、晶化、中断选择或刚结束回合）；若期间人机已自动行动会一并回退；一旦其他真人玩家行动后即不可撤回。
+                </li>
+                <li>
+                  <span className="text-slate-200 font-semibold">协商与棋钟：</span>
+                  发起后自动暂停全员棋钟，需其他在线真人玩家全员同意（30 秒超时自动取消；纯人机房立即生效）。成功后撤销该步加秒并还原对手期间耗时，但不退还发起者自己的思考耗时。
+                </li>
+                <li>
+                  <span className="text-slate-200 font-semibold">次数限制：</span>
+                  每人每局仅限成功悔棋 <span className="text-emerald-300 font-bold">1 次</span>
+                  （仅全员同意并回退后消耗；被拒绝、主动撤回或超时均不消耗）。
+                </li>
+              </ul>
             </div>
           </div>
 

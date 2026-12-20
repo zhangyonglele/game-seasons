@@ -496,4 +496,106 @@ describe('WebSocketAdapter client protocol & state materialization', () => {
     expect(leaveMsg.payload.roomCode).toBe('F4BAGT');
     expect(leaveMsg.payload.abandon).toBe(true);
   });
+
+  it('syncs GAME_UNDO_STATE updates and sends GAME_UNDO_RESPOND decisions', () => {
+    const sockets: FakeClientWs[] = [];
+    const adapter = new WebSocketAdapter(() => {
+      const ws = new FakeClientWs();
+      sockets.push(ws);
+      return ws;
+    });
+
+    adapter.connect('ws://localhost:3001/ws', '乙法师');
+    const ws = sockets[0]!;
+    ws.emit('open', {});
+    ws.receiveServer({
+      type: 'AUTH_WELCOME',
+      payload: {
+        playerId: 'usr_b',
+        nickname: '乙法师',
+        sessionToken: 'tok_b',
+      },
+    });
+
+    ws.receiveServer({
+      type: 'GAME_UNDO_STATE',
+      payload: {
+        undoState: {
+          enabled: true,
+          maxPerPlayer: 1,
+          remainingByPlayer: { usr_a: 1, usr_b: 1 },
+          canRequest: false,
+          cannotRequestReason: '正在等待悔棋确认',
+          pendingRequest: {
+            requestId: 'undo_abc1',
+            requesterId: 'usr_a',
+            requesterName: '甲法师',
+            actionSummary: '结束回合',
+            stateVersion: 8,
+            createdAt: 1000,
+            expiresAt: 31000,
+            approverIds: ['usr_b'],
+            votes: { usr_b: 'PENDING' },
+          },
+        },
+        outcome: 'PENDING',
+        notice: '甲法师 请求悔棋（撤回「结束回合」），等待其他玩家确认',
+      },
+    });
+
+    const snap = adapter.getOnlineSnapshot();
+    expect(snap.canUndo).toBe(false);
+    expect(snap.undoState?.pendingRequest?.requestId).toBe('undo_abc1');
+    expect(snap.lastUndoNotice?.text).toContain('甲法师 请求悔棋');
+
+    expect(adapter.respondUndo('undo_abc1', 'APPROVE')).toBe(true);
+    const sentMsg = JSON.parse(ws.sent[ws.sent.length - 1]!) as {
+      type: string;
+      payload: { requestId: string; decision: string };
+    };
+    expect(sentMsg.type).toBe('GAME_UNDO_RESPOND');
+    expect(sentMsg.payload).toEqual({ requestId: 'undo_abc1', decision: 'APPROVE' });
+
+    // L3: 收到 KICKED 时彻底清理 undoState
+    ws.receiveServer({
+      type: 'ERROR',
+      payload: { errorCode: 'KICKED', message: 'You were removed from the room by the host' },
+    });
+    expect(adapter.getOnlineSnapshot().undoState).toBeNull();
+    expect(adapter.getOnlineSnapshot().lastUndoNotice).toBeNull();
+
+    // 再次收到待确认悔棋，然后断网触发 RECONNECTING -> 应立即清理 pendingRequest，避免残留僵尸弹窗（M6）
+    ws.receiveServer({
+      type: 'GAME_UNDO_STATE',
+      payload: {
+        undoState: {
+          enabled: true,
+          maxPerPlayer: 1,
+          remainingByPlayer: { usr_a: 1, usr_b: 1 },
+          canRequest: false,
+          pendingRequest: {
+            requestId: 'undo_abc2',
+            requesterId: 'usr_a',
+            requesterName: '甲法师',
+            actionSummary: '选择季节骰',
+            stateVersion: 9,
+            createdAt: 2000,
+            expiresAt: 32000,
+            serverNow: 2000,
+            approverIds: ['usr_b'],
+            votes: { usr_b: 'PENDING' },
+          },
+        },
+        outcome: 'PENDING',
+      },
+    });
+    expect(adapter.getOnlineSnapshot().undoState?.pendingRequest?.requestId).toBe('undo_abc2');
+
+    ws.emit('close', { code: 1006 });
+    expect(adapter.getOnlineSnapshot().status).toBe('RECONNECTING');
+    expect(adapter.getOnlineSnapshot().canUndo).toBe(false);
+    expect(adapter.getOnlineSnapshot().undoState?.pendingRequest).toBeNull();
+
+    adapter.disconnect();
+  });
 });

@@ -146,6 +146,44 @@ export const RecoverableRoomSummarySchema = z.object({
 });
 export type RecoverableRoomSummary = z.infer<typeof RecoverableRoomSummarySchema>;
 
+export const UndoVoteDecisionSchema = z.enum(['PENDING', 'APPROVED', 'REJECTED']);
+export type UndoVoteDecision = z.infer<typeof UndoVoteDecisionSchema>;
+
+export const UndoOutcomeSchema = z.enum(['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED', 'EXPIRED']);
+export type UndoOutcome = z.infer<typeof UndoOutcomeSchema>;
+
+export const PendingUndoRequestSchema = z.object({
+  requestId: z.string().min(1).max(64),
+  requesterId: z.string().min(1),
+  requesterName: z.string(),
+  actionSummary: z.string(),
+  includesBotActions: z.boolean().optional(),
+  stateVersion: z.number().int().nonnegative(),
+  createdAt: z.number().int().nonnegative(),
+  expiresAt: z.number().int().nonnegative(),
+  serverNow: z.number().int().nonnegative().optional(),
+  approverIds: z.array(z.string()),
+  votes: z.record(UndoVoteDecisionSchema),
+});
+export type PendingUndoRequest = z.infer<typeof PendingUndoRequestSchema>;
+
+export const UndoPreviewActionSchema = z.object({
+  actionSummary: z.string(),
+  includesBotActions: z.boolean(),
+});
+export type UndoPreviewAction = z.infer<typeof UndoPreviewActionSchema>;
+
+export const UndoStateSummarySchema = z.object({
+  enabled: z.boolean(),
+  maxPerPlayer: z.number().int().nonnegative(),
+  remainingByPlayer: z.record(z.number().int().nonnegative()),
+  canRequest: z.boolean(),
+  cannotRequestReason: z.string().optional(),
+  previewAction: UndoPreviewActionSchema.nullable().optional(),
+  pendingRequest: PendingUndoRequestSchema.nullable(),
+});
+export type UndoStateSummary = z.infer<typeof UndoStateSummarySchema>;
+
 export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('AUTH_HELLO'),
@@ -252,6 +290,13 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
     }),
   }),
   z.object({
+    type: z.literal('GAME_UNDO_RESPOND'),
+    payload: z.object({
+      requestId: z.string().min(1).max(64),
+      decision: z.enum(['APPROVE', 'REJECT', 'CANCEL']),
+    }),
+  }),
+  z.object({
     type: z.literal('SYNC_REQUEST'),
     payload: z.object({
       lastKnownVersion: z.number().int().nonnegative(),
@@ -320,6 +365,7 @@ export const ServerMessageSchema = z.discriminatedUnion('type', [
       view: z.record(z.unknown()),
       recentEvents: z.array(DomainEventSchema),
       canUndo: z.boolean().optional(),
+      undoState: UndoStateSummarySchema.optional(),
     }),
   }),
   z.object({
@@ -330,6 +376,15 @@ export const ServerMessageSchema = z.discriminatedUnion('type', [
       events: z.array(DomainEventSchema),
       view: z.record(z.unknown()),
       canUndo: z.boolean().optional(),
+      undoState: UndoStateSummarySchema.optional(),
+    }),
+  }),
+  z.object({
+    type: z.literal('GAME_UNDO_STATE'),
+    payload: z.object({
+      undoState: UndoStateSummarySchema,
+      notice: z.string().optional(),
+      outcome: UndoOutcomeSchema.optional(),
     }),
   }),
   z.object({

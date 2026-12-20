@@ -67,6 +67,7 @@ interface GameStoreState {
   lastConfirmedHumanId: string | null;
   /** 顶部轻提示错误或反馈 */
   toastMessage: string | null;
+  toastTone: 'error' | 'success' | 'info';
   /** Hover 放大检视卡牌 */
   hoveredCard: { cardId: number; instance?: CardInstance } | null;
 
@@ -128,11 +129,12 @@ interface GameStoreState {
   startOnlineGame: () => void;
   rematchOnlineGame: () => void;
   sendOnlineChat: (text: string) => void;
+  respondOnlineUndo: (requestId: string, decision: 'APPROVE' | 'REJECT' | 'CANCEL') => void;
   sendCommand: (cmd: PlayerCommand) => DispatchResult;
   undo: () => void;
   confirmPrivacyShield: () => void;
   stepBotIfNeeded: () => void;
-  setToast: (msg: string | null) => void;
+  setToast: (msg: string | null, tone?: 'error' | 'success' | 'info') => void;
   setHoveredCard: (info: { cardId: number; instance?: CardInstance } | null) => void;
   nextTutorialStep: () => void;
   prevTutorialStep: () => void;
@@ -168,6 +170,8 @@ const EMPTY_ONLINE_SNAPSHOT: OnlineClientSnapshot = {
   gameState: null,
   logs: [],
   canUndo: false,
+  undoState: null,
+  lastUndoNotice: null,
   playerClocks: {},
   clockActivePlayerIds: [],
   myLatencyMs: null,
@@ -207,10 +211,26 @@ function ensureOnlineAdapter(
         (snap.room?.seats ?? []).filter((s) => s.isBot).map((s) => s.playerId),
       );
 
+      let nextToast: { message: string; tone: 'error' | 'success' | 'info' } | undefined;
+      if (snap.lastError && snap.lastError !== prev.online.lastError) {
+        nextToast = { message: snap.lastError, tone: 'error' };
+      } else if (
+        snap.lastUndoNotice &&
+        snap.lastUndoNotice.id !== prev.online.lastUndoNotice?.id
+      ) {
+        const tone =
+          snap.lastUndoNotice.outcome === 'APPROVED'
+            ? 'success'
+            : snap.lastUndoNotice.outcome === 'REJECTED'
+              ? 'error'
+              : 'info';
+        nextToast = { message: snap.lastUndoNotice.text, tone };
+      }
+
       set({
         online: snap,
-        ...(snap.lastError && snap.lastError !== prev.online.lastError
-          ? { toastMessage: snap.lastError }
+        ...(nextToast !== undefined
+          ? { toastMessage: nextToast.message, toastTone: nextToast.tone }
           : {}),
         ...(hasOnlineGame
           ? {
@@ -255,6 +275,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   privacyShieldForPlayerId: null,
   lastConfirmedHumanId: null,
   toastMessage: null,
+  toastTone: 'error',
   hoveredCard: null,
 
   tutorialActive: false,
@@ -507,6 +528,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     get().onlineAdapter?.sendChat(text);
   },
 
+  respondOnlineUndo: (requestId, decision) => {
+    get().onlineAdapter?.respondUndo(requestId, decision);
+  },
+
   sendCommand: (cmd) => {
     const {
       adapter,
@@ -573,7 +598,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     if (!adapter) return;
     if (adapter.undo()) {
       if (isOnlineMatch) {
-        set({ toastMessage: '已向服务端请求安全撤销…' });
+        set({ toastMessage: '正在发起悔棋请求…', toastTone: 'info' });
         return;
       }
       set({
@@ -581,6 +606,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         logs: [...adapter.getLogs()],
         canUndo: adapter.canUndo(),
         toastMessage: '已撤销上一步操作',
+        toastTone: 'success',
       });
     }
   },
@@ -604,7 +630,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     sendCommand(cmd);
   },
 
-  setToast: (msg) => set({ toastMessage: msg }),
+  setToast: (msg, tone = 'error') => set({ toastMessage: msg, toastTone: tone }),
   setHoveredCard: (info) => set({ hoveredCard: info }),
 
   nextTutorialStep: () => {

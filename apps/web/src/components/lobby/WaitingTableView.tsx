@@ -22,6 +22,7 @@ import {
   Send,
   Sparkles,
   Trash2,
+  Undo2,
   UserPlus,
   UserX,
   Users,
@@ -211,6 +212,15 @@ export function WaitingTableView({
                     手摇掷骰
                   </span>
                 )}
+                {room.config.allowUndo && (
+                  <span
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-200 border border-emerald-400/40 font-semibold"
+                    title="每人每局限悔棋 1 次，需其他在线真人玩家同意"
+                  >
+                    <Undo2 className="w-3 h-3" />
+                    允许悔棋（每人1次）
+                  </span>
+                )}
               </div>
 
               {isHost && room.status === 'WAITING' && (
@@ -296,6 +306,24 @@ export function WaitingTableView({
                       </button>
                     </>
                   )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateConfig({
+                        ...room.config,
+                        allowUndo: !room.config.allowUndo,
+                      })
+                    }
+                    title="切换是否允许本桌悔棋（每人每局 1 次，需其他真人玩家同意）"
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold border cursor-pointer transition-all ${
+                      room.config.allowUndo
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
+                        : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'
+                    }`}
+                  >
+                    <Undo2 className="w-3 h-3" />
+                    允许悔棋
+                  </button>
                   <select
                     value={room.config.playerCount}
                     onChange={(e) =>
@@ -313,6 +341,23 @@ export function WaitingTableView({
                 </div>
               )}
             </div>
+
+            {/* 悔棋规则公示条（仅开启时展示，便于所有入座玩家在准备前知晓影响范围） */}
+            {room.config.allowUndo && (
+              <div className="mb-4 rounded-xl border border-emerald-400/35 bg-emerald-950/35 px-3.5 py-2.5 flex items-start gap-2.5 text-xs">
+                <div className="w-7 h-7 rounded-lg bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-emerald-300 shrink-0 mt-0.5">
+                  <Undo2 className="w-3.5 h-3.5" />
+                </div>
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-extrabold text-emerald-200">
+                    本桌已开启「联机协商悔棋」（每人每局限 1 次）
+                  </div>
+                  <p className="text-[11px] text-emerald-100/80 leading-relaxed">
+                    支持回退刚执行的最新 1 步操作（含选骰、抽牌、召唤、中断选择或刚结束回合；若随后人机已行动将一并回退，其他真人行动后不可撤回）。发起后全员棋钟暂停，需其他在线真人玩家全员同意（30 秒超时自动取消，被拒/超时不消耗次数）。
+                  </p>
+                </div>
+              </div>
+            )}
 
             {/* 席位卡牌网格 */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">

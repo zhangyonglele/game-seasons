@@ -68,6 +68,8 @@ export const GameConfigSchema = z.object({
   finiteEnergyPool: z.boolean().default(true),
   /** 是否在每轮开始时停留在 ROUND_ROLL_DICE 阶段，等待起始玩家主动执行 ROLL_SEASON_DICE 掷骰 */
   manualDiceRoll: z.boolean().default(false),
+  /** 是否允许联机对局中发起协商式悔棋（每人每局最多 1 次，需其他在线真人玩家同意；默认关闭） */
+  allowUndo: z.boolean().default(false),
   allowPublicDiscardView: z.boolean().default(false),
   allowSpectators: z.boolean().default(true),
   timerPreset: TimerPresetSchema.default('UNLIMITED'),

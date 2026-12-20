@@ -91,6 +91,7 @@ import { GameOverScreen } from './GameOverScreen';
 import { HandCardTray } from './HandCardTray';
 import { InterruptModalRouter } from './InterruptModalRouter';
 import { OnlineChatDrawer } from './OnlineChatDrawer';
+import { OnlineUndoConfirmModal, OnlineUndoModal } from './OnlineUndoModal';
 import { PeekableModal } from './PeekableModal';
 import { PlayerLatencyBadge } from './PlayerLatencyBadge';
 import { PowerCard } from './PowerCard';
@@ -147,6 +148,7 @@ export function GameBoard({ state }: Props) {
   const confirmPrivacyShield = useGameStore((s) => s.confirmPrivacyShield);
   const stepBotIfNeeded = useGameStore((s) => s.stepBotIfNeeded);
   const toastMessage = useGameStore((s) => s.toastMessage);
+  const toastTone = useGameStore((s) => s.toastTone);
   const setToast = useGameStore((s) => s.setToast);
   const returnToHome = useGameStore((s) => s.returnToHome);
   const coachEnabled = useGameStore((s) => s.coachEnabled);
@@ -160,10 +162,26 @@ export function GameBoard({ state }: Props) {
   const isOnlineMatch = useGameStore((s) => s.isOnlineMatch);
   const online = useGameStore((s) => s.online);
   const sendOnlineChat = useGameStore((s) => s.sendOnlineChat);
+  const respondOnlineUndo = useGameStore((s) => s.respondOnlineUndo);
   const diceSoundEnabled = useGameStore((s) => s.diceSoundEnabled);
+
+  const onlineUndoEnabled = Boolean(
+    online.undoState?.enabled ?? online.room?.config.allowUndo ?? state.config.allowUndo,
+  );
+  const onlineUndoMax = online.undoState?.maxPerPlayer ?? 1;
+  const onlineMyRemainingUndos =
+    online.playerId && online.undoState
+      ? online.undoState.remainingByPlayer[online.playerId]
+      : undefined;
+  const onlineUndoPreview = isOnlineMatch ? (online.undoState?.previewAction ?? null) : null;
+  const onlinePendingUndo = isOnlineMatch ? (online.undoState?.pendingRequest ?? null) : null;
+  const otherOnlineHumanNames = (online.room?.seats ?? [])
+    .filter((s) => !s.isBot && s.playerId !== online.playerId)
+    .map((s) => s.nickname);
 
   const [showLog, setShowLog] = useState(false);
   const [showChat, setShowChat] = useState(false);
+  const [showOnlineUndoConfirm, setShowOnlineUndoConfirm] = useState(false);
   const [showTransmute, setShowTransmute] = useState(false);
   const [showExchange, setShowExchange] = useState(false);
   const [pendingBonusConfirm, setPendingBonusConfirm] =
@@ -529,12 +547,21 @@ export function GameBoard({ state }: Props) {
     setIsBonusConfirmMinimized(false);
     setElementalAmuletCard(null);
     setIsElementalAmuletMinimized(false);
+    setSummonDiscountCard(null);
+    setIsSummonDiscountMinimized(false);
     setEndTurnWarnings(null);
     setIsEndTurnWarningsMinimized(false);
     setShowFertileGraveModal(false);
     setIsFertileGraveMinimized(false);
     setConfirmingTokenUse(false);
+    setShowOnlineUndoConfirm(false);
   }, [state.version]);
+
+  useEffect(() => {
+    if (!canUndo || onlinePendingUndo !== null) {
+      setShowOnlineUndoConfirm(false);
+    }
+  }, [canUndo, onlinePendingUndo]);
 
   // 监听新增奖励行动事件，给出即时横幅与局部高亮脉冲反馈（本地与联机统一生效，撤销时自动清除）
   useEffect(() => {
@@ -705,6 +732,8 @@ export function GameBoard({ state }: Props) {
       confirmingTokenUse ||
       showPrivatePeekModal ||
       privacyShieldForPlayerId !== null ||
+      onlinePendingUndo !== null ||
+      showOnlineUndoConfirm ||
       (topInterrupt && !botPlayerIds.has(topInterrupt.targetPlayerId)),
   );
 
@@ -721,6 +750,8 @@ export function GameBoard({ state }: Props) {
       confirmingTokenUse ||
       showPrivatePeekModal ||
       privacyShieldForPlayerId !== null ||
+      onlinePendingUndo !== null ||
+      showOnlineUndoConfirm ||
       (visibleInterrupt !== null && !isInterruptMinimized) ||
       (topInterrupt && !visibleInterrupt && !botPlayerIds.has(topInterrupt.targetPlayerId)) ||
       (state.phase === 'GAME_OVER' && !isGameOverMinimized),
@@ -742,7 +773,11 @@ export function GameBoard({ state }: Props) {
     return true;
   }, [hasMinimizedActionModal, setToast]);
 
-  const shortcutAllowedBase = !showRulebook && privacyShieldForPlayerId === null;
+  const shortcutAllowedBase =
+    !showRulebook &&
+    privacyShieldForPlayerId === null &&
+    onlinePendingUndo === null &&
+    !showOnlineUndoConfirm;
   const canUseDiceMinimizeShortcut =
     canMinimizeDiceArena &&
     shortcutAllowedBase &&
@@ -1390,16 +1425,42 @@ export function GameBoard({ state }: Props) {
             <HelpCircle className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">规则</span>
           </button>
-          <button
-            type="button"
-            disabled={!canUndo}
-            onClick={undo}
-            title="安全撤销（仅在未触发抽牌/重掷/对手中断时可用）"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 border border-slate-700 hover:border-slate-500 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-            撤销
-          </button>
+          {!isOnlineMatch ? (
+            <button
+              type="button"
+              disabled={!canUndo}
+              onClick={undo}
+              title="安全撤销（仅在未触发抽牌/重掷/对手中断时可用）"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 border border-slate-700 hover:border-slate-500 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              撤销
+            </button>
+          ) : (
+            onlineUndoEnabled && (
+              <button
+                type="button"
+                disabled={!canUndo}
+                onClick={() => setShowOnlineUndoConfirm(true)}
+                title={
+                  canUndo
+                    ? `点击查看影响范围并发起悔棋：可撤回「${onlineUndoPreview?.actionSummary ?? '上一步操作'}」（每人每局仅限 ${onlineUndoMax} 次）`
+                    : (online.undoState?.cannotRequestReason ?? '当前不可悔棋')
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/15 border border-emerald-400/45 text-emerald-200 hover:bg-emerald-500/25 shadow-sm shadow-emerald-950/40 disabled:bg-slate-800 disabled:border-slate-700 disabled:text-slate-400 disabled:opacity-45 disabled:shadow-none cursor-pointer disabled:cursor-not-allowed"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+                <span>
+                  悔棋
+                  {onlineMyRemainingUndos !== undefined && (
+                    <span className="ml-1 font-mono text-[11px] opacity-90">
+                      ({onlineMyRemainingUndos}/{onlineUndoMax})
+                    </span>
+                  )}
+                </span>
+              </button>
+            )
+          )}
           <button
             type="button"
             onClick={() => setShowLog((v) => !v)}
@@ -2921,7 +2982,7 @@ export function GameBoard({ state }: Props) {
 
       {/* 顶部错误/奖励激活/命运之骰反馈浮层 */}
       {(toastMessage || bonusBanner || destinyRollBanner) && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 max-w-[92vw]">
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[80] flex flex-col items-center gap-2 max-w-[92vw]">
           {destinyRollBanner && (
             <div
               key={destinyRollBanner.id}
@@ -2976,7 +3037,16 @@ export function GameBoard({ state }: Props) {
           )}
 
           {toastMessage && (
-            <div className="px-4 py-2 rounded-xl bg-rose-950/95 border border-rose-400/60 text-rose-100 text-xs font-semibold shadow-2xl">
+            <div
+              role="status"
+              className={`px-4 py-2 rounded-xl border text-xs font-semibold shadow-2xl ${
+                toastTone === 'success'
+                  ? 'bg-emerald-950/95 border-emerald-400/60 text-emerald-100'
+                  : toastTone === 'info'
+                    ? 'bg-slate-900/95 border-sky-400/50 text-sky-100'
+                    : 'bg-rose-950/95 border-rose-400/60 text-rose-100'
+              }`}
+            >
               {toastMessage}
             </div>
           )}
@@ -3646,6 +3716,31 @@ export function GameBoard({ state }: Props) {
             </div>
           </div>
         </div>
+      )}
+
+      {/* 联机悔棋发起前：影响范围二次确认弹窗 */}
+      {isOnlineMatch && showOnlineUndoConfirm && canUndo && !onlinePendingUndo && (
+        <OnlineUndoConfirmModal
+          previewAction={onlineUndoPreview}
+          remainingUndos={onlineMyRemainingUndos ?? onlineUndoMax}
+          maxUndos={onlineUndoMax}
+          otherHumanNames={otherOnlineHumanNames}
+          onCancel={() => setShowOnlineUndoConfirm(false)}
+          onConfirm={() => {
+            setShowOnlineUndoConfirm(false);
+            undo();
+          }}
+        />
+      )}
+
+      {/* 联机协商悔棋确认弹窗 */}
+      {onlinePendingUndo && (
+        <OnlineUndoModal
+          pending={onlinePendingUndo}
+          myPlayerId={online.playerId}
+          seats={online.room?.seats ?? []}
+          onRespond={respondOnlineUndo}
+        />
       )}
 
       {/* 终局算分结算大屏 */}

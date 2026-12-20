@@ -10,6 +10,7 @@ import {
   Lock,
   LogIn,
   Plus,
+  Undo2,
   Users,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -120,6 +121,15 @@ export function RoomTableCard({
                 <span className="inline-flex items-center gap-0.5 text-[10px] px-2 py-0.5 rounded-full bg-slate-800/70 text-amber-200/85 border border-slate-700/70 whitespace-nowrap">
                   <Dices className="w-2.5 h-2.5" />
                   手摇骰
+                </span>
+              )}
+              {room.config.allowUndo && (
+                <span
+                  className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-200 border border-emerald-400/35 whitespace-nowrap"
+                  title="每人每局限悔棋 1 次，需其他在线真人玩家同意"
+                >
+                  <Undo2 className="w-2.5 h-2.5" />
+                  允许悔棋
                 </span>
               )}
             </div>

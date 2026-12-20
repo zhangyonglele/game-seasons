@@ -17,6 +17,7 @@ describe('packages/protocol Zod schemas', () => {
       useBgaBalanceErrata: true,
       finiteEnergyPool: true,
       manualDiceRoll: false,
+      allowUndo: false,
       allowPublicDiscardView: false,
       allowSpectators: true,
       timerPreset: 'UNLIMITED',
@@ -166,5 +167,38 @@ describe('packages/protocol Zod schemas', () => {
       payload: { latencies: { usr_a: 35, usr_b: 128 } },
     });
     expect(latenciesBroadcast.success).toBe(true);
+
+    const undoRespond = ClientMessageSchema.safeParse({
+      type: 'GAME_UNDO_RESPOND',
+      payload: { requestId: 'undo_1', decision: 'APPROVE' },
+    });
+    expect(undoRespond.success).toBe(true);
+
+    const undoStateMsg = ServerMessageSchema.safeParse({
+      type: 'GAME_UNDO_STATE',
+      payload: {
+        undoState: {
+          enabled: true,
+          maxPerPlayer: 1,
+          remainingByPlayer: { usr_a: 1, usr_b: 1 },
+          canRequest: false,
+          cannotRequestReason: '正在等待悔棋确认',
+          pendingRequest: {
+            requestId: 'undo_1',
+            requesterId: 'usr_a',
+            requesterName: 'Alice',
+            actionSummary: '选择季节骰',
+            stateVersion: 4,
+            createdAt: 1000,
+            expiresAt: 31000,
+            approverIds: ['usr_b'],
+            votes: { usr_b: 'PENDING' },
+          },
+        },
+        outcome: 'PENDING',
+        notice: 'Alice 请求悔棋',
+      },
+    });
+    expect(undoStateMsg.success).toBe(true);
   });
 });
