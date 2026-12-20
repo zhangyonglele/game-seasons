@@ -1,7 +1,15 @@
+import type { Season } from '@seasons/game-data';
 import type { GamePhase } from '@seasons/protocol';
 import { Bot, Check, ChevronDown, ChevronRight, Crown, Sparkles } from 'lucide-react';
 import { memo } from 'react';
 import { getTurnOrderTooltip, type PlayerTurnOrderEntry } from '../utils/turnOrder';
+import {
+  ArcaneDivider,
+  SEASON_CHROME_THEMES,
+  SeasonGlyphIcon,
+  SorcererMedallion,
+  getPlayerBoardTheme,
+} from './ArcaneTheme';
 
 const PLAYER_COLOR_DOT: Record<string, string> = {
   blue: 'bg-sky-400',
@@ -92,6 +100,8 @@ export interface TurnOrderBarProps {
   orientation?: 'horizontal' | 'vertical';
   /** 纵置模式下展示在顶部的当前阶段徽标文案 */
   phaseLabel?: string;
+  /** 当前季节（用于纵置顺位轨的四季边缘色调与纹章呼应） */
+  season?: Season;
 }
 
 /**
@@ -110,31 +120,36 @@ export const TurnOrderBar = memo(function TurnOrderBar({
   isTimeDieSealBeat = false,
   orientation = 'horizontal',
   phaseLabel,
+  season = 'winter',
 }: TurnOrderBarProps) {
   if (entries.length === 0) return null;
 
   const totalPlayers = entries.length;
+  const seasonChrome = SEASON_CHROME_THEMES[season];
 
   if (orientation === 'vertical') {
     return (
       <aside
         data-tutorial-target="turn-order-bar"
         aria-label="本轮玩家执行顺位"
-        className="w-[126px] xl:w-[138px] shrink-0 border-r border-slate-800/80 bg-slate-950/50 py-3 px-2 flex flex-col gap-2.5 overflow-y-auto select-none"
+        className={`relative w-[126px] xl:w-[138px] shrink-0 border-r border-amber-200/15 bg-gradient-to-b ${seasonChrome.railTint} py-3 px-2 flex flex-col gap-2.5 overflow-y-auto select-none shadow-[inset_-1px_0_0_rgba(251,191,36,0.06)]`}
       >
         {/* 顶部当前阶段徽标 + 顺位标题 */}
         <div className="flex flex-col items-center gap-1.5 shrink-0">
           {phaseLabel && (
-            <span className="w-full text-center px-2 py-1 rounded-xl text-[11px] font-extrabold bg-slate-900/90 border border-amber-400/35 text-amber-200 shadow-sm truncate">
-              {phaseLabel}
+            <span
+              className={`w-full inline-flex items-center justify-center gap-1.5 text-center px-2 py-1 rounded-xl text-[11px] font-extrabold bg-gradient-to-b ${seasonChrome.plaqueBg} border text-amber-100 shadow-[0_2px_10px_rgba(2,6,23,0.45),inset_0_1px_0_rgba(255,255,255,0.08)] truncate`}
+            >
+              <SeasonGlyphIcon season={season} className="w-3 h-3 opacity-90" />
+              <span className="truncate">{phaseLabel}</span>
             </span>
           )}
           <div className="w-full flex items-center justify-center gap-1.5 pt-0.5">
-            <span className="h-px flex-1 bg-gradient-to-r from-transparent to-slate-700/80" />
-            <span className="text-[10px] font-bold tracking-widest text-slate-400 shrink-0">
+            <ArcaneDivider className="flex-1" />
+            <span className="text-[10px] font-bold tracking-widest text-amber-200/75 shrink-0">
               顺位
             </span>
-            <span className="h-px flex-1 bg-gradient-to-l from-transparent to-slate-700/80" />
+            <ArcaneDivider className="flex-1" />
           </div>
         </div>
 
@@ -166,12 +181,21 @@ export const TurnOrderBar = memo(function TurnOrderBar({
                       ? 'border-sky-400/50 bg-slate-900/85 text-slate-100'
                       : 'border-slate-700/80 bg-slate-900/75 text-slate-300';
 
+            const playerTheme = getPlayerBoardTheme(entry.player.color);
+
             return (
               <div key={entry.player.id} className="w-full flex flex-col items-center gap-1">
                 <div
                   title={getTurnOrderTooltip(entry, totalPlayers, phase)}
-                  className={`w-full rounded-xl border px-2 py-1.5 transition-all space-y-1 ${cardClass}`}
+                  className={`relative overflow-hidden w-full rounded-xl border px-2 py-1.5 transition-all space-y-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] ${cardClass}`}
                 >
+                  {/* 顶部法师秘社细色带 */}
+                  <div
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r ${playerTheme.crestBand} ${
+                      isDone ? 'opacity-30' : 'opacity-80'
+                    }`}
+                  />
                   {/* 第 1 行：位次/皇冠 + 状态标签 */}
                   <div className="flex items-center justify-between gap-1">
                     <span
@@ -216,13 +240,11 @@ export const TurnOrderBar = memo(function TurnOrderBar({
                     )}
                   </div>
 
-                  {/* 第 2 行：颜色圆点 + 玩家名 + 我/Bot 标 */}
-                  <div className="flex items-center gap-1 min-w-0">
-                    <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${
-                        PLAYER_COLOR_DOT[entry.player.color] ?? 'bg-slate-400'
-                      } ${isDone ? 'opacity-60' : ''}`}
-                    />
+                  {/* 第 2 行：颜色徽章 + 玩家名 + 我/Bot 标 */}
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className={isDone ? 'opacity-55' : ''}>
+                      <SorcererMedallion color={entry.player.color} size="xs" />
+                    </span>
                     <span
                       className={`text-[11px] font-bold truncate flex-1 min-w-0 ${
                         isActingNow || entry.isInterruptTarget
@@ -252,10 +274,10 @@ export const TurnOrderBar = memo(function TurnOrderBar({
                 </div>
 
                 {idx < entries.length - 1 && (
-                  <ChevronDown
-                    className="w-3.5 h-3.5 text-slate-600 shrink-0"
-                    aria-hidden="true"
-                  />
+                  <div className="flex flex-col items-center -my-0.5 text-amber-300/45" aria-hidden="true">
+                    <span className="w-px h-1.5 bg-gradient-to-b from-amber-300/45 to-amber-300/20" />
+                    <ChevronDown className="w-3 h-3 -mt-1 shrink-0" />
+                  </div>
                 )}
               </div>
             );

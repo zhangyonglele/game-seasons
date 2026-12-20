@@ -10,6 +10,7 @@ import {
 import { memo, useEffect, useRef } from 'react';
 import { getCardText } from '../data/cardTexts';
 import { useGameStore } from '../store/gameStore';
+import { ArcaneCornerFiligree, ArcaneDivider } from './ArcaneTheme';
 import { CrystalBadge, ElementIcon, TimingBadge } from './ElementIcon';
 
 interface PowerCardProps {
@@ -128,10 +129,10 @@ export const PowerCard = memo(function PowerCard({
 
   const prestigeCls =
     def.prestigePoints > 0
-      ? 'bg-amber-400/20 text-amber-200 border-amber-400/60'
+      ? 'bg-gradient-to-b from-amber-300/28 to-amber-700/35 text-amber-100 border-amber-300/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
       : def.prestigePoints < 0
-        ? 'bg-rose-500/25 text-rose-200 border-rose-400/60'
-        : 'bg-slate-600/30 text-slate-300 border-slate-400/40';
+        ? 'bg-gradient-to-b from-rose-500/30 to-rose-900/45 text-rose-100 border-rose-400/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'
+        : 'bg-gradient-to-b from-slate-600/35 to-slate-800/50 text-slate-200 border-slate-400/45';
 
   const handleMouseEnter = () => {
     if (disableHoverInspector) return;
@@ -157,15 +158,25 @@ export const PowerCard = memo(function PowerCard({
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
         title={disabledReason ?? `${def.nameZh}：${text.summary}`}
-        className={`group relative flex flex-col justify-between rounded-lg border text-left transition-all duration-200 p-1.5 w-[108px] h-[74px] bg-slate-900/90 ${
-          isItem ? 'border-violet-500/60' : 'border-orange-500/60'
+        className={`group relative overflow-hidden flex flex-col justify-between rounded-lg border text-left transition-all duration-200 p-1.5 w-[108px] h-[74px] shadow-[0_3px_10px_rgba(2,6,23,0.55),inset_0_1px_0_rgba(255,255,255,0.08)] ${
+          isItem
+            ? 'border-violet-400/65 bg-[linear-gradient(165deg,rgba(32,24,58,0.96)_0%,rgba(14,17,34,0.98)_100%)]'
+            : 'border-orange-400/65 bg-[linear-gradient(165deg,rgba(48,26,18,0.96)_0%,rgba(18,14,24,0.98)_100%)]'
         } ${actionable ? 'card-actionable-glow cursor-pointer hover:-translate-y-0.5' : ''} ${
           selected ? 'ring-2 ring-amber-400 border-amber-300' : ''
         } ${isTapped ? 'opacity-65 saturate-50' : ''} ${isSilenced ? 'opacity-70 grayscale-[55%] border-rose-400/70' : ''}`}
       >
         <div
           className={`absolute inset-x-0 top-0 h-1 rounded-t-lg ${
-            isItem ? 'bg-violet-500' : 'bg-orange-500'
+            isItem
+              ? 'bg-gradient-to-r from-violet-600 via-purple-300 to-violet-600'
+              : 'bg-gradient-to-r from-orange-600 via-amber-300 to-orange-600'
+          }`}
+        />
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-[2px] rounded-[6px] border ${
+            isItem ? 'border-violet-300/12' : 'border-amber-300/14'
           }`}
         />
         <div className="flex items-start justify-between gap-1 pt-0.5">
@@ -242,19 +253,33 @@ export const PowerCard = memo(function PowerCard({
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
       title={isFloating ? undefined : disabledReason}
-      className={`group relative flex flex-col justify-between rounded-xl border-2 text-left transition-all duration-200 select-none ${sizeAndOverflowCls} bg-gradient-to-b from-slate-800/95 via-slate-900/95 to-slate-950/95 shrink-0 ${
-        isItem ? 'border-violet-500/80' : 'border-orange-500/80'
+      className={`group relative flex flex-col justify-between rounded-xl border-2 text-left transition-all duration-200 select-none ${sizeAndOverflowCls} shrink-0 shadow-[0_8px_22px_rgba(2,6,23,0.62),inset_0_1px_0_rgba(255,255,255,0.1)] ${
+        isItem
+          ? 'border-violet-400/80 bg-[linear-gradient(170deg,rgba(33,24,62,0.97)_0%,rgba(17,21,40,0.98)_46%,rgba(9,11,23,0.99)_100%)]'
+          : 'border-orange-400/80 bg-[linear-gradient(170deg,rgba(52,27,18,0.97)_0%,rgba(24,18,30,0.98)_46%,rgba(11,9,19,0.99)_100%)]'
       } ${interactionCls} ${selected ? 'ring-2 ring-amber-400 border-amber-300 -translate-y-1.5' : ''} ${
         isTapped ? 'rotate-6 hover:rotate-0 opacity-75 saturate-50' : ''
       } ${isSilenced ? 'grayscale-[55%] opacity-75 border-rose-400/80' : ''}`}
     >
-      {/* 顶部魔器/神仆色带 */}
+      {/* 顶部魔器/神仆金属纹章色带 */}
       <div
         className={`absolute inset-x-0 top-0 h-1.5 rounded-t-[10px] ${
           isItem
-            ? 'bg-gradient-to-r from-violet-600 via-purple-400 to-violet-600'
-            : 'bg-gradient-to-r from-orange-600 via-amber-400 to-orange-600'
+            ? 'bg-gradient-to-r from-violet-700 via-purple-300 to-violet-700'
+            : 'bg-gradient-to-r from-orange-700 via-amber-300 to-orange-700'
         }`}
+      />
+      {/* 卡面内嵌细金/紫银边线与微雕四角 */}
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-[3px] rounded-[9px] border ${
+          isItem ? 'border-violet-300/18' : 'border-amber-300/20'
+        }`}
+      />
+      <ArcaneCornerFiligree
+        color={isItem ? 'rgba(196, 181, 253, 0.34)' : 'rgba(253, 224, 71, 0.34)'}
+        size={11}
+        inset={5}
       />
 
       {/* 费用与声望顶栏 */}
@@ -317,18 +342,19 @@ export const PowerCard = memo(function PowerCard({
             <TimingBadge key={t} timing={t} />
           ))}
         </div>
+        <ArcaneDivider tone={isItem ? 'violet' : 'orange'} className="mt-1.5 opacity-80" />
       </div>
 
       {/* 简明效果区 */}
       <p
         className={`${
           isFloating
-            ? 'mt-2 text-[11px] leading-relaxed text-slate-100 flex-1'
+            ? 'mt-1.5 text-[11px] leading-relaxed text-slate-100 flex-1'
             : isHandRest
-              ? `mt-1.5 text-[11px] leading-snug text-slate-300 flex-1 ${
+              ? `mt-1 text-[11px] leading-snug text-slate-200/95 flex-1 ${
                   hasIndependentContainer ? 'line-clamp-3' : 'line-clamp-4'
                 }`
-              : 'mt-2 text-[11px] leading-snug text-slate-300 line-clamp-4 flex-1'
+              : 'mt-1.5 text-[11px] leading-snug text-slate-200/95 line-clamp-4 flex-1'
         }`}
       >
         {text.summary}

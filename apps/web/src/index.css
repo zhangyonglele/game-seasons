@@ -1120,6 +1120,88 @@
   animation: season-dot-wave 0.68s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+/* ==================== 终局结算飞分命中与大法师加冕动效 ==================== */
+@keyframes settlement-score-hit {
+  0% {
+    transform: scale(1);
+  }
+  34% {
+    transform: scale(1.16);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.settlement-score-hit {
+  animation: settlement-score-hit 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes settlement-chip-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.76);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.settlement-chip-pop {
+  animation: settlement-chip-pop 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes settlement-crown-bloom {
+  0% {
+    transform: scale(0.72) rotate(-8deg);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.75);
+  }
+  48% {
+    transform: scale(1.16) rotate(4deg);
+    box-shadow:
+      0 0 36px 8px rgba(251, 191, 36, 0.52),
+      0 0 0 6px rgba(254, 240, 138, 0.35);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+    box-shadow:
+      0 0 24px 2px rgba(251, 191, 36, 0.34),
+      0 0 0 1px rgba(253, 224, 71, 0.55);
+  }
+}
+
+.settlement-crown-bloom {
+  animation: settlement-crown-bloom 0.72s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes settlement-winner-card-reveal {
+  0% {
+    transform: scale(0.98);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.7);
+  }
+  45% {
+    transform: scale(1.025);
+    box-shadow:
+      0 0 32px 4px rgba(251, 191, 36, 0.42),
+      0 0 0 2px rgba(253, 224, 71, 0.9);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow:
+      0 0 22px rgba(251, 191, 36, 0.24),
+      0 0 0 1px rgba(251, 191, 36, 0.65);
+  }
+}
+
+.settlement-winner-card-reveal {
+  animation: settlement-winner-card-reveal 0.78s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .season-particles-stage,
   .season-shockwave-ring,
@@ -1130,7 +1212,11 @@
   .draft-turn-beacon::after,
   .dice-tray-active-glow::after,
   .dice-actionable-aura,
-  .action-console-active-glow::before {
+  .action-console-active-glow::before,
+  .settlement-score-hit,
+  .settlement-chip-pop,
+  .settlement-crown-bloom,
+  .settlement-winner-card-reveal {
     animation-duration: 0.01ms;
   }
 }

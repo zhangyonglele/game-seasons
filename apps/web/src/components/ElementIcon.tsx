@@ -60,7 +60,7 @@ export const CrystalBadge = memo(function CrystalBadge({
         : 'text-sm px-2.5 py-1';
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full bg-fuchsia-500/20 border border-fuchsia-400/40 text-fuchsia-200 font-semibold ${cls}`}
+      className={`inline-flex items-center gap-1 rounded-full bg-gradient-to-b from-fuchsia-500/28 to-purple-950/55 border border-fuchsia-300/50 text-fuchsia-100 font-bold shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] ${cls}`}
       title="水晶"
     >
       <svg viewBox="0 0 24 24" className="w-3 h-3 fill-fuchsia-300 shrink-0" aria-hidden="true">

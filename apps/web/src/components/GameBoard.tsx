@@ -25,7 +25,6 @@ import {
   getCardDefinition,
   getEnchantmentDefinition,
   getEnergyStockpilePerElement,
-  getSeasonFromMonth,
   getSpecialAbilityTokenDefinition,
   type BonusActionType,
   type ElementType,
@@ -63,6 +62,7 @@ import {
   type BonusActivationFeedback,
   type ConfirmableBonusActionType,
 } from '../utils/bonusActions';
+import { computeEndgameWarningState } from '../utils/endgameWarning';
 import { computeTimeDieAdvancePreview } from '../utils/timeTrackPreview';
 import { needsManualDiscountChoice } from '../utils/summonDiscount';
 import { buildTurnOrderLookup, computeRoundTurnOrder } from '../utils/turnOrder';
@@ -83,6 +83,7 @@ import { DiceArenaStage } from './DiceArenaStage';
 import { DiceResourceVfxLayer } from './DiceResourceVfxLayer';
 import { DiePickFlightLayer } from './DiePickFlightLayer';
 import { CrystalBadge, ElementIcon, PipsView } from './ElementIcon';
+import { EndgameWarningBanner } from './EndgameWarningBanner';
 import { ElementalAmuletModal } from './ElementalAmuletModal';
 import type { ElementTokenLiveContext } from './ElementTokenInspectModal';
 import { ExchangeEnergyModal } from './ExchangeEnergyModal';
@@ -97,6 +98,15 @@ import { PlayerLatencyBadge } from './PlayerLatencyBadge';
 import { PowerCard } from './PowerCard';
 import { PreludeStage } from './PreludeStage';
 import { ResourceEffectVfxLayer } from './ResourceEffectVfxLayer';
+import {
+  ArcaneCornerFiligree,
+  ArcaneDivider,
+  BattlefieldCornerFrame,
+  SEASON_CHROME_THEMES,
+  SeasonGlyphIcon,
+  SorcererMedallion,
+  getPlayerBoardTheme,
+} from './ArcaneTheme';
 import { SeasonBattlefieldBackdrop } from './SeasonBattlefieldBackdrop';
 import { SeasonDieView } from './SeasonDieView';
 import { SeasonTransitionVfxLayer } from './SeasonTransitionVfxLayer';
@@ -112,13 +122,6 @@ interface Props {
 }
 
 const ElementTokenInspectModal = lazy(() => import('./ElementTokenInspectModal'));
-
-const COLOR_DOT: Record<string, string> = {
-  blue: 'bg-sky-400',
-  green: 'bg-emerald-400',
-  yellow: 'bg-amber-400',
-  red: 'bg-rose-400',
-};
 
 const SEASON_BACKDROP_STYLES: Record<Season, string> = {
   winter:
@@ -441,6 +444,16 @@ export function GameBoard({ state }: Props) {
     state.board.month,
     state.board.pendingGameEndAfterRound,
   ]);
+
+  const endgameWarning = useMemo(
+    () =>
+      computeEndgameWarningState({
+        state,
+        timeDiePreview,
+        viewerHandCount: viewerPlayer.hand.length,
+      }),
+    [state, timeDiePreview, viewerPlayer.hand.length],
+  );
 
   const showDiceArena =
     showPoolDrawRitual ||
@@ -1117,6 +1130,9 @@ export function GameBoard({ state }: Props) {
     }
   };
 
+  const seasonChrome = SEASON_CHROME_THEMES[state.board.season];
+  const viewerBoardTheme = getPlayerBoardTheme(viewerPlayer.color);
+
   return (
     <div className="relative h-screen w-screen overflow-hidden flex flex-col bg-slate-950 text-slate-100">
       {/* 四季氛围背景平滑交叉淡入淡出层（解决 CSS 渐变背景切换生硬跳变的问题） */}
@@ -1135,9 +1151,16 @@ export function GameBoard({ state }: Props) {
         )}
       </div>
 
-      {/* ==================== 1. 顶部状态栏 (56px) ==================== */}
-      <header className="relative h-14 shrink-0 px-4 border-b border-slate-700/70 bg-slate-950/92 flex items-center justify-between gap-3 z-10">
-        {/* 四季时间轴 (年 I-III + 1-12 格) */}
+      {/* ==================== 1. 顶部四季年轮状态栏 (56px) ==================== */}
+      <header className="relative h-14 shrink-0 px-4 bg-[linear-gradient(180deg,rgba(12,18,34,0.96)_0%,rgba(6,10,22,0.95)_100%)] flex items-center justify-between gap-3 z-10 shadow-[0_4px_20px_rgba(2,6,23,0.65)]">
+        {/* 底边随季变色的黄铜秘纹细光带 */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px] transition-all duration-700"
+          style={{ background: seasonChrome.headerLine }}
+        />
+
+        {/* 四季时间轴 (年 I-III + 四季分组 1-12 格年轮轨) */}
         <div data-tutorial-target="season-timeline" className="flex items-center gap-3 min-w-0">
           <div className="flex items-center gap-1.5">
             <span
@@ -1146,10 +1169,11 @@ export function GameBoard({ state }: Props) {
                   ? `year-${activeSeasonTransition.id}`
                   : `year-${state.board.year}`
               }
-              className={`px-2 py-0.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 font-extrabold text-xs transition-all ${
+              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-gradient-to-b from-amber-500/25 to-amber-900/35 border border-amber-300/55 text-amber-100 font-extrabold text-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition-all ${
                 activeSeasonTransition?.yearChanged ? 'year-badge-shift' : ''
               }`}
             >
+              <span className="text-[10px] text-amber-300/90" aria-hidden="true">✦</span>
               第 {state.board.year} 年
             </span>
             <span
@@ -1158,88 +1182,118 @@ export function GameBoard({ state }: Props) {
                   ? `season-${activeSeasonTransition.id}`
                   : `season-${state.board.season}`
               }
-              className={`px-2 py-0.5 rounded-lg border font-bold text-xs transition-all ${seasonMeta.badgeClass} ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg border font-bold text-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] transition-all ${seasonMeta.badgeClass} ${
                 activeSeasonTransition ? 'season-badge-shift' : ''
               }`}
             >
+              <SeasonGlyphIcon season={state.board.season} className="w-3 h-3" />
               {seasonMeta.zh}季 · 第 {state.board.round} 轮
             </span>
+            {endgameWarning.tier !== 'NONE' && (
+              <span
+                title={endgameWarning.detail}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-extrabold whitespace-nowrap ${
+                  endgameWarning.tier === 'FINAL_ROUND_CERTAIN'
+                    ? 'bg-rose-500/25 border-rose-400/75 text-rose-100'
+                    : 'bg-amber-500/25 border-amber-400/70 text-amber-100'
+                }`}
+              >
+                ⏳ {endgameWarning.badgeLabel}
+              </span>
+            )}
           </div>
 
-          <div className="hidden lg:flex items-center gap-1 bg-slate-900/80 px-2 py-1 rounded-xl border border-slate-800">
-            {Array.from({ length: 12 }, (_, idx) => {
-              const month = idx + 1;
-              const s = getSeasonFromMonth(month);
-              const active = state.board.month === month;
-              const isNewSeasonWaveDot = Boolean(
-                activeSeasonTransition && activeSeasonTransition.toSeason === s,
-              );
-              const isProjectedTarget =
-                Boolean(timeDiePreview) &&
-                !timeDiePreview!.skippedByBootGameEnd &&
-                timeDiePreview!.steps > 0 &&
-                timeDiePreview!.toMonth === month;
-              const isTraversed =
-                Boolean(timeDiePreview) &&
-                !timeDiePreview!.skippedByBootGameEnd &&
-                timeDiePreview!.traversedMonths.includes(month);
-              const dotColor =
-                s === 'winter'
-                  ? 'bg-sky-500/40 border-sky-400/50'
-                  : s === 'spring'
-                    ? 'bg-emerald-500/40 border-emerald-400/50'
-                    : s === 'summer'
-                      ? 'bg-amber-500/40 border-amber-400/50'
-                      : 'bg-rose-500/40 border-rose-400/50';
-              const tooltip = isProjectedTarget && timeDiePreview
-                ? `第 ${month} 格（${SEASON_LABELS[s].zh}）· 本轮时间骰落点（+${timeDiePreview.steps} 格${
-                    timeDiePreview.triggersGameEnd
-                      ? '，触发终局'
-                      : timeDiePreview.unlocksLibraryYear
-                        ? `，跨入第 ${timeDiePreview.unlocksLibraryYear} 年`
-                        : timeDiePreview.crossedSeasonBoundary
-                          ? `，换季至${SEASON_LABELS[timeDiePreview.toSeason].zh}季`
-                          : ''
-                  }）`
-                : isTraversed
-                  ? `第 ${month} 格（${SEASON_LABELS[s].zh}）· 本轮时间骰途经格`
-                  : `第 ${month} 格（${SEASON_LABELS[s].zh}）`;
+          <div className="hidden lg:flex items-center gap-1 bg-slate-950/75 px-2 py-1 rounded-xl border border-amber-200/15 shadow-[inset_0_2px_6px_rgba(0,0,0,0.6)]">
+            {SEASONS_ORDER.map((quadSeason, qIdx) => {
+              const isCurrentQuad = state.board.season === quadSeason;
+              const quadMonths = [qIdx * 3 + 1, qIdx * 3 + 2, qIdx * 3 + 3];
               return (
-                <span
-                  key={
-                    active && trackMovePulseKey > 0
-                      ? `${month}-hop-${trackMovePulseKey}`
-                      : isNewSeasonWaveDot && activeSeasonTransition
-                        ? `${month}-wave-${activeSeasonTransition.id}`
-                        : month
-                  }
-                  title={tooltip}
-                  style={
-                    isNewSeasonWaveDot && !active
-                      ? { animationDelay: `${((month - 1) % 3) * 110}ms` }
-                      : undefined
-                  }
-                  className={`relative w-5 h-5 rounded-full text-[10px] font-bold flex items-center justify-center border transition-all ${dotColor} ${
-                    active
-                      ? `ring-2 ring-white scale-115 text-white bg-white/30 z-10 ${
-                          trackMovePulseKey > 0 ? 'time-track-hop' : ''
-                        }`
-                      : isProjectedTarget
-                        ? 'ring-2 ring-amber-300 border-amber-200 bg-rose-500/55 text-white scale-110 time-target-pulse z-10'
-                        : isTraversed
-                          ? 'ring-1 ring-amber-300/75 border-amber-300/80 bg-rose-500/30 text-amber-100'
-                          : isNewSeasonWaveDot
-                            ? 'text-white season-dot-wave'
-                            : 'text-slate-300'
+                <div
+                  key={quadSeason}
+                  className={`flex items-center gap-0.5 px-1 py-0.5 rounded-lg transition-colors ${
+                    isCurrentQuad ? 'bg-white/[0.06] ring-1 ring-white/10' : ''
                   }`}
                 >
-                  {month}
-                </span>
+                  <SeasonGlyphIcon
+                    season={quadSeason}
+                    className={`w-2.5 h-2.5 mr-0.5 ${isCurrentQuad ? 'opacity-100' : 'opacity-55'}`}
+                  />
+                  {quadMonths.map((month) => {
+                    const s = quadSeason;
+                    const active = state.board.month === month;
+                    const isNewSeasonWaveDot = Boolean(
+                      activeSeasonTransition && activeSeasonTransition.toSeason === s,
+                    );
+                    const isProjectedTarget =
+                      Boolean(timeDiePreview) &&
+                      !timeDiePreview!.skippedByBootGameEnd &&
+                      timeDiePreview!.steps > 0 &&
+                      timeDiePreview!.toMonth === month;
+                    const isTraversed =
+                      Boolean(timeDiePreview) &&
+                      !timeDiePreview!.skippedByBootGameEnd &&
+                      timeDiePreview!.traversedMonths.includes(month);
+                    const dotColor =
+                      s === 'winter'
+                        ? 'bg-sky-500/35 border-sky-400/50'
+                        : s === 'spring'
+                          ? 'bg-emerald-500/35 border-emerald-400/50'
+                          : s === 'summer'
+                            ? 'bg-amber-500/35 border-amber-400/50'
+                            : 'bg-rose-500/35 border-rose-400/50';
+                    const tooltip =
+                      isProjectedTarget && timeDiePreview
+                        ? `第 ${month} 格（${SEASON_LABELS[s].zh}）· 本轮时间骰落点（+${timeDiePreview.steps} 格${
+                            timeDiePreview.triggersGameEnd
+                              ? '，触发终局'
+                              : timeDiePreview.unlocksLibraryYear
+                                ? `，跨入第 ${timeDiePreview.unlocksLibraryYear} 年`
+                                : timeDiePreview.crossedSeasonBoundary
+                                  ? `，换季至${SEASON_LABELS[timeDiePreview.toSeason].zh}季`
+                                  : ''
+                          }）`
+                        : isTraversed
+                          ? `第 ${month} 格（${SEASON_LABELS[s].zh}）· 本轮时间骰途经格`
+                          : `第 ${month} 格（${SEASON_LABELS[s].zh}）`;
+                    return (
+                      <span
+                        key={
+                          active && trackMovePulseKey > 0
+                            ? `${month}-hop-${trackMovePulseKey}`
+                            : isNewSeasonWaveDot && activeSeasonTransition
+                              ? `${month}-wave-${activeSeasonTransition.id}`
+                              : month
+                        }
+                        title={tooltip}
+                        style={
+                          isNewSeasonWaveDot && !active
+                            ? { animationDelay: `${((month - 1) % 3) * 110}ms` }
+                            : undefined
+                        }
+                        className={`relative w-5 h-5 rounded-full text-[10px] font-bold flex items-center justify-center border transition-all ${dotColor} ${
+                          active
+                            ? `ring-2 ring-amber-200 border-white scale-115 text-white bg-white/30 shadow-[0_0_10px_rgba(253,224,71,0.55)] z-10 ${
+                                trackMovePulseKey > 0 ? 'time-track-hop' : ''
+                              }`
+                            : isProjectedTarget
+                              ? 'ring-2 ring-amber-300 border-amber-200 bg-rose-500/55 text-white scale-110 time-target-pulse z-10'
+                              : isTraversed
+                                ? 'ring-1 ring-amber-300/75 border-amber-300/80 bg-rose-500/30 text-amber-100'
+                                : isNewSeasonWaveDot
+                                  ? 'text-white season-dot-wave'
+                                  : 'text-slate-300/90'
+                        }`}
+                      >
+                        {month}
+                      </span>
+                    );
+                  })}
+                </div>
               );
             })}
             {timeDiePreview && (
               <span
-                className={`ml-1.5 px-2 py-0.5 rounded-lg text-[10px] font-extrabold border whitespace-nowrap ${
+                className={`ml-1 px-2 py-0.5 rounded-lg text-[10px] font-extrabold border whitespace-nowrap ${
                   timeDiePreview.triggersGameEnd
                     ? 'bg-rose-500/25 border-rose-400/70 text-rose-200'
                     : timeDiePreview.crossedYearBoundary
@@ -1262,14 +1316,14 @@ export function GameBoard({ state }: Props) {
           </div>
         </div>
 
-        {/* 当季晶化汇率徽章 + 牌库/弃牌/公共池计数 */}
-        <div className="flex items-center gap-3 text-xs">
+        {/* 当季晶化汇率炼金牌匾 + 牌库/弃牌/公共池计数 */}
+        <div className="flex items-center gap-2.5 text-xs">
           <div
             data-tutorial-target="transmute-rates"
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl border transition-all ${
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl border transition-all shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] ${
               isEnhancedTransmuteActive
-                ? 'bg-fuchsia-950/70 border-fuchsia-400/75 shadow-[0_0_12px_rgba(232,121,249,0.28)]'
-                : 'bg-slate-900/80 border-slate-700/80'
+                ? 'bg-fuchsia-950/75 border-fuchsia-400/75 shadow-[0_0_12px_rgba(232,121,249,0.28)]'
+                : 'bg-slate-950/75 border-amber-200/20'
             } ${
               recentBonusFlash?.bonusType === 'ENHANCED_TRANSMUTATION'
                 ? 'bonus-activated-flash'
@@ -1291,7 +1345,7 @@ export function GameBoard({ state }: Props) {
                 : '当季晶化转化谱（1 / 2 / 3 水晶）'
             }
           >
-            <span className="text-slate-400 hidden xl:inline">汇率:</span>
+            <span className="text-amber-200/75 font-semibold hidden xl:inline">晶化谱</span>
             {ELEMENTS_ORDER.map((el) => {
               const ek07Bonus = state.board.activeEnchantmentId === 'EK_07_IOS_BOUNTY' ? 1 : 0;
               const baseRate = getEffectiveBaseTransmutationRate(state, viewerPlayer, {
@@ -1305,7 +1359,11 @@ export function GameBoard({ state }: Props) {
                   type="button"
                   onClick={() => setInspectingTokenElement(el)}
                   title={`点击 3D 盘玩【${ELEMENT_LABELS[el].zh}能量标记】（当季晶化 ${rate} 水晶）`}
-                  className="inline-flex items-center gap-0.5 rounded-full px-0.5 py-0.5 hover:bg-white/10 transition-colors cursor-pointer"
+                  className={`inline-flex items-center gap-0.5 rounded-full px-1 py-0.5 hover:bg-white/10 transition-colors cursor-pointer ${
+                    baseRate === 3 && !isEnhancedTransmuteActive
+                      ? 'bg-amber-400/12 ring-1 ring-amber-300/35'
+                      : ''
+                  }`}
                 >
                   <ElementIcon element={el} size="xs" />
                   <span
@@ -1331,18 +1389,18 @@ export function GameBoard({ state }: Props) {
             )}
           </div>
 
-          <div className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-xl bg-slate-900/80 border border-slate-700/80 text-slate-300">
-            <span>牌库 {state.drawPile.length}</span>
-            <span className="text-slate-600">|</span>
-            <span title="官方规则：弃牌堆面朝下暗置不可翻看">暗置弃牌 {state.discardPile.length}</span>
+          <div className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-xl bg-slate-950/75 border border-amber-200/15 text-slate-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
+            <span>牌库 <strong className="text-slate-100">{state.drawPile.length}</strong></span>
+            <span className="text-amber-300/30">✦</span>
+            <span title="官方规则：弃牌堆面朝下暗置不可翻看">暗置弃牌 <strong className="text-slate-100">{state.discardPile.length}</strong></span>
           </div>
 
           {state.config.finiteEnergyPool && (
             <div
-              className="hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-900/80 border border-slate-700/80 text-[11px]"
+              className="hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-950/75 border border-amber-200/15 text-[11px] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
               title="有限公共能量池剩余库存"
             >
-              <span className="text-slate-400">池:</span>
+              <span className="text-amber-200/70 font-semibold">池</span>
               {ELEMENTS_ORDER.map((el) => (
                 <button
                   key={el}
@@ -1652,10 +1710,13 @@ export function GameBoard({ state }: Props) {
         {/* 2. 左侧对手摘要栏 (270px) */}
         <aside
           data-tutorial-target="opponents-panel"
-          className="w-[270px] shrink-0 border-r border-slate-800/80 bg-slate-950/45 p-3 overflow-y-auto space-y-3"
+          className="w-[270px] shrink-0 border-r border-amber-200/15 bg-[linear-gradient(180deg,rgba(7,11,24,0.68)_0%,rgba(4,7,17,0.78)_100%)] p-3 overflow-y-auto space-y-3 shadow-[inset_-1px_0_0_rgba(251,191,36,0.05)]"
         >
-          <div className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
-            <span>对手席 ({opponents.length})</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-200/80">
+              <span className="text-[10px] text-amber-300/75" aria-hidden="true">✦</span>
+              <span>对手席 ({opponents.length})</span>
+            </div>
             {state.board.pendingGameEndAfterRound && (
               <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-200 border border-rose-400/40 text-[10px]">
                 本轮末终局
@@ -1669,21 +1730,30 @@ export function GameBoard({ state }: Props) {
             const oppCap = getReserveCapacity(createRuleContext(state), opp);
             const oppNetwork = isOnlineMatch ? getOnlinePlayerNetwork(opp.id) : null;
             const oppOrder = turnOrderByPlayerId[opp.id];
+            const oppTheme = getPlayerBoardTheme(opp.color);
             return (
               <div
                 key={opp.id}
                 data-opponent-id={opp.id}
-                className={`rounded-2xl border p-3 space-y-2.5 bg-slate-900/80 transition-all ${
+                style={{ background: oppTheme.surfaceBg }}
+                className={`relative overflow-hidden rounded-2xl border p-3 space-y-2.5 transition-all shadow-[0_6px_18px_rgba(2,6,23,0.5),inset_0_1px_0_rgba(255,255,255,0.07)] ${
                   isOppActing
-                    ? 'border-amber-400 ring-1 ring-amber-400/50'
-                    : 'border-slate-700/70'
+                    ? 'border-amber-300/90 ring-1 ring-amber-400/55 shadow-[0_0_20px_rgba(251,191,36,0.18)]'
+                    : oppTheme.borderCls
                 }`}
               >
-                <div className="space-y-1.5">
+                {/* 顶部秘社纹章色带 + 四角雕花 */}
+                <div
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute inset-x-0 top-0 h-[2.5px] bg-gradient-to-r ${oppTheme.crestBand}`}
+                />
+                <ArcaneCornerFiligree color={oppTheme.filigreeColor} size={12} inset={4} />
+
+                <div className="relative space-y-1.5">
                   {/* 第一行：玩家名称 + 在线状态与网络延迟 */}
                   <div className="flex items-center justify-between gap-2 min-w-0">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${COLOR_DOT[opp.color]}`} />
+                      <SorcererMedallion color={opp.color} size="sm" />
                       <span title={opp.name} className="text-sm font-bold text-white truncate">
                         {opp.name}
                       </span>
@@ -1775,20 +1845,23 @@ export function GameBoard({ state }: Props) {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-1 text-[11px] text-slate-300 bg-slate-950/60 rounded-lg px-2 py-1.5">
+                <div className="relative grid grid-cols-3 divide-x divide-white/8 text-[11px] text-slate-300 bg-slate-950/70 border border-white/10 rounded-xl py-1.5 shadow-[inset_0_2px_6px_rgba(0,0,0,0.55)]">
                   <div
                     data-gauge-anchor={opp.id}
-                    className={`rounded px-0.5 transition-all ${
-                      pulsingGaugePlayers.has(opp.id) ? 'gauge-gain-pulse bg-amber-500/20' : ''
+                    className={`px-1.5 text-center transition-all ${
+                      pulsingGaugePlayers.has(opp.id) ? 'gauge-gain-pulse bg-amber-500/20 rounded' : ''
                     }`}
                   >
-                    等级 <strong className="text-amber-300">{opp.inPlay.length}/{opp.summoningGauge}</strong>
+                    <span className="text-slate-400 text-[10px]">等级 </span>
+                    <strong className="text-amber-300 font-mono">{opp.inPlay.length}/{opp.summoningGauge}</strong>
                   </div>
-                  <div>
-                    手牌 <strong className="text-sky-300">{opp.hand.length}</strong>
+                  <div className="px-1.5 text-center">
+                    <span className="text-slate-400 text-[10px]">手牌 </span>
+                    <strong className="text-sky-300 font-mono">{opp.hand.length}</strong>
                   </div>
-                  <div>
-                    奖励 <strong className="text-rose-300">{opp.bonusesUsed}/3</strong>
+                  <div className="px-1.5 text-center">
+                    <span className="text-slate-400 text-[10px]">奖励 </span>
+                    <strong className="text-rose-300 font-mono">{opp.bonusesUsed}/3</strong>
                   </div>
                 </div>
 
@@ -1896,8 +1969,12 @@ export function GameBoard({ state }: Props) {
                 </div>
 
                 {/* 对手场上缩略卡牌阵列 */}
-                <div className="space-y-1">
-                  <div className="text-[10px] text-slate-400">场上卡牌 ({opp.inPlay.length})</div>
+                <div className="relative space-y-1.5 pt-0.5">
+                  <ArcaneDivider className="opacity-70" />
+                  <div className="text-[10px] font-semibold text-slate-400 flex items-center justify-between">
+                    <span>场上卡牌 ({opp.inPlay.length})</span>
+                    <span className="text-[9px] text-slate-500">{oppTheme.houseZh}</span>
+                  </div>
                   {opp.inPlay.length === 0 ? (
                     <div className="text-[11px] text-slate-600 italic">尚未召唤卡牌</div>
                   ) : (
@@ -1969,12 +2046,15 @@ export function GameBoard({ state }: Props) {
             isSpectator={isSpectator}
             showPoolDrawRitual={showPoolDrawRitual}
             isTimeDieSealBeat={effectiveTimeDieSealBeat}
+            season={state.board.season}
           />
 
           {/* ==================== 3. 中央主桌面区 (Flex-1) ==================== */}
           <main className="flex-1 min-h-0 relative overflow-hidden flex flex-col">
             {/* 四季实景战场背景层（WebP 轻量化资源 + 平滑跨季淡入淡出 + 暗调渐晕保可读性） */}
             <SeasonBattlefieldBackdrop season={state.board.season} variant="battlefield" />
+            {/* 棋盘四角黄铜秘纹内框（随四季色调流转） */}
+            <BattlefieldCornerFrame season={state.board.season} />
 
             {/* 个人行动阶段多层醒目行动提示（横幅 + 无遮挡居中大浮层 + 边缘金辉 + 提示音 + 联机标签页标题） */}
             <div className="relative z-[1] shrink-0">
@@ -1992,6 +2072,16 @@ export function GameBoard({ state }: Props) {
                 canDieDraw={canDieDrawNow}
                 canTransmute={isViewerFreeTurn && canTransmuteNow && spendableEnergyTotal > 0}
                 seasonBadgeClass={seasonMeta.badgeClass}
+              />
+              <EndgameWarningBanner
+                warning={endgameWarning}
+                soundEnabled={diceSoundEnabled}
+                suppressCallout={
+                  tutorialActive ||
+                  privacyShieldForPlayerId !== null ||
+                  showPoolDrawRitual ||
+                  effectiveTimeDieSealBeat
+                }
               />
             </div>
 
@@ -2030,8 +2120,14 @@ export function GameBoard({ state }: Props) {
                   <div className="flex items-center justify-between gap-3 mb-2.5">
                     <div className="flex flex-col gap-1 min-w-0">
                       <h3 className="text-xs font-bold uppercase tracking-wider text-slate-100 drop-shadow-[0_1px_4px_rgba(2,6,23,0.95)] flex flex-wrap items-center gap-2">
-                        <span>
-                          {viewerPlayer.name} 的战场 ({viewerPlayer.inPlay.length}/{viewerPlayer.summoningGauge})
+                        <span
+                          className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-xl border bg-gradient-to-r ${seasonChrome.plaqueBg} shadow-[0_2px_10px_rgba(2,6,23,0.55),inset_0_1px_0_rgba(255,255,255,0.08)]`}
+                        >
+                          <SorcererMedallion color={viewerPlayer.color} size="xs" />
+                          <span>{viewerPlayer.name} 的战场</span>
+                          <span className="px-1.5 py-0.2 rounded-md bg-amber-400/15 border border-amber-300/40 text-amber-200 font-mono text-[11px] font-extrabold">
+                            ★ {viewerPlayer.inPlay.length}/{viewerPlayer.summoningGauge}
+                          </span>
                         </span>
                         {isDiceArenaDocked && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/50 text-[10px] font-bold">
@@ -2062,8 +2158,9 @@ export function GameBoard({ state }: Props) {
                     {!showDiceArena && unpickedDie && timeDiePreview && (
                       <div
                         data-tutorial-target="time-die"
-                        className="shrink-0 flex items-center gap-2.5 px-3 py-1.5 rounded-2xl bg-slate-950/85 border border-rose-400/45 shadow-lg"
+                        className="relative shrink-0 flex items-center gap-2.5 px-3 py-1.5 rounded-2xl bg-[linear-gradient(155deg,rgba(26,14,24,0.92)_0%,rgba(9,13,26,0.94)_100%)] border border-rose-300/40 shadow-[0_6px_18px_rgba(2,6,23,0.65),inset_0_1px_0_rgba(253,164,175,0.16)]"
                       >
+                        <ArcaneCornerFiligree color="rgba(253, 164, 175, 0.36)" size={11} inset={3} />
                         <div className="text-right space-y-0.5">
                           <div className="flex items-center justify-end gap-1.5">
                             <span className="text-[10px] font-bold text-rose-300">本轮时间骰</span>
@@ -2105,8 +2202,13 @@ export function GameBoard({ state }: Props) {
                   </div>
 
                   {viewerPlayer.inPlay.length === 0 ? (
-                    <div className="flex-1 rounded-2xl border border-dashed border-slate-500/40 bg-slate-950/20 flex items-center justify-center p-4">
-                      <span className="px-4 py-2 rounded-full bg-slate-950/65 border border-white/10 text-sm text-slate-200/90 shadow-lg backdrop-blur-[2px]">
+                    <div className="flex-1 rounded-2xl border border-dashed border-amber-200/25 bg-slate-950/15 flex flex-col items-center justify-center gap-2.5 p-4">
+                      <div className="inline-flex items-center gap-2 text-[11px] font-bold tracking-[0.2em] text-amber-200/75 uppercase drop-shadow-[0_1px_4px_rgba(2,6,23,0.95)]">
+                        <SeasonGlyphIcon season={state.board.season} className="w-3.5 h-3.5" />
+                        <span>希迪特召唤法阵</span>
+                        <SeasonGlyphIcon season={state.board.season} className="w-3.5 h-3.5" />
+                      </div>
+                      <span className="px-4 py-2 rounded-full bg-slate-950/70 border border-amber-200/20 text-sm text-slate-200/95 shadow-[0_6px_20px_rgba(2,6,23,0.65)] backdrop-blur-[2px]">
                         战场空空如也 —— 提升召唤等级（★）并收集能量，从下方手牌点击召唤你的力量卡牌！
                       </span>
                     </div>
@@ -2289,21 +2391,29 @@ export function GameBoard({ state }: Props) {
 
           {/* ==================== 4. 底部玩家控制台 (~260px) ==================== */}
           <section
-            className={`h-[260px] shrink-0 border-t grid grid-cols-12 gap-3 px-4 py-3 z-10 transition-[border-color,background-color,box-shadow] duration-300 ${
+            className={`relative h-[260px] shrink-0 border-t grid grid-cols-12 gap-3 px-4 py-3 z-10 transition-[border-color,background-color,box-shadow] duration-300 bg-[linear-gradient(180deg,rgba(10,15,28,0.96)_0%,rgba(4,7,17,0.98)_100%)] ${
               isViewerFreeTurn
-                ? 'border-amber-400/75 bg-slate-950/96 shadow-[0_-8px_28px_rgba(251,191,36,0.14)] action-console-active-glow'
-                : 'border-slate-700/80 bg-slate-950/94'
+                ? 'border-amber-400/75 shadow-[0_-8px_28px_rgba(251,191,36,0.16)] action-console-active-glow'
+                : 'border-amber-200/20 shadow-[0_-6px_22px_rgba(2,6,23,0.65)]'
             }`}
           >
-            {/* 左：个人面板（水晶、储备槽、召唤轨、4项奖励） */}
+            {/* 左：个人法术板（秘社纹章、水晶、嵌入式能量槽、分段召唤轨、4项奖励石碑） */}
             <div
               data-tutorial-target="player-panel"
-              className="col-span-4 xl:col-span-3 flex flex-col justify-between bg-slate-900/80 border border-slate-800 rounded-2xl p-3 overflow-y-auto"
+              style={{ background: viewerBoardTheme.surfaceBg }}
+              className={`relative col-span-4 xl:col-span-3 flex flex-col justify-between border rounded-2xl p-3 overflow-y-auto shadow-[0_4px_18px_rgba(2,6,23,0.6),inset_0_1px_0_rgba(255,255,255,0.08)] ${viewerBoardTheme.borderCls}`}
             >
-              <div className="flex items-start justify-between gap-2">
+              {/* 个人法术板顶缘色带 + 四角秘纹雕花 */}
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-x-0 top-0 h-[2.5px] rounded-t-2xl bg-gradient-to-r ${viewerBoardTheme.crestBand}`}
+              />
+              <ArcaneCornerFiligree color={viewerBoardTheme.filigreeColor} size={13} inset={4} />
+
+              <div className="relative flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className={`w-3 h-3 rounded-full shrink-0 ${COLOR_DOT[viewerPlayer.color]}`} />
+                    <SorcererMedallion color={viewerPlayer.color} size="sm" />
                     <span className="font-bold text-sm text-white truncate">{viewerPlayer.name}</span>
                     {isViewerFreeTurn && (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/70 text-[10px] font-black text-amber-200 shrink-0">
@@ -2388,7 +2498,10 @@ export function GameBoard({ state }: Props) {
                     <span className="text-[10px] text-violet-300">附魔魔典封顶 10</span>
                   )}
                 </div>
-                <div data-reserve-anchor={viewerPlayer.id} className="flex flex-wrap gap-1">
+                <div
+                  data-reserve-anchor={viewerPlayer.id}
+                  className="flex flex-wrap gap-1.5 px-1.5 py-1 rounded-xl bg-slate-950/55 border border-white/8 shadow-[inset_0_2px_6px_rgba(0,0,0,0.65)]"
+                >
                   {Array.from({ length: reserveCap }, (_, slotIdx) => {
                     const el = viewerPlayer.reserve[slotIdx];
                     const isGrimoireSlot = slotIdx >= 7;
@@ -2401,10 +2514,10 @@ export function GameBoard({ state }: Props) {
                         key={slotIdx}
                         data-reserve-slot-index={slotIdx}
                         data-reserve-element={el ?? undefined}
-                        className={`w-6 h-6 rounded-full flex items-center justify-center border ${
+                        className={`relative w-6 h-6 rounded-full flex items-center justify-center border transition-colors ${
                           isGrimoireSlot
-                            ? 'border-violet-500/50 bg-violet-950/40'
-                            : 'border-slate-700 bg-slate-950/70'
+                            ? 'border-violet-400/55 bg-violet-950/55 shadow-[inset_0_2px_5px_rgba(15,5,35,0.85)]'
+                            : 'border-amber-200/20 bg-slate-950/90 shadow-[inset_0_2px_5px_rgba(0,0,0,0.9)]'
                         } ${isArrivedSlot ? 'reserve-slot-land border-sky-300/90' : ''}`}
                       >
                         {el ? (
@@ -2418,7 +2531,14 @@ export function GameBoard({ state }: Props) {
                           >
                             <ElementIcon element={el} size="xs" />
                           </button>
-                        ) : null}
+                        ) : (
+                          <span
+                            aria-hidden="true"
+                            className={`w-1 h-1 rotate-45 ${
+                              isGrimoireSlot ? 'bg-violet-400/50' : 'bg-amber-200/20'
+                            }`}
+                          />
+                        )}
                       </div>
                     );
                   })}
@@ -2449,17 +2569,26 @@ export function GameBoard({ state }: Props) {
                     已用 {viewerPlayer.inPlay.length} / 上限 {viewerPlayer.summoningGauge} (满 {MAX_SUMMONING_GAUGE})
                   </span>
                 </div>
-                <div className="h-2 rounded-full bg-slate-800 overflow-hidden flex">
+                <div className="relative h-2.5 rounded-full bg-slate-950/90 border border-amber-200/20 overflow-hidden flex shadow-[inset_0_1px_4px_rgba(0,0,0,0.85)]">
                   <div
-                    className="bg-violet-500 transition-all"
+                    className="bg-gradient-to-r from-violet-600 via-purple-500 to-fuchsia-400 transition-all shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]"
                     style={{ width: `${(viewerPlayer.inPlay.length / MAX_SUMMONING_GAUGE) * 100}%` }}
                   />
                   <div
-                    className="bg-amber-400/80 transition-all"
+                    className="bg-gradient-to-r from-amber-500/90 to-yellow-300/90 transition-all shadow-[inset_0_1px_0_rgba(255,255,255,0.35)]"
                     style={{
                       width: `${(Math.max(0, viewerPlayer.summoningGauge - viewerPlayer.inPlay.length) / MAX_SUMMONING_GAUGE) * 100}%`,
                     }}
                   />
+                  {/* 星轨刻度分隔线 (每 3 格一道淡金刻度) */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 flex justify-evenly"
+                  >
+                    {[1, 2, 3, 4].map((tick) => (
+                      <span key={tick} className="w-px h-full bg-slate-950/60" />
+                    ))}
+                  </div>
                 </div>
               </div>
 
@@ -2507,10 +2636,10 @@ export function GameBoard({ state }: Props) {
                       setShowExchange(true);
                       setIsExchangeMinimized(false);
                     }}
-                    className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold border transition-all flex items-center justify-between gap-1 cursor-pointer disabled:cursor-not-allowed ${
+                    className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold border transition-all flex items-center justify-between gap-1 cursor-pointer disabled:cursor-not-allowed shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] ${
                       turnBonusCounts.EXCHANGE_ENERGY > 0
                         ? 'bg-emerald-500/20 border-emerald-400/75 text-emerald-100 hover:border-emerald-300 disabled:opacity-65'
-                        : 'bg-slate-800 border-slate-700 hover:border-amber-400/70 disabled:opacity-35'
+                        : 'bg-slate-950/65 border-amber-200/18 text-slate-200 hover:border-amber-400/70 hover:bg-slate-900/80 disabled:opacity-35'
                     } ${
                       recentBonusFlash?.bonusType === 'EXCHANGE_ENERGY'
                         ? 'bonus-activated-flash'
@@ -2535,10 +2664,10 @@ export function GameBoard({ state }: Props) {
                         ? `本回合强化晶化已生效（每枚 +${enhancedTransmuteStacks} 水晶），再次确认可继续叠加`
                         : '点击确认激活：开启本回合晶化权限并使每次常规晶化每枚 +1 水晶'
                     }
-                    className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold border transition-all flex items-center justify-between gap-1 cursor-pointer disabled:cursor-not-allowed ${
+                    className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold border transition-all flex items-center justify-between gap-1 cursor-pointer disabled:cursor-not-allowed shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] ${
                       isEnhancedTransmuteActive
                         ? 'bg-fuchsia-500/25 border-fuchsia-400 text-fuchsia-100 ring-1 ring-fuchsia-400/60 shadow-[0_0_10px_rgba(232,121,249,0.3)] hover:bg-fuchsia-500/35 disabled:opacity-80'
-                        : 'bg-slate-800 border-slate-700 hover:border-amber-400/70 disabled:opacity-35'
+                        : 'bg-slate-950/65 border-amber-200/18 text-slate-200 hover:border-amber-400/70 hover:bg-slate-900/80 disabled:opacity-35'
                     } ${
                       recentBonusFlash?.bonusType === 'ENHANCED_TRANSMUTATION'
                         ? 'bonus-activated-flash'
@@ -2564,10 +2693,10 @@ export function GameBoard({ state }: Props) {
                     onClick={() => {
                       openBonusConfirm('INCREASE_SUMMONING_GAUGE');
                     }}
-                    className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold border transition-all flex items-center justify-between gap-1 cursor-pointer disabled:cursor-not-allowed ${
+                    className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold border transition-all flex items-center justify-between gap-1 cursor-pointer disabled:cursor-not-allowed shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] ${
                       turnBonusCounts.INCREASE_SUMMONING_GAUGE > 0
                         ? 'bg-amber-500/20 border-amber-400/75 text-amber-100 hover:border-amber-300 disabled:opacity-65'
-                        : 'bg-slate-800 border-slate-700 hover:border-amber-400/70 disabled:opacity-35'
+                        : 'bg-slate-950/65 border-amber-200/18 text-slate-200 hover:border-amber-400/70 hover:bg-slate-900/80 disabled:opacity-35'
                     } ${
                       recentBonusFlash?.bonusType === 'INCREASE_SUMMONING_GAUGE'
                         ? 'bonus-activated-flash'
@@ -2595,10 +2724,10 @@ export function GameBoard({ state }: Props) {
                       openBonusConfirm('ENHANCED_DRAW');
                     }}
                     title="前置条件：所选季节骰必须带有抽牌图标且尚未抽牌（点击后需确认）"
-                    className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold border transition-all flex items-center justify-between gap-1 cursor-pointer disabled:cursor-not-allowed ${
+                    className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold border transition-all flex items-center justify-between gap-1 cursor-pointer disabled:cursor-not-allowed shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] ${
                       turnBonusCounts.ENHANCED_DRAW > 0
                         ? 'bg-violet-500/20 border-violet-400/75 text-violet-100 disabled:opacity-70'
-                        : 'bg-slate-800 border-slate-700 hover:border-amber-400/70 disabled:opacity-35'
+                        : 'bg-slate-950/65 border-amber-200/18 text-slate-200 hover:border-amber-400/70 hover:bg-slate-900/80 disabled:opacity-35'
                     } ${
                       recentBonusFlash?.bonusType === 'ENHANCED_DRAW'
                         ? 'bonus-activated-flash'
@@ -2690,15 +2819,17 @@ export function GameBoard({ state }: Props) {
               </div>
             </div>
 
-            {/* 中：手牌阵列 + 藏书 II / III 偷看按钮 */}
+            {/* 中：丝绒手牌槽 + 藏书 II / III 烫金扣 */}
             <div
               data-tutorial-target="hand-area"
-              className="col-span-5 xl:col-span-6 flex flex-col min-w-0 bg-slate-900/60 border border-slate-800 rounded-2xl p-2.5 overflow-hidden"
+              className="relative col-span-5 xl:col-span-6 flex flex-col min-w-0 bg-[radial-gradient(ellipse_90%_100%_at_50%_100%,rgba(28,39,62,0.58)_0%,rgba(7,11,24,0.9)_100%)] border border-amber-200/18 rounded-2xl p-2.5 overflow-hidden shadow-[inset_0_2px_14px_rgba(0,0,0,0.65)]"
             >
-              <div className="flex items-center justify-between gap-2 mb-1.5 shrink-0">
-                <span className="text-xs font-bold text-slate-300">
-                  手牌 ({viewerPlayer.hand.length})
-                  <span className="text-[10px] font-normal text-slate-500 ml-2">
+              <ArcaneCornerFiligree color="rgba(251, 191, 36, 0.24)" size={12} inset={4} />
+              <div className="relative flex items-center justify-between gap-2 mb-1.5 shrink-0">
+                <span className="text-xs font-bold text-amber-100/95 inline-flex items-center gap-1.5">
+                  <span className="text-[10px] text-amber-300/80" aria-hidden="true">✦</span>
+                  <span>手牌 ({viewerPlayer.hand.length})</span>
+                  <span className="text-[10px] font-normal text-slate-400 ml-1">
                     终局残留每张 -5 分 · 悬停放大详情
                   </span>
                 </span>
@@ -2711,7 +2842,7 @@ export function GameBoard({ state }: Props) {
                       setIsPeekLibraryMinimized(false);
                     }}
                     disabled={viewerPlayer.libraryYear2.length === 0}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-slate-800 border border-slate-700 hover:border-sky-400/60 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[11px] font-bold bg-gradient-to-b from-sky-950/90 to-slate-950/95 border border-sky-400/40 text-sky-100 hover:border-sky-300/80 shadow-[inset_0_1px_0_rgba(186,230,253,0.16)] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed transition-colors"
                   >
                     <BookOpen className="w-3 h-3 text-sky-300" />
                     藏书 II ({viewerPlayer.libraryYear2.length})
@@ -2724,7 +2855,7 @@ export function GameBoard({ state }: Props) {
                       setIsPeekLibraryMinimized(false);
                     }}
                     disabled={viewerPlayer.libraryYear3.length === 0}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-slate-800 border border-slate-700 hover:border-amber-400/60 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[11px] font-bold bg-gradient-to-b from-amber-950/90 to-slate-950/95 border border-amber-400/45 text-amber-100 hover:border-amber-300/85 shadow-[inset_0_1px_0_rgba(253,230,138,0.18)] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed transition-colors"
                   >
                     <BookOpen className="w-3 h-3 text-amber-300" />
                     藏书 III ({viewerPlayer.libraryYear3.length})
@@ -2746,14 +2877,19 @@ export function GameBoard({ state }: Props) {
               />
             </div>
 
-            {/* 右：本轮已选骰面、行动清单、晶化弹窗与结束回合 */}
+            {/* 右：本轮骰台、施法行动清单、炼金晶化与回合封印 */}
             <div
-              className={`col-span-3 flex flex-col justify-between rounded-2xl p-3 border transition-colors duration-300 ${
+              className={`relative col-span-3 flex flex-col justify-between rounded-2xl p-3 border transition-colors duration-300 shadow-[0_4px_18px_rgba(2,6,23,0.6),inset_0_1px_0_rgba(255,255,255,0.07)] ${
                 isViewerFreeTurn
-                  ? 'bg-slate-900/90 border-amber-400/50 shadow-[inset_0_0_20px_rgba(251,191,36,0.06)]'
-                  : 'bg-slate-900/80 border-slate-800'
+                  ? 'bg-[linear-gradient(160deg,rgba(42,29,14,0.88)_0%,rgba(14,19,35,0.95)_58%,rgba(7,10,22,0.98)_100%)] border-amber-400/60 shadow-[inset_0_0_24px_rgba(251,191,36,0.09)]'
+                  : 'bg-[linear-gradient(160deg,rgba(16,23,42,0.9)_0%,rgba(8,12,24,0.96)_100%)] border-amber-200/18'
               }`}
             >
+              <ArcaneCornerFiligree
+                color={isViewerFreeTurn ? 'rgba(251, 191, 36, 0.45)' : 'rgba(251, 191, 36, 0.22)'}
+                size={12}
+                inset={4}
+              />
               <div data-tutorial-target="die-actions" className="flex items-start gap-2.5">
                 {(() => {
                   const viewerDestinyRoll = destinyRollByPlayerThisRound.get(viewerPlayer.id);
@@ -2846,9 +2982,10 @@ export function GameBoard({ state }: Props) {
                   return (
                     <div
                       data-player-die-anchor={viewerPlayer.id}
-                      className="w-16 h-16 rounded-2xl border border-dashed border-slate-700 flex items-center justify-center text-[10px] text-slate-500 text-center p-1 shrink-0"
+                      className="w-16 h-16 rounded-2xl border border-dashed border-amber-200/25 bg-slate-950/65 shadow-[inset_0_2px_8px_rgba(0,0,0,0.75)] flex flex-col items-center justify-center gap-0.5 text-[10px] text-slate-400 text-center p-1 shrink-0"
                     >
-                      未选骰
+                      <span className="text-amber-300/45 text-xs" aria-hidden="true">✦</span>
+                      <span>未选骰</span>
                     </div>
                   );
                 })()}
@@ -2971,9 +3108,9 @@ export function GameBoard({ state }: Props) {
                   data-tutorial-target="end-turn-btn"
                   disabled={!isViewerFreeTurn}
                   onClick={handleRequestEndTurn}
-                  className="w-full py-2.5 rounded-xl font-extrabold text-sm bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 hover:brightness-110 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed shadow-md"
+                  className="w-full py-2.5 rounded-xl font-extrabold text-sm bg-gradient-to-b from-amber-400 via-amber-500 to-orange-600 border border-amber-200/65 text-slate-950 hover:brightness-110 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed shadow-[0_4px_14px_rgba(245,158,11,0.3),inset_0_1px_0_rgba(255,255,255,0.45)] transition-all"
                 >
-                  结束本回合
+                  ✦ 结束本回合
                 </button>
               </div>
             </div>
@@ -3758,6 +3895,7 @@ export function GameBoard({ state }: Props) {
       {state.phase === 'GAME_OVER' && (
         <GameOverScreen
           state={state}
+          viewerPlayerId={viewerPlayer.id}
           minimized={isGameOverMinimized}
           onMinimizedChange={(next) => {
             setIsGameOverMinimized(next);

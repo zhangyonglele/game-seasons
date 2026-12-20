@@ -739,3 +739,89 @@ export function playActionYourTurnChime(
     );
   });
 }
+
+/** 终局结算飞分波次起飞音：轻柔上扬的奥术星芒扫音 */
+export function playSettlementWaveLaunch(enabled: boolean, isPenalty = false): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  if (isPenalty) {
+    playTone(ctx, now, 349.23, 246.94, 0.22, 0.032, 'triangle');
+    playTone(ctx, now + 0.05, 293.66, 207.65, 0.22, 0.024, 'sine');
+    return;
+  }
+
+  playTone(ctx, now, 440.0, 659.25, 0.2, 0.028, 'sine');
+  playTone(ctx, now + 0.045, 554.37, 880.0, 0.22, 0.022, 'triangle');
+}
+
+/** 终局结算飞分抵达记分板音效：随波次逐级升高的晶莹钟鸣，罚分则呈沉稳低鸣 */
+export function playSettlementWaveImpact(
+  enabled: boolean,
+  waveIndex: number,
+  isPenalty = false,
+): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  if (isPenalty) {
+    playTone(ctx, now, 220.0, 146.83, 0.28, 0.048, 'triangle');
+    playTone(ctx, now + 0.035, 311.13, 261.63, 0.24, 0.028, 'sine');
+    return;
+  }
+
+  // 五声大调递升音阶（C5 -> D5 -> E5 -> G5 -> A5 -> C6），逐波推高仪式张力
+  const scale = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+  const root = scale[Math.min(waveIndex, scale.length - 1)]!;
+  playTone(ctx, now, root, root * 1.004, 0.34, 0.048, 'sine');
+  playTone(ctx, now + 0.04, root * 1.25, root * 1.256, 0.3, 0.034, 'triangle');
+  playTone(ctx, now + 0.085, root * 1.5, root * 1.508, 0.36, 0.028, 'sine');
+}
+
+/** 终局大法师加冕胜利礼乐：多层共鸣和弦琶音与辉煌尾韵 */
+export function playVictoryFanfare(enabled: boolean): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  // 低音暖垫（C4 + G4）
+  playTone(ctx, now, 261.63, 261.63, 1.35, 0.042, 'triangle');
+  playTone(ctx, now + 0.04, 392.0, 392.0, 1.3, 0.034, 'sine');
+
+  // 上行加冕号角琶音（C5 -> E5 -> G5 -> B5 -> C6 -> E6 -> G6）
+  const fanfare = [523.25, 659.25, 783.99, 987.77, 1046.5, 1318.51, 1567.98];
+  fanfare.forEach((freq, idx) => {
+    const t = now + idx * 0.072;
+    const isPeak = idx >= fanfare.length - 2;
+    playTone(ctx, t, freq, freq * 1.003, isPeak ? 1.15 : 0.55, isPeak ? 0.048 : 0.04, 'sine');
+    playTone(ctx, t + 0.012, freq * 1.5, freq * 1.504, 0.38, 0.015, 'triangle');
+  });
+}
+
+/** 终局临近 / 最终回合青铜钟鸣提示音（庄重清越，提醒玩家把握最后决胜轮） */
+export function playEndgameWarningChime(enabled: boolean, isFinalRound: boolean): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  // 最终回合：双响庄重古钟（D4 + A4 -> D5）；下轮终局预警：清亮单钟（E4 + B4）
+  const strikes = isFinalRound
+    ? [
+        { offset: 0, fundamental: 293.66, overtone: 587.33 },
+        { offset: 0.24, fundamental: 329.63, overtone: 659.25 },
+      ]
+    : [{ offset: 0, fundamental: 329.63, overtone: 493.88 }];
+
+  strikes.forEach(({ offset, fundamental, overtone }) => {
+    const t = now + offset;
+    playTone(ctx, t, fundamental, fundamental * 0.996, 0.85, 0.048, 'triangle');
+    playTone(ctx, t + 0.01, overtone, overtone * 1.002, 0.72, 0.032, 'sine');
+    playTone(ctx, t + 0.015, overtone * 2, overtone * 2.004, 0.36, 0.014, 'sine');
+  });
+}
