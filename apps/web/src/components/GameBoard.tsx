@@ -97,6 +97,7 @@ import { PlayerLatencyBadge } from './PlayerLatencyBadge';
 import { PowerCard } from './PowerCard';
 import { PreludeStage } from './PreludeStage';
 import { ResourceEffectVfxLayer } from './ResourceEffectVfxLayer';
+import { SeasonBattlefieldBackdrop } from './SeasonBattlefieldBackdrop';
 import { SeasonDieView } from './SeasonDieView';
 import { SeasonTransitionVfxLayer } from './SeasonTransitionVfxLayer';
 import { SmartCoachBanner } from './SmartCoachBanner';
@@ -1129,6 +1130,9 @@ export function GameBoard({ state }: Props) {
             style={{ background: SEASON_BACKDROP_STYLES[seasonKey] }}
           />
         ))}
+        {isPreludePhase && (
+          <SeasonBattlefieldBackdrop season={state.board.season} variant="subtle" />
+        )}
       </div>
 
       {/* ==================== 1. 顶部状态栏 (56px) ==================== */}
@@ -1969,27 +1973,32 @@ export function GameBoard({ state }: Props) {
 
           {/* ==================== 3. 中央主桌面区 (Flex-1) ==================== */}
           <main className="flex-1 min-h-0 relative overflow-hidden flex flex-col">
+            {/* 四季实景战场背景层（WebP 轻量化资源 + 平滑跨季淡入淡出 + 暗调渐晕保可读性） */}
+            <SeasonBattlefieldBackdrop season={state.board.season} variant="battlefield" />
+
             {/* 个人行动阶段多层醒目行动提示（横幅 + 无遮挡居中大浮层 + 边缘金辉 + 提示音 + 联机标签页标题） */}
-            <ActionTurnPrompt
-              prompt={actionTurnPrompt}
-              isOnlineMatch={isOnlineMatch}
-              isSpectator={isSpectator}
-              soundEnabled={diceSoundEnabled}
-              isPrivacyShieldOpen={privacyShieldForPlayerId !== null}
-              suppressCallout={tutorialActive}
-              stateVersion={state.version}
-              isInterruptMinimized={isInterruptMinimized}
-              onExpandInterrupt={handleExpandInterrupt}
-              canDieStar={canDieStarNow}
-              canDieDraw={canDieDrawNow}
-              canTransmute={isViewerFreeTurn && canTransmuteNow && spendableEnergyTotal > 0}
-              seasonBadgeClass={seasonMeta.badgeClass}
-            />
+            <div className="relative z-[1] shrink-0">
+              <ActionTurnPrompt
+                prompt={actionTurnPrompt}
+                isOnlineMatch={isOnlineMatch}
+                isSpectator={isSpectator}
+                soundEnabled={diceSoundEnabled}
+                isPrivacyShieldOpen={privacyShieldForPlayerId !== null}
+                suppressCallout={tutorialActive}
+                stateVersion={state.version}
+                isInterruptMinimized={isInterruptMinimized}
+                onExpandInterrupt={handleExpandInterrupt}
+                canDieStar={canDieStarNow}
+                canDieDraw={canDieDrawNow}
+                canTransmute={isViewerFreeTurn && canTransmuteNow && spendableEnergyTotal > 0}
+                seasonBadgeClass={seasonMeta.badgeClass}
+              />
+            </div>
 
             {/* 实时新手助手提示条（可在顶部开关；教学引导激活或时间骰观察期自动隐藏不抢焦点） */}
             {showSmartCoachSlot && (
               <div
-                className={`px-4 shrink-0 ${
+                className={`relative z-[1] px-4 shrink-0 ${
                   actionTurnPrompt.mode !== 'INACTIVE' ? 'pt-2.5' : 'pt-4'
                 }`}
               >
@@ -1998,7 +2007,7 @@ export function GameBoard({ state }: Props) {
             )}
 
             {/* 中央舞台双层区域：底层为「己方战场 + 侧边收纳骰池」，上层为「展开态 3D 丝绒掷骰池」 */}
-            <div className="relative flex-1 min-h-0 flex overflow-hidden">
+            <div className="relative z-[1] flex-1 min-h-0 flex overflow-hidden">
               {/* 己方战场区（PLAYER_TURN 常驻，或在选骰/掷骰阶段将骰池收到一边时完整显现） */}
               <div
                 aria-hidden={!isBattlefieldVisible}
@@ -2020,7 +2029,7 @@ export function GameBoard({ state }: Props) {
                 >
                   <div className="flex items-center justify-between gap-3 mb-2.5">
                     <div className="flex flex-col gap-1 min-w-0">
-                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex flex-wrap items-center gap-2">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-100 drop-shadow-[0_1px_4px_rgba(2,6,23,0.95)] flex flex-wrap items-center gap-2">
                         <span>
                           {viewerPlayer.name} 的战场 ({viewerPlayer.inPlay.length}/{viewerPlayer.summoningGauge})
                         </span>
@@ -2042,7 +2051,7 @@ export function GameBoard({ state }: Props) {
                           </span>
                         )}
                       </h3>
-                      <span className="text-[11px] text-slate-400">
+                      <span className="text-[11px] text-slate-300/90 drop-shadow-[0_1px_3px_rgba(2,6,23,0.95)]">
                         {isDiceArenaDocked
                           ? '选骰阶段仅供查看己方战场与手牌规划，悬停卡牌可放大检视详情；右侧可实时关注骰池进度'
                           : '金色呼吸边框卡牌可点击直接激活（横置 90°）'}
@@ -2096,8 +2105,10 @@ export function GameBoard({ state }: Props) {
                   </div>
 
                   {viewerPlayer.inPlay.length === 0 ? (
-                    <div className="flex-1 rounded-2xl border border-dashed border-slate-700/80 bg-slate-950/30 flex items-center justify-center text-sm text-slate-500">
-                      战场空空如也 —— 提升召唤等级（★）并收集能量，从下方手牌点击召唤你的力量卡牌！
+                    <div className="flex-1 rounded-2xl border border-dashed border-slate-500/40 bg-slate-950/20 flex items-center justify-center p-4">
+                      <span className="px-4 py-2 rounded-full bg-slate-950/65 border border-white/10 text-sm text-slate-200/90 shadow-lg backdrop-blur-[2px]">
+                        战场空空如也 —— 提升召唤等级（★）并收集能量，从下方手牌点击召唤你的力量卡牌！
+                      </span>
                     </div>
                   ) : (
                     <div className="flex flex-wrap gap-3 content-start pb-2">
