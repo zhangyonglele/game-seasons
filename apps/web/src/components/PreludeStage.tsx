@@ -1924,7 +1924,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
     return (
       <div
         ref={scrollContainerRef}
-        className="flex-1 min-h-0 flex flex-col gap-4 p-4 overflow-y-auto"
+        className="prelude-stage-enter flex-1 min-h-0 flex flex-col gap-4 p-4 overflow-y-auto"
       >
         {ekContextStrip}
         <div className="rounded-2xl border border-amber-400/40 bg-slate-900/90 px-6 py-8 max-w-2xl w-full mx-auto my-6 text-center space-y-3 shadow-xl">
@@ -1970,7 +1970,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
     return (
       <div
         ref={scrollContainerRef}
-        className="flex-1 min-h-0 flex flex-col gap-4 p-4 overflow-y-auto"
+        className="prelude-stage-enter flex-1 min-h-0 flex flex-col gap-4 p-4 overflow-y-auto"
       >
         {ekContextStrip}
         <div className="rounded-2xl border border-amber-400/40 bg-slate-900/90 px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-lg">
@@ -2320,7 +2320,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
     return (
       <div
         ref={scrollContainerRef}
-        className="flex-1 min-h-0 flex flex-col gap-4 p-4 overflow-y-auto"
+        className="prelude-stage-enter flex-1 min-h-0 flex flex-col gap-4 p-4 overflow-y-auto"
       >
         {ekContextStrip}
         {/* 顶部选卡进度横幅 */}
@@ -3550,8 +3550,13 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
             <div
               key={col.year}
               data-split-drop-bucket={col.year}
+              style={mySubmitted ? { animationDelay: `${(col.year - 1) * 90}ms` } : undefined}
               className={`rounded-2xl border p-4 flex flex-col gap-3 transition-all duration-200 ${colBorderCls} ${
-                isFlashingComplete && colCards.length === splitSize ? 'prelude-bucket-complete' : ''
+                mySubmitted
+                  ? 'prelude-split-column-seal border-emerald-400/60'
+                  : isFlashingComplete && colCards.length === splitSize
+                    ? 'prelude-bucket-complete'
+                    : ''
               }`}
             >
               <div className="flex items-center justify-between gap-2">
@@ -3560,6 +3565,12 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
                   <p className="text-[11px] text-slate-400 mt-0.5">{col.subtitle}</p>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {mySubmitted && (
+                    <span className="prelude-seal-stamp inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-400/20 border border-emerald-300/70 text-emerald-200 shadow-sm">
+                      <CheckCircle2 className="w-3 h-3" />
+                      已封缄
+                    </span>
+                  )}
                   {isDropValid && !hoverDropTarget?.swapTargetCardId && (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-400 text-slate-950 shadow-sm">
                       松手放入

@@ -49,7 +49,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ELEMENT_LABELS, SEASON_LABELS, formatDestinyFace } from '../data/cardTexts';
 import { useGameStore } from '../store/gameStore';
 import { useCardDrawAnimations } from '../hooks/useCardDrawAnimations';
@@ -65,6 +65,12 @@ import {
 import { computeEndgameWarningState } from '../utils/endgameWarning';
 import { computeTimeDieAdvancePreview } from '../utils/timeTrackPreview';
 import { needsManualDiscountChoice } from '../utils/summonDiscount';
+import {
+  buildTournamentOpeningPayload,
+  isPreludePhaseName,
+  shouldTriggerTournamentOpening,
+  type TournamentOpeningPayload,
+} from '../utils/tournamentOpeningVfx';
 import { buildTurnOrderLookup, computeRoundTurnOrder } from '../utils/turnOrder';
 import { ActionTurnPrompt } from './ActionTurnPrompt';
 import { BonusActionConfirmModal } from './BonusActionConfirmModal';
@@ -112,6 +118,7 @@ import { SeasonDieView } from './SeasonDieView';
 import { SeasonTransitionVfxLayer } from './SeasonTransitionVfxLayer';
 import { SmartCoachBanner } from './SmartCoachBanner';
 import { SummonDiscountModal } from './SummonDiscountModal';
+import { TournamentOpeningVfxLayer } from './TournamentOpeningVfxLayer';
 import { TransmuteModal } from './TransmuteModal';
 import { TransmuteVfxLayer } from './TransmuteVfxLayer';
 import { PlayerOrderBadge, TurnOrderBar } from './TurnOrderBar';
@@ -238,6 +245,33 @@ export function GameBoard({ state }: Props) {
   const [isDiceSubModalOpen, setIsDiceSubModalOpen] = useState(false);
 
   const prevPhaseRef = useRef(state.phase);
+  const prevOpeningPhaseRef = useRef<GameState['phase']>(state.phase);
+  const openingSeqRef = useRef(0);
+  const pendingOpeningRef = useRef<TournamentOpeningPayload | null>(null);
+  const openingTimersRef = useRef<number[]>([]);
+  const [activeTournamentOpening, setActiveTournamentOpening] =
+    useState<TournamentOpeningPayload | null>(null);
+  const [openingCurtainActive, setOpeningCurtainActive] = useState(false);
+  const [openingHiddenHandCardIds, setOpeningHiddenHandCardIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [openingArrivedHandCardIds, setOpeningArrivedHandCardIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [openingSealedLibraryFlash, setOpeningSealedLibraryFlash] = useState<{
+    2: boolean;
+    3: boolean;
+  }>({ 2: false, 3: false });
+
+  useEffect(() => {
+    return () => {
+      for (const id of openingTimersRef.current) {
+        window.clearTimeout(id);
+      }
+      openingTimersRef.current = [];
+    };
+  }, []);
+
   const lastProcessedBonusLogIdRef = useRef<number>(
     logs.length > 0 ? logs[logs.length - 1]!.id : 0,
   );
@@ -250,6 +284,14 @@ export function GameBoard({ state }: Props) {
 
   const showPoolDrawRitual =
     !poolDrawRitualDone && state.board.round === 1 && state.phase === 'ROUND_ROLL_DICE';
+
+  // 同步判定是否正从序章切入锦标赛第 1 年第 1 轮，消除状态切换首帧硬切与手牌闪烁
+  const isEnteringTournamentOpening =
+    privacyShieldForPlayerId === null &&
+    shouldTriggerTournamentOpening(prevOpeningPhaseRef.current, state);
+  const effectiveTournamentOpeningActive =
+    Boolean(activeTournamentOpening) || isEnteringTournamentOpening;
+  const effectiveOpeningCurtain = openingCurtainActive || isEnteringTournamentOpening;
 
   // 同步判定是否正从选骰阶段切入「时间骰封存与推进预览」节拍，
   // 避免等 useEffect 才置位导致 DiceArenaStage 闪烁卸载重挂载、所有骰子重新抛掷摇动一遍。
@@ -290,7 +332,13 @@ export function GameBoard({ state }: Props) {
 
   // 自动驱动 Bot 座位（掷骰与选骰稍留停顿以便观察摇骰与落盘动画，回合内保持 420ms 流畅节奏）
   useEffect(() => {
-    if (!isBotTurn || state.phase === 'GAME_OVER' || showPoolDrawRitual || effectiveTimeDieSealBeat) {
+    if (
+      !isBotTurn ||
+      state.phase === 'GAME_OVER' ||
+      showPoolDrawRitual ||
+      effectiveTimeDieSealBeat ||
+      effectiveTournamentOpeningActive
+    ) {
       return;
     }
     const delayMs =
@@ -314,6 +362,7 @@ export function GameBoard({ state }: Props) {
     state.phase,
     showPoolDrawRitual,
     effectiveTimeDieSealBeat,
+    effectiveTournamentOpeningActive,
     stepBotIfNeeded,
   ]);
 
@@ -354,11 +403,105 @@ export function GameBoard({ state }: Props) {
       sum + opp.inPlay.filter((c) => !isCardSilenced(state, c) && getEffectiveCardId(c) === 33).length,
     0,
   );
-  const isPreludePhase =
-    state.phase === 'PRELUDE_DRAFT' ||
-    state.phase === 'PRELUDE_SPLIT' ||
-    state.phase === 'PRELUDE_TOKEN_PICK' ||
-    state.phase === 'PRELUDE_TWIST_OF_FATE';
+  const isPreludePhase = isPreludePhaseName(state.phase);
+
+  // 序章封缄 → 锦标赛正式启幕的转场编排（useLayoutEffect 在首帧绘制前同步接管，彻底消除硬切闪烁）
+  useLayoutEffect(() => {
+    const prevPhase = prevOpeningPhaseRef.current;
+    prevOpeningPhaseRef.current = state.phase;
+
+    if (shouldTriggerTournamentOpening(prevPhase, state)) {
+      const payload = buildTournamentOpeningPayload({
+        id: `opening-${++openingSeqRef.current}-${state.version}`,
+        prevPhase,
+        state,
+        viewerPlayerId: viewerPlayer.id,
+        hasPoolDrawRitual: showPoolDrawRitual,
+      });
+
+      if (privacyShieldForPlayerId !== null) {
+        pendingOpeningRef.current = payload;
+        return;
+      }
+
+      pendingOpeningRef.current = null;
+      setActiveTournamentOpening(payload);
+      setOpeningCurtainActive(true);
+      setOpeningHiddenHandCardIds(new Set(payload.handCards.map((c) => c.instanceId)));
+      setOpeningArrivedHandCardIds(new Set());
+      setOpeningSealedLibraryFlash({ 2: false, 3: false });
+      return;
+    }
+
+    if (isPreludePhase) {
+      pendingOpeningRef.current = null;
+      setActiveTournamentOpening(null);
+      setOpeningCurtainActive(false);
+      setOpeningHiddenHandCardIds(new Set());
+      setOpeningArrivedHandCardIds(new Set());
+      setOpeningSealedLibraryFlash({ 2: false, 3: false });
+    }
+  }, [state, viewerPlayer.id, showPoolDrawRitual, privacyShieldForPlayerId, isPreludePhase]);
+
+  // 热座隐私遮罩关闭后同步补播暂存的锦标赛启幕动画（避免解锁首帧硬切）
+  useLayoutEffect(() => {
+    if (privacyShieldForPlayerId !== null || !pendingOpeningRef.current) return;
+    const payload = pendingOpeningRef.current;
+    pendingOpeningRef.current = null;
+    setActiveTournamentOpening(payload);
+    setOpeningCurtainActive(true);
+    setOpeningHiddenHandCardIds(new Set(payload.handCards.map((c) => c.instanceId)));
+    setOpeningArrivedHandCardIds(new Set());
+    setOpeningSealedLibraryFlash({ 2: false, 3: false });
+  }, [privacyShieldForPlayerId]);
+
+  const handleOpeningCurtainOpen = useCallback((openingId: string) => {
+    setActiveTournamentOpening((curr) => {
+      if (curr && curr.id === openingId) {
+        setOpeningCurtainActive(false);
+      }
+      return curr;
+    });
+  }, []);
+
+  const handleOpeningHandCardLand = useCallback((cardInstanceId: string) => {
+    setOpeningHiddenHandCardIds((prev) => {
+      if (!prev.has(cardInstanceId)) return prev;
+      const next = new Set(prev);
+      next.delete(cardInstanceId);
+      return next;
+    });
+    setOpeningArrivedHandCardIds((prev) => {
+      const next = new Set(prev);
+      next.add(cardInstanceId);
+      return next;
+    });
+    const timer = window.setTimeout(() => {
+      openingTimersRef.current = openingTimersRef.current.filter((t) => t !== timer);
+      setOpeningArrivedHandCardIds((prev) => {
+        if (!prev.has(cardInstanceId)) return prev;
+        const next = new Set(prev);
+        next.delete(cardInstanceId);
+        return next;
+      });
+    }, 680);
+    openingTimersRef.current.push(timer);
+  }, []);
+
+  const handleOpeningLibrarySealed = useCallback((year: 2 | 3) => {
+    setOpeningSealedLibraryFlash((prev) => ({ ...prev, [year]: true }));
+    const timer = window.setTimeout(() => {
+      openingTimersRef.current = openingTimersRef.current.filter((t) => t !== timer);
+      setOpeningSealedLibraryFlash((prev) => (prev[year] ? { ...prev, [year]: false } : prev));
+    }, 760);
+    openingTimersRef.current.push(timer);
+  }, []);
+
+  const handleOpeningComplete = useCallback((openingId: string) => {
+    setActiveTournamentOpening((curr) => (curr && curr.id === openingId ? null : curr));
+    setOpeningCurtainActive(false);
+    setOpeningHiddenHandCardIds(new Set());
+  }, []);
   const seasonMeta = SEASON_LABELS[state.board.season];
   const reserveCap = getReserveCapacity(createRuleContext(state), viewerPlayer);
   const handOfFortuneCount = viewerPlayer.inPlay.filter(
@@ -838,6 +981,30 @@ export function GameBoard({ state }: Props) {
     handleFlightComplete,
   } = useCardDrawAnimations(state, viewerPlayer, visibleInterrupt);
 
+  const mergedHiddenHandCardIds = useMemo(() => {
+    if (openingHiddenHandCardIds.size === 0 && !isEnteringTournamentOpening) {
+      return hiddenHandCardIds;
+    }
+    const next = new Set(hiddenHandCardIds);
+    for (const id of openingHiddenHandCardIds) next.add(id);
+    if (isEnteringTournamentOpening) {
+      for (const card of viewerPlayer.hand) next.add(card.instanceId);
+    }
+    return next;
+  }, [
+    hiddenHandCardIds,
+    openingHiddenHandCardIds,
+    isEnteringTournamentOpening,
+    viewerPlayer.hand,
+  ]);
+
+  const mergedArrivedHandCardIds = useMemo(() => {
+    if (openingArrivedHandCardIds.size === 0) return arrivedHandCardIds;
+    const next = new Set(arrivedHandCardIds);
+    for (const id of openingArrivedHandCardIds) next.add(id);
+    return next;
+  }, [arrivedHandCardIds, openingArrivedHandCardIds]);
+
   const deferDiceVfx = effectiveTimeDieSealBeat || privacyShieldForPlayerId !== null;
 
   const {
@@ -1167,10 +1334,12 @@ export function GameBoard({ state }: Props) {
               key={
                 activeSeasonTransition?.yearChanged
                   ? `year-${activeSeasonTransition.id}`
-                  : `year-${state.board.year}`
+                  : activeTournamentOpening
+                    ? `year-${activeTournamentOpening.id}`
+                    : `year-${state.board.year}`
               }
               className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-gradient-to-b from-amber-500/25 to-amber-900/35 border border-amber-300/55 text-amber-100 font-extrabold text-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition-all ${
-                activeSeasonTransition?.yearChanged ? 'year-badge-shift' : ''
+                activeSeasonTransition?.yearChanged || activeTournamentOpening ? 'year-badge-shift' : ''
               }`}
             >
               <span className="text-[10px] text-amber-300/90" aria-hidden="true">✦</span>
@@ -1180,10 +1349,12 @@ export function GameBoard({ state }: Props) {
               key={
                 activeSeasonTransition
                   ? `season-${activeSeasonTransition.id}`
-                  : `season-${state.board.season}`
+                  : activeTournamentOpening
+                    ? `season-${activeTournamentOpening.id}`
+                    : `season-${state.board.season}`
               }
               className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg border font-bold text-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] transition-all ${seasonMeta.badgeClass} ${
-                activeSeasonTransition ? 'season-badge-shift' : ''
+                activeSeasonTransition || activeTournamentOpening ? 'season-badge-shift' : ''
               }`}
             >
               <SeasonGlyphIcon season={state.board.season} className="w-3 h-3" />
@@ -1710,7 +1881,9 @@ export function GameBoard({ state }: Props) {
         {/* 2. 左侧对手摘要栏 (270px) */}
         <aside
           data-tutorial-target="opponents-panel"
-          className="w-[270px] shrink-0 border-r border-amber-200/15 bg-[linear-gradient(180deg,rgba(7,11,24,0.68)_0%,rgba(4,7,17,0.78)_100%)] p-3 overflow-y-auto space-y-3 shadow-[inset_-1px_0_0_rgba(251,191,36,0.05)]"
+          className={`w-[270px] shrink-0 border-r border-amber-200/15 bg-[linear-gradient(180deg,rgba(7,11,24,0.68)_0%,rgba(4,7,17,0.78)_100%)] p-3 overflow-y-auto space-y-3 shadow-[inset_-1px_0_0_rgba(251,191,36,0.05)] ${
+            effectiveTournamentOpeningActive ? 'tournament-enter-left' : ''
+          }`}
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-200/80">
@@ -2050,7 +2223,11 @@ export function GameBoard({ state }: Props) {
           />
 
           {/* ==================== 3. 中央主桌面区 (Flex-1) ==================== */}
-          <main className="flex-1 min-h-0 relative overflow-hidden flex flex-col">
+          <main
+            className={`flex-1 min-h-0 relative overflow-hidden flex flex-col ${
+              effectiveTournamentOpeningActive ? 'tournament-enter-center' : ''
+            }`}
+          >
             {/* 四季实景战场背景层（WebP 轻量化资源 + 平滑跨季淡入淡出 + 暗调渐晕保可读性） */}
             <SeasonBattlefieldBackdrop season={state.board.season} variant="battlefield" />
             {/* 棋盘四角黄铜秘纹内框（随四季色调流转） */}
@@ -2336,7 +2513,9 @@ export function GameBoard({ state }: Props) {
                   } flex flex-col transition-[transform,opacity,visibility] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                     isDiceArenaDocked
                       ? 'translate-x-[102%] scale-[0.96] opacity-0 invisible pointer-events-none'
-                      : 'translate-x-0 scale-100 opacity-100 visible pointer-events-auto'
+                      : `translate-x-0 scale-100 opacity-100 visible pointer-events-auto ${
+                          effectiveTournamentOpeningActive ? 'tournament-enter-arena' : ''
+                        }`
                   }`}
                 >
                   <DiceArenaStage
@@ -2346,7 +2525,9 @@ export function GameBoard({ state }: Props) {
                     isSpectator={isSpectator}
                     showPoolDrawRitual={showPoolDrawRitual}
                     isTimeDieSealBeat={effectiveTimeDieSealBeat}
-                    sealTimerPausedExternally={privacyShieldForPlayerId !== null}
+                    sealTimerPausedExternally={
+                      privacyShieldForPlayerId !== null || effectiveOpeningCurtain
+                    }
                     canMinimize={canMinimizeDiceArena}
                     isMinimized={isDiceArenaDocked}
                     onMinimize={handleMinimizeDiceArena}
@@ -2395,7 +2576,7 @@ export function GameBoard({ state }: Props) {
               isViewerFreeTurn
                 ? 'border-amber-400/75 shadow-[0_-8px_28px_rgba(251,191,36,0.16)] action-console-active-glow'
                 : 'border-amber-200/20 shadow-[0_-6px_22px_rgba(2,6,23,0.65)]'
-            }`}
+            } ${effectiveTournamentOpeningActive ? 'tournament-enter-bottom' : ''}`}
           >
             {/* 左：个人法术板（秘社纹章、水晶、嵌入式能量槽、分段召唤轨、4项奖励石碑） */}
             <div
@@ -2842,7 +3023,9 @@ export function GameBoard({ state }: Props) {
                       setIsPeekLibraryMinimized(false);
                     }}
                     disabled={viewerPlayer.libraryYear2.length === 0}
-                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[11px] font-bold bg-gradient-to-b from-sky-950/90 to-slate-950/95 border border-sky-400/40 text-sky-100 hover:border-sky-300/80 shadow-[inset_0_1px_0_rgba(186,230,253,0.16)] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[11px] font-bold bg-gradient-to-b from-sky-950/90 to-slate-950/95 border border-sky-400/40 text-sky-100 hover:border-sky-300/80 shadow-[inset_0_1px_0_rgba(186,230,253,0.16)] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed transition-colors ${
+                      openingSealedLibraryFlash[2] ? 'opening-library-seal-sky' : ''
+                    }`}
                   >
                     <BookOpen className="w-3 h-3 text-sky-300" />
                     藏书 II ({viewerPlayer.libraryYear2.length})
@@ -2855,7 +3038,9 @@ export function GameBoard({ state }: Props) {
                       setIsPeekLibraryMinimized(false);
                     }}
                     disabled={viewerPlayer.libraryYear3.length === 0}
-                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[11px] font-bold bg-gradient-to-b from-amber-950/90 to-slate-950/95 border border-amber-400/45 text-amber-100 hover:border-amber-300/85 shadow-[inset_0_1px_0_rgba(253,230,138,0.18)] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[11px] font-bold bg-gradient-to-b from-amber-950/90 to-slate-950/95 border border-amber-400/45 text-amber-100 hover:border-amber-300/85 shadow-[inset_0_1px_0_rgba(253,230,138,0.18)] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed transition-colors ${
+                      openingSealedLibraryFlash[3] ? 'opening-library-seal-amber' : ''
+                    }`}
                   >
                     <BookOpen className="w-3 h-3 text-amber-300" />
                     藏书 III ({viewerPlayer.libraryYear3.length})
@@ -2870,8 +3055,8 @@ export function GameBoard({ state }: Props) {
                 isViewerFreeTurn={isViewerFreeTurn}
                 handOfFortuneCount={handOfFortuneCount}
                 opponentArcanoLeechTax={opponentArcanoLeechTax}
-                hiddenHandCardIds={hiddenHandCardIds}
-                arrivedHandCardIds={arrivedHandCardIds}
+                hiddenHandCardIds={mergedHiddenHandCardIds}
+                arrivedHandCardIds={mergedArrivedHandCardIds}
                 hasBlockingModal={hasExpandedBlockingModal}
                 onSummonCard={handleSummonHandCard}
               />
@@ -3627,6 +3812,16 @@ export function GameBoard({ state }: Props) {
       {/* 卡牌从侧边卡兜抽出 / 翻面 / 飞入手牌与弃牌袋的全局动画浮层 */}
       {!isPreludePhase && (
         <>
+          <TournamentOpeningVfxLayer
+            opening={activeTournamentOpening}
+            playerCount={state.config.playerCount}
+            useBgaBalanceErrata={state.config.useBgaBalanceErrata}
+            soundEnabled={diceSoundEnabled}
+            onCurtainOpen={handleOpeningCurtainOpen}
+            onHandCardLand={handleOpeningHandCardLand}
+            onLibrarySealed={handleOpeningLibrarySealed}
+            onComplete={handleOpeningComplete}
+          />
           <SeasonTransitionVfxLayer
             transition={activeSeasonTransition}
             soundEnabled={diceSoundEnabled}

@@ -825,3 +825,66 @@ export function playEndgameWarningChime(enabled: boolean, isFinalRound: boolean)
     playTone(ctx, t + 0.015, overtone * 2, overtone * 2.004, 0.36, 0.014, 'sine');
   });
 }
+
+/** 序章封缄 → 西迪特锦标赛正式启幕的仪式感音景（三册封印序曲 + 星盘展开清亮琶音） */
+export function playTournamentOpeningSound(enabled: boolean): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+
+  // 1. 柔和奥术帷幕风息扫频（丝滑衔接序章锁定音效）
+  const noise = ctx.createBufferSource();
+  noise.buffer = getNoiseBuffer(ctx);
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.frequency.setValueAtTime(420, now + 0.04);
+  bp.frequency.exponentialRampToValueAtTime(1950, now + 0.48);
+  bp.Q.setValueAtTime(2.0, now + 0.04);
+  const nGain = ctx.createGain();
+  nGain.gain.setValueAtTime(0.0001, now + 0.04);
+  nGain.gain.linearRampToValueAtTime(0.038, now + 0.22);
+  nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.5);
+  noise.connect(bp);
+  bp.connect(nGain);
+  nGain.connect(ctx.destination);
+  noise.start(now + 0.04);
+  noise.stop(now + 0.52);
+
+  // 2. 温暖低音织体（D3 + A3）托住启幕氛围
+  playTone(ctx, now + 0.08, 146.83, 146.83, 1.35, 0.036, 'triangle');
+  playTone(ctx, now + 0.12, 220.0, 220.0, 1.25, 0.026, 'sine');
+
+  // 3. 三年藏书依次落印的三声清越印记音（与 第 I / II / III 年印记卡同步）
+  const sealNotes = [587.33, 739.99, 880.0]; // D5, F#5, A5
+  sealNotes.forEach((freq, idx) => {
+    const t = now + 0.14 + idx * 0.095;
+    playTone(ctx, t, freq, freq * 1.008, 0.34, 0.032, 'sine');
+    playTone(ctx, t + 0.01, freq * 1.5, freq * 1.505, 0.2, 0.012, 'triangle');
+  });
+
+  // 4. 锦标赛启幕星盘绽放琶音（D5 -> F#5 -> A5 -> D6 -> F#6）
+  const fanfareStart = now + 0.52;
+  const fanfare = [587.33, 739.99, 880.0, 1174.66, 1479.98];
+  fanfare.forEach((freq, idx) => {
+    const t = fanfareStart + idx * 0.064;
+    const isPeak = idx >= fanfare.length - 2;
+    playTone(ctx, t, freq, freq * 1.004, isPeak ? 0.92 : 0.48, isPeak ? 0.04 : 0.034, 'sine');
+    if (isPeak) {
+      playTone(ctx, t + 0.015, freq * 0.5, freq * 0.5, 0.78, 0.022, 'triangle');
+    }
+  });
+}
+
+/** 藏书 II / III 封存流光落入藏书扣时的轻盈落锁音 */
+export function playLibrarySealLand(enabled: boolean, year: 2 | 3): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const root = year === 2 ? 659.25 : 783.99; // E5 or G5
+  playTone(ctx, now, root, root * 1.01, 0.26, 0.034, 'sine');
+  playTone(ctx, now + 0.025, root * 1.5, root * 1.51, 0.18, 0.014, 'triangle');
+}

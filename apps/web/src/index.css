@@ -1202,9 +1202,325 @@
   animation: settlement-winner-card-reveal 0.78s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+/* ==================== 序章封缄 → 锦标赛正式启幕转场特效 ==================== */
+@keyframes prelude-stage-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.prelude-stage-enter {
+  animation: prelude-stage-enter 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes prelude-split-column-seal {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0);
+  }
+  34% {
+    transform: scale(1.018);
+    box-shadow:
+      0 0 0 2px rgba(110, 231, 183, 0.85),
+      0 0 32px rgba(52, 211, 153, 0.42);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow:
+      0 0 0 1px rgba(52, 211, 153, 0.32),
+      0 0 16px rgba(52, 211, 153, 0.14);
+  }
+}
+
+.prelude-split-column-seal {
+  animation: prelude-split-column-seal 0.65s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes opening-veil-lifecycle {
+  0% {
+    opacity: 0;
+    transform: scale(1.04);
+  }
+  8% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  38% {
+    opacity: 0.96;
+    transform: scale(1);
+  }
+  68% {
+    opacity: 0.24;
+    transform: scale(1.05);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.08);
+  }
+}
+
+.opening-veil-lifecycle {
+  animation: opening-veil-lifecycle var(--opening-duration, 2350ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+@keyframes opening-edge-glow {
+  0% {
+    opacity: 0;
+  }
+  16% {
+    opacity: 1;
+  }
+  62% {
+    opacity: 0.68;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.opening-edge-glow {
+  animation: opening-edge-glow var(--opening-duration, 2350ms) ease-out both;
+}
+
+@keyframes opening-shockwave-ring {
+  0% {
+    opacity: 0;
+    transform: scale(0.32);
+  }
+  20% {
+    opacity: 0.78;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(3.1);
+  }
+}
+
+.opening-shockwave-ring {
+  animation: opening-shockwave-ring 1.15s cubic-bezier(0.16, 1, 0.3, 1) 120ms both;
+}
+
+.opening-shockwave-ring-secondary {
+  animation: opening-shockwave-ring 1.28s cubic-bezier(0.16, 1, 0.3, 1) 280ms both;
+}
+
+@keyframes opening-astrolabe-spin {
+  0% {
+    opacity: 0;
+    transform: rotate(-32deg) scale(0.72);
+  }
+  22% {
+    opacity: 0.48;
+    transform: rotate(8deg) scale(1);
+  }
+  72% {
+    opacity: 0.32;
+    transform: rotate(44deg) scale(1.06);
+  }
+  100% {
+    opacity: 0;
+    transform: rotate(72deg) scale(1.18);
+  }
+}
+
+.opening-astrolabe-spin {
+  animation: opening-astrolabe-spin var(--opening-duration, 2350ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes opening-crest-bloom {
+  0% {
+    opacity: 0;
+    transform: translateY(16px) scale(0.88);
+  }
+  14% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.02);
+  }
+  22% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  58% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  78% {
+    opacity: 0;
+    transform: translateY(-24px) scale(0.95);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-28px) scale(0.94);
+  }
+}
+
+.opening-crest-bloom {
+  animation: opening-crest-bloom var(--opening-duration, 2350ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+@keyframes opening-tome-seal {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.82);
+  }
+  55% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.opening-tome-seal {
+  animation: opening-tome-seal 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes opening-stardust-drift {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) rotate(var(--o-rot-from, 0deg)) scale(0.45);
+  }
+  22% {
+    opacity: var(--o-opacity, 0.85);
+    transform: translate3d(calc(var(--o-dx, 0px) * 0.3), calc(var(--o-dy, 0px) * 0.3), 0)
+      rotate(calc(var(--o-rot-from, 0deg) + 45deg)) scale(1.08);
+  }
+  74% {
+    opacity: var(--o-opacity, 0.72);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--o-dx, 0px), var(--o-dy, 0px), 0) rotate(var(--o-rot-to, 120deg))
+      scale(0.6);
+  }
+}
+
+.opening-stardust {
+  animation-name: opening-stardust-drift;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+  will-change: transform, opacity;
+}
+
+/* 锦标赛四象限主桌面错峰舒展入场 */
+@keyframes tournament-enter-left {
+  0% {
+    opacity: 0;
+    transform: translateX(-26px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.tournament-enter-left {
+  animation: tournament-enter-left 0.56s cubic-bezier(0.22, 1, 0.36, 1) 420ms both;
+}
+
+@keyframes tournament-enter-bottom {
+  0% {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.tournament-enter-bottom {
+  animation: tournament-enter-bottom 0.58s cubic-bezier(0.22, 1, 0.36, 1) 460ms both;
+}
+
+@keyframes tournament-enter-center {
+  0% {
+    opacity: 0;
+    transform: scale(0.965);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.tournament-enter-center {
+  animation: tournament-enter-center 0.62s cubic-bezier(0.22, 1, 0.36, 1) 380ms both;
+}
+
+@keyframes tournament-enter-arena {
+  0% {
+    opacity: 0;
+    transform: translateY(16px) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.tournament-enter-arena {
+  animation: tournament-enter-arena 0.52s cubic-bezier(0.22, 1, 0.36, 1) 960ms both;
+}
+
+@keyframes opening-library-seal-sky {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.85);
+  }
+  38% {
+    transform: scale(1.16);
+    box-shadow:
+      0 0 0 4px rgba(125, 211, 252, 0.42),
+      0 0 22px rgba(56, 189, 248, 0.78);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(56, 189, 248, 0);
+  }
+}
+
+.opening-library-seal-sky {
+  animation: opening-library-seal-sky 0.68s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes opening-library-seal-amber {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(192, 132, 252, 0.85);
+  }
+  38% {
+    transform: scale(1.16);
+    box-shadow:
+      0 0 0 4px rgba(216, 180, 254, 0.42),
+      0 0 22px rgba(167, 139, 250, 0.78);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(192, 132, 252, 0);
+  }
+}
+
+.opening-library-seal-amber {
+  animation: opening-library-seal-amber 0.68s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .season-particles-stage,
   .season-shockwave-ring,
+  .opening-particles-stage,
+  .opening-shockwave-ring,
+  .opening-shockwave-ring-secondary,
+  .opening-astrolabe-spin,
   .draft-turn-shimmer {
     display: none;
   }
@@ -1216,7 +1532,19 @@
   .settlement-score-hit,
   .settlement-chip-pop,
   .settlement-crown-bloom,
-  .settlement-winner-card-reveal {
+  .settlement-winner-card-reveal,
+  .prelude-stage-enter,
+  .prelude-split-column-seal,
+  .opening-veil-lifecycle,
+  .opening-crest-bloom,
+  .opening-tome-seal,
+  .tournament-enter-left,
+  .tournament-enter-bottom,
+  .tournament-enter-center,
+  .tournament-enter-arena,
+  .opening-library-seal-sky,
+  .opening-library-seal-amber {
     animation-duration: 0.01ms;
+    animation-delay: 0ms;
   }
 }

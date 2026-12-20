@@ -1,6 +1,7 @@
 import type { CardInstance, GameState, InterruptTask, PlayerState } from '@seasons/engine';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CardFlightItem, SimpleRect } from '../components/CardDrawFlightLayer';
+import { isPreludePhaseName } from '../utils/tournamentOpeningVfx';
 
 interface PrevSnapshot {
   version: number;
@@ -198,8 +199,7 @@ export function useCardDrawAnimations(
     if (
       prev.viewerId !== nextSnap.viewerId ||
       nextSnap.version < prev.version ||
-      nextSnap.phase === 'PRELUDE_DRAFT' ||
-      nextSnap.phase === 'PRELUDE_SPLIT'
+      isPreludePhaseName(nextSnap.phase)
     ) {
       setFlights([]);
       setHiddenHandCardIds(new Set());
@@ -208,8 +208,8 @@ export function useCardDrawAnimations(
       return;
     }
 
-    // 刚从序章分堆切入锦标赛主桌面时不播放抽牌动画
-    if (prev.phase === 'PRELUDE_DRAFT' || prev.phase === 'PRELUDE_SPLIT') {
+    // 刚从序章阶段切入锦标赛主桌面时不播放卡兜抽牌动画（由 TournamentOpeningVfxLayer 统一编排初始手牌派发）
+    if (isPreludePhaseName(prev.phase)) {
       return;
     }
 
