@@ -1,6 +1,7 @@
 import type { CardInstance } from '@seasons/engine';
 import { getCardDefinition, type PlayerCount, type Season } from '@seasons/game-data';
 import { memo, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   playCardDealFlutter,
   playCardFlipReveal,
@@ -156,6 +157,22 @@ const SinglePreludeFlight = memo(function SinglePreludeFlight({
     const startAnimation = () => {
       if (cancelled) return;
 
+      const measuredFrontCard = moveRef.current?.querySelector<HTMLElement>(
+        '[data-flight-front-card] > *',
+      );
+      const boxW =
+        measuredFrontCard && measuredFrontCard.offsetWidth > 0
+          ? measuredFrontCard.offsetWidth
+          : CARD_W;
+      const boxH =
+        measuredFrontCard && measuredFrontCard.offsetHeight > 0
+          ? measuredFrontCard.offsetHeight
+          : CARD_H;
+      if (moveRef.current) {
+        moveRef.current.style.width = `${boxW}px`;
+        moveRef.current.style.height = `${boxH}px`;
+      }
+
       const winW = window.innerWidth;
       const winH = window.innerHeight;
       const packArea = flight.packAreaRect ?? {
@@ -182,10 +199,10 @@ const SinglePreludeFlight = memo(function SinglePreludeFlight({
         }
         if (lastEndRect) return lastEndRect;
         return {
-          left: packCenter.x - CARD_W / 2,
-          top: packCenter.y - CARD_H / 2,
-          width: CARD_W,
-          height: CARD_H,
+          left: packCenter.x - boxW / 2,
+          top: packCenter.y - boxH / 2,
+          width: boxW,
+          height: boxH,
         };
       };
 
@@ -291,7 +308,7 @@ const SinglePreludeFlight = memo(function SinglePreludeFlight({
           glintOpacity = Math.max(0, 1 - Math.abs(flipT - 0.5) * 4.4) * 0.85;
           auraOpacity = Math.sin(p * Math.PI) * 0.55;
         } else if (flight.kind === 'PICK_TO_DRAFTED') {
-          const targetScale = clamp01(endRect.width / CARD_W) * 0.92 + 0.08;
+          const targetScale = clamp01(endRect.width / boxW) * 0.92 + 0.08;
           const liftX = lerp(startCenter.x, endCenter.x, 0.22);
           const liftY = startCenter.y - 72;
 
@@ -372,9 +389,9 @@ const SinglePreludeFlight = memo(function SinglePreludeFlight({
           x = quadBezier(startCenter.x, ctrlX, endCenter.x, p);
           y = quadBezier(startCenter.y, ctrlY, endCenter.y, p);
           const startScale = flight.startRect
-            ? Math.max(0.55, Math.min(1.06, flight.startRect.width / CARD_W))
+            ? Math.max(0.55, Math.min(1.06, flight.startRect.width / boxW))
             : 1;
-          const endScale = Math.max(0.55, Math.min(1.04, endRect.width / CARD_W));
+          const endScale = Math.max(0.55, Math.min(1.04, endRect.width / boxW));
           scale = lerp(startScale, endScale, p) + Math.sin(p * Math.PI) * 0.055;
           rotZ = Math.sin(p * Math.PI) * bankRot;
           rotY = 0;
@@ -382,9 +399,9 @@ const SinglePreludeFlight = memo(function SinglePreludeFlight({
         }
 
         if (moveRef.current) {
-          moveRef.current.style.transform = `translate3d(${(x - CARD_W / 2).toFixed(1)}px, ${(
+          moveRef.current.style.transform = `translate3d(${(x - boxW / 2).toFixed(1)}px, ${(
             y -
-            CARD_H / 2
+            boxH / 2
           ).toFixed(1)}px, 0) scale(${scale.toFixed(3)}) rotateZ(${rotZ.toFixed(2)}deg)`;
           moveRef.current.style.opacity = opacity.toFixed(3);
         }
@@ -479,6 +496,7 @@ const SinglePreludeFlight = memo(function SinglePreludeFlight({
         >
           {/* 正面：真实力量卡牌 */}
           <div
+            data-flight-front-card
             className="absolute inset-0 shadow-[0_18px_40px_rgba(0,0,0,0.65)] rounded-xl"
             style={{ backfaceVisibility: 'hidden', WebkitBackfaceVisibility: 'hidden' }}
           >
@@ -535,7 +553,7 @@ export const PreludeCardVfxLayer = memo(function PreludeCardVfxLayer({
 }: PreludeCardVfxLayerProps) {
   if (flights.length === 0) return null;
 
-  return (
+  const content = (
     <>
       {flights.map((flight) => (
         <SinglePreludeFlight
@@ -550,4 +568,6 @@ export const PreludeCardVfxLayer = memo(function PreludeCardVfxLayer({
       ))}
     </>
   );
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 });
