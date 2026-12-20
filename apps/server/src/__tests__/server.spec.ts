@@ -1490,4 +1490,78 @@ describe('M5 Authoritative Multiplayer Server, Fog of War, Clocks, Undo & SQLite
     expect(stats.registeredAccounts).toBe(2);
     expect(stats.dbSizeBytes).toBeGreaterThan(0);
   });
+
+  it('supports opt-in reconnect (autoRejoin: false) without yanking player into paused room and lets user rejoin or abandon cleanly', () => {
+    const server = createSeasonsServer({ dbPath: ':memory:', disableBackgroundTimers: true });
+    activeServers.push(server);
+
+    const alice = connectMockClient(server, 'optin_1', '爱丽丝');
+    alice.ws.emitClientMessage({
+      type: 'ROOM_CREATE',
+      payload: {
+        roomName: '爱丽丝的测试桌',
+        config: createDefaultGameConfig({ playerCount: 2, difficulty: 'ARCHMAGE' }),
+      },
+    });
+    const created = alice.ws.lastMessageOfType('ROOM_UPDATED')!.payload
+      .room as unknown as RoomPublicSnapshot;
+    alice.ws.emitClientMessage({ type: 'ROOM_ADD_BOT', payload: {} });
+    alice.ws.emitClientMessage({ type: 'ROOM_START_GAME', payload: {} });
+    expect(alice.ws.lastMessageOfType('GAME_STATE_SNAPSHOT')).toBeDefined();
+
+    // 爱丽丝断线，房间进入 PAUSED
+    alice.ws.close();
+    expect(server.roomManager.getRoomPublicSnapshotByCode(created.roomCode)?.status).toBe('PAUSED');
+
+    // 爱丽丝以 autoRejoin: false 重新连接大厅：不应被强制拉回房间，也不应恢复 IN_GAME
+    const wsPrompt = new MockWsConnection('optin_2');
+    server.roomManager.handleConnection(wsPrompt);
+    wsPrompt.emitClientMessage({
+      type: 'AUTH_HELLO',
+      payload: {
+        nickname: '爱丽丝',
+        sessionToken: alice.sessionToken,
+        autoRejoin: false,
+      },
+    });
+    const welcome = wsPrompt.lastMessageOfType('AUTH_WELCOME')!;
+    expect(welcome.payload.autoRejoined).toBe(false);
+    expect(welcome.payload.recoverableRoom?.roomCode).toBe(created.roomCode);
+    expect(welcome.payload.recoverableRoom?.role).toBe('PLAYER');
+    expect(welcome.payload.recoverableRoom?.otherHumanCount).toBe(0);
+    expect(wsPrompt.lastMessageOfType('ROOM_UPDATED')).toBeUndefined();
+    expect(wsPrompt.lastMessageOfType('GAME_STATE_SNAPSHOT')).toBeUndefined();
+    expect(server.roomManager.getRoomPublicSnapshotByCode(created.roomCode)?.status).toBe('PAUSED');
+
+    // 用户确认返回原对局：发 ROOM_JOIN 后恢复 IN_GAME 并下发快照
+    wsPrompt.emitClientMessage({
+      type: 'ROOM_JOIN',
+      payload: { roomCode: created.roomCode },
+    });
+    expect(wsPrompt.lastMessageOfType('GAME_STATE_SNAPSHOT')).toBeDefined();
+    expect(server.roomManager.getRoomPublicSnapshotByCode(created.roomCode)?.status).toBe(
+      'IN_GAME',
+    );
+
+    // 再次断线后以 autoRejoin: false 重连，并选择放弃该纯人机牌桌
+    wsPrompt.close();
+    const wsAbandon = new MockWsConnection('optin_3');
+    server.roomManager.handleConnection(wsAbandon);
+    wsAbandon.emitClientMessage({
+      type: 'AUTH_HELLO',
+      payload: {
+        nickname: '爱丽丝',
+        sessionToken: alice.sessionToken,
+        autoRejoin: false,
+      },
+    });
+    expect(wsAbandon.lastMessageOfType('AUTH_WELCOME')!.payload.recoverableRoom?.roomCode).toBe(
+      created.roomCode,
+    );
+    wsAbandon.emitClientMessage({
+      type: 'ROOM_LEAVE',
+      payload: { roomCode: created.roomCode, abandon: true },
+    });
+    expect(server.roomManager.getRoomPublicSnapshotByCode(created.roomCode)).toBeNull();
+  });
 });

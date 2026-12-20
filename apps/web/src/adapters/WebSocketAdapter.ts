@@ -12,6 +12,7 @@ import type {
   LobbyPlayerPresence,
   LobbyRoomSummary,
   PlayerCommand,
+  RecoverableRoomSummary,
   RoomChatEntry,
   RoomPublicSnapshot,
   ServerMessage,
@@ -41,6 +42,7 @@ export interface OnlineClientSnapshot {
   authMode: 'guest' | 'account';
   accountId: string | null;
   pendingTakeover: PendingAccountTakeover | null;
+  pendingRecoverableRoom: RecoverableRoomSummary | null;
   sessionReplacedReason: string | null;
   room: RoomPublicSnapshot | null;
   lobbyRooms: LobbyRoomSummary[];
@@ -225,6 +227,7 @@ export class WebSocketAdapter implements GameClientAdapter {
       authMode: savedMode,
       accountId: savedAccountId,
       pendingTakeover: null,
+      pendingRecoverableRoom: null,
       sessionReplacedReason: null,
       room: null,
       lobbyRooms: [],
@@ -449,6 +452,7 @@ export class WebSocketAdapter implements GameClientAdapter {
       accountId: null,
       sessionToken: guestToken,
       pendingTakeover: null,
+      pendingRecoverableRoom: null,
       sessionReplacedReason: null,
       room: null,
       gameState: null,
@@ -476,6 +480,28 @@ export class WebSocketAdapter implements GameClientAdapter {
   dismissTakeover(): void {
     if (this.snapshot.pendingTakeover) {
       this.patchSnapshot({ pendingTakeover: null });
+    }
+  }
+
+  acceptRecoverableRoom(): void {
+    const target = this.snapshot.pendingRecoverableRoom;
+    if (!target) return;
+    this.patchSnapshot({ pendingRecoverableRoom: null });
+    this.joinRoom(target.roomCode, undefined, target.role === 'SPECTATOR');
+  }
+
+  dismissRecoverableRoom(leaveServerRoom = false): void {
+    const target = this.snapshot.pendingRecoverableRoom;
+    safeLocalRemove(IN_ACTIVE_GAME_KEY);
+    this.patchSnapshot({ pendingRecoverableRoom: null });
+    if (leaveServerRoom && target) {
+      this.sendRaw({
+        type: 'ROOM_LEAVE',
+        payload: {
+          roomCode: target.roomCode,
+          abandon: true,
+        },
+      });
     }
   }
 
@@ -513,6 +539,7 @@ export class WebSocketAdapter implements GameClientAdapter {
       playerLatencies: {},
       chatMessages: [],
       pendingTakeover: null,
+      pendingRecoverableRoom: null,
     });
   }
 
@@ -556,6 +583,9 @@ export class WebSocketAdapter implements GameClientAdapter {
     turnClockInitialSec?: number;
     turnClockIncrementSec?: number;
   }): void {
+    if (this.snapshot.pendingRecoverableRoom) {
+      this.patchSnapshot({ pendingRecoverableRoom: null });
+    }
     this.sendRaw({
       type: 'ROOM_CREATE',
       payload: {
@@ -573,6 +603,9 @@ export class WebSocketAdapter implements GameClientAdapter {
   }
 
   joinRoom(roomCode: string, password?: string, asSpectator = false): void {
+    if (this.snapshot.pendingRecoverableRoom) {
+      this.patchSnapshot({ pendingRecoverableRoom: null });
+    }
     this.sendRaw({
       type: 'ROOM_JOIN',
       payload: {
@@ -585,12 +618,17 @@ export class WebSocketAdapter implements GameClientAdapter {
 
   leaveRoom(): void {
     const currentStatus = this.snapshot.room?.status;
-    if (currentStatus !== 'IN_GAME' && currentStatus !== 'PAUSED') {
+    const isCurrentSpectator = Boolean(
+      this.snapshot.playerId &&
+        this.snapshot.room?.spectators.some((s) => s.playerId === this.snapshot.playerId),
+    );
+    if (isCurrentSpectator || (currentStatus !== 'IN_GAME' && currentStatus !== 'PAUSED')) {
       safeLocalRemove(IN_ACTIVE_GAME_KEY);
     }
     this.sendRaw({ type: 'ROOM_LEAVE', payload: {} });
     this.patchSnapshot({
       room: null,
+      pendingRecoverableRoom: null,
       gameState: null,
       stateVersion: 0,
       logs: [],
@@ -754,6 +792,10 @@ export class WebSocketAdapter implements GameClientAdapter {
   }
 
   private sendAuthHello(intent?: PendingAuthIntent | null): void {
+    // 仅当客户端当前已身处对局/牌桌内发生网络抖动断线重连时，才无感自动拉回原房；
+    // 刷新页面、首次进入大厅、手动登录/切换账号一律传 autoRejoin: false，由用户通过确认弹窗决定是否返回。
+    const autoRejoin = !intent && Boolean(this.snapshot.room || this.snapshot.gameState);
+
     if (intent) {
       this.sendRaw({
         type: 'AUTH_HELLO',
@@ -763,6 +805,7 @@ export class WebSocketAdapter implements GameClientAdapter {
           ...(intent.nickname ? { nickname: intent.nickname } : {}),
           ...(intent.sessionToken ? { sessionToken: intent.sessionToken } : {}),
           ...(intent.forceTakeover ? { forceTakeover: true } : {}),
+          autoRejoin: false,
         },
       });
       return;
@@ -777,6 +820,7 @@ export class WebSocketAdapter implements GameClientAdapter {
           accountId: this.snapshot.accountId,
           ...(this.snapshot.nickname ? { nickname: this.snapshot.nickname } : {}),
           ...(this.snapshot.sessionToken ? { sessionToken: this.snapshot.sessionToken } : {}),
+          autoRejoin,
         },
       });
       return;
@@ -788,6 +832,7 @@ export class WebSocketAdapter implements GameClientAdapter {
         authMode: 'guest',
         nickname: this.snapshot.nickname || '旅行法师',
         ...(this.snapshot.sessionToken ? { sessionToken: this.snapshot.sessionToken } : {}),
+        autoRejoin,
       },
     });
   }
@@ -897,8 +942,15 @@ export class WebSocketAdapter implements GameClientAdapter {
         if (resolvedNickname) {
           safeLocalSet(NICKNAME_KEY, resolvedNickname);
         }
-        if (msg.payload.activeRoomCode) {
+        const shouldPromptRejoin =
+          msg.payload.autoRejoined === false && Boolean(msg.payload.recoverableRoom);
+        const didAutoRejoin =
+          Boolean(msg.payload.activeRoomCode) && msg.payload.autoRejoined !== false;
+
+        if (didAutoRejoin) {
           safeLocalSet(IN_ACTIVE_GAME_KEY, '1');
+        } else if (!msg.payload.activeRoomCode) {
+          safeLocalRemove(IN_ACTIVE_GAME_KEY);
         }
 
         const switchedIdentity =
@@ -919,11 +971,12 @@ export class WebSocketAdapter implements GameClientAdapter {
           authMode: resolvedAuthMode,
           accountId: resolvedAccountId,
           pendingTakeover: null,
+          pendingRecoverableRoom: shouldPromptRejoin ? (msg.payload.recoverableRoom ?? null) : null,
           sessionReplacedReason: null,
           playerLatencies: nextLatencies,
           lastError: null,
           lastErrorCode: null,
-          ...(switchedIdentity && !msg.payload.activeRoomCode
+          ...(switchedIdentity && !didAutoRejoin
             ? {
                 room: null,
                 gameState: null,
@@ -936,8 +989,8 @@ export class WebSocketAdapter implements GameClientAdapter {
               }
             : {}),
         });
-        // 若断线前已有版本号且服务端提示仍在原房，主动发 SYNC_REQUEST 追帧
-        if (msg.payload.activeRoomCode && this.snapshot.stateVersion > 0 && !switchedIdentity) {
+        // 若断线前已有版本号且服务端已自动拉回原房，主动发 SYNC_REQUEST 追帧
+        if (didAutoRejoin && this.snapshot.stateVersion > 0 && !switchedIdentity) {
           this.requestSync();
         }
         break;
@@ -1039,6 +1092,7 @@ export class WebSocketAdapter implements GameClientAdapter {
         const resetGame = room.status === 'WAITING';
         this.patchSnapshot({
           room,
+          pendingRecoverableRoom: null,
           playerLatencies: nextLatencies,
           chatMessages: room.recentChat ?? this.snapshot.chatMessages,
           ...(resetGame

@@ -133,6 +133,19 @@ export function isValidLightAccountEmail(raw: string | undefined): raw is string
 export const AuthModeSchema = z.enum(['guest', 'login', 'register']);
 export type AuthMode = z.infer<typeof AuthModeSchema>;
 
+export const RecoverableRoomSummarySchema = z.object({
+  roomId: z.string(),
+  roomCode: z.string(),
+  roomName: z.string(),
+  status: RoomStatusSchema,
+  role: z.enum(['PLAYER', 'SPECTATOR']),
+  hasPassword: z.boolean(),
+  playerCount: z.number().int().positive(),
+  seatedCount: z.number().int().nonnegative(),
+  otherHumanCount: z.number().int().nonnegative(),
+});
+export type RecoverableRoomSummary = z.infer<typeof RecoverableRoomSummarySchema>;
+
 export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('AUTH_HELLO'),
@@ -142,6 +155,7 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
       authMode: AuthModeSchema.optional(),
       accountId: z.string().trim().min(1).max(120).optional(),
       forceTakeover: z.boolean().optional(),
+      autoRejoin: z.boolean().optional(),
     }),
   }),
   z.object({
@@ -180,7 +194,10 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('ROOM_LEAVE'),
-    payload: z.object({}),
+    payload: z.object({
+      roomCode: z.string().trim().min(4).max(12).optional(),
+      abandon: z.boolean().optional(),
+    }),
   }),
   z.object({
     type: z.literal('ROOM_UPDATE_CONFIG'),
@@ -265,6 +282,8 @@ export const ServerMessageSchema = z.discriminatedUnion('type', [
       nickname: z.string().optional(),
       sessionToken: z.string(),
       activeRoomCode: z.string().optional(),
+      autoRejoined: z.boolean().optional(),
+      recoverableRoom: RecoverableRoomSummarySchema.optional(),
       authMode: z.enum(['guest', 'account']).optional(),
       accountId: z.string().nullable().optional(),
     }),

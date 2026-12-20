@@ -5,6 +5,8 @@ import { MageAvatar } from './lobbyHelpers';
 interface LeaderboardPanelProps {
   entries: readonly LeaderboardEntry[];
   myPlayerId: string | null;
+  fillHeight?: boolean;
+  className?: string;
 }
 
 function getRankBadgeStyle(rank: number): {
@@ -43,12 +45,21 @@ function getRankBadgeStyle(rank: number): {
   };
 }
 
-export function LeaderboardPanel({ entries, myPlayerId }: LeaderboardPanelProps) {
+export function LeaderboardPanel({
+  entries,
+  myPlayerId,
+  fillHeight = false,
+  className = '',
+}: LeaderboardPanelProps) {
   const myEntry = myPlayerId ? entries.find((e) => e.playerId === myPlayerId) : undefined;
 
   return (
-    <div className="rounded-3xl border border-slate-700/80 bg-slate-900/94 shadow-xl overflow-hidden">
-      <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
+    <div
+      className={`rounded-3xl border border-slate-700/80 bg-slate-900/94 shadow-xl overflow-hidden flex flex-col ${
+        fillHeight ? 'xl:h-full' : ''
+      } ${className}`}
+    >
+      <div className="shrink-0 px-4 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
           <h3 className="text-sm font-extrabold text-white truncate">大法师排行榜</h3>
@@ -58,14 +69,18 @@ export function LeaderboardPanel({ entries, myPlayerId }: LeaderboardPanelProps)
         </span>
       </div>
 
-      <div className="p-3 max-h-[290px] overflow-y-auto space-y-2">
+      <div
+        className={`p-3 overflow-y-auto space-y-2 ${
+          fillHeight ? 'max-h-[320px] xl:max-h-none xl:flex-1 xl:min-h-0' : 'max-h-[290px]'
+        }`}
+      >
         {entries.length === 0 ? (
-          <div className="py-7 px-4 text-center space-y-2">
+          <div className="h-full min-h-[220px] py-7 px-4 flex flex-col items-center justify-center text-center space-y-2">
             <div className="w-10 h-10 mx-auto rounded-2xl bg-amber-500/10 border border-amber-400/25 flex items-center justify-center">
               <Trophy className="w-5 h-5 text-amber-300/70" />
             </div>
             <div className="text-xs font-bold text-slate-300">榜首虚位以待</div>
-            <p className="text-[11px] text-slate-500 leading-relaxed">
+            <p className="text-[11px] text-slate-500 leading-relaxed max-w-[240px]">
               注册轻账号并完成多人联机对战后即刻计入 ELO 与胜率榜单（历史战绩统计永久保留）。
             </p>
           </div>

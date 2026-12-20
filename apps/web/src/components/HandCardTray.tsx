@@ -49,6 +49,8 @@ export const HandCardTray = memo(function HandCardTray({
   const openCardAtElement = useCallback(
     (instanceId: string, el: HTMLElement | null) => {
       if (!el || hasBlockingModal || hiddenHandCardIds.has(instanceId)) return;
+      const target = cards.find((c) => c.instanceId === instanceId);
+      if (!target || target.cardId <= 0) return;
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return;
       setHovered({
@@ -61,7 +63,7 @@ export const HandCardTray = memo(function HandCardTray({
         },
       });
     },
-    [hasBlockingModal, hiddenHandCardIds],
+    [cards, hasBlockingModal, hiddenHandCardIds],
   );
 
   // 弹窗打开或视口尺寸变化时立刻收起浮出卡牌，防止锚点错位
@@ -194,8 +196,11 @@ export const HandCardTray = memo(function HandCardTray({
           <div className="w-full text-center text-xs text-slate-500">手牌已打空（0 罚分）</div>
         ) : (
           cards.map((card) => {
-            const check = getCardSummonability(state, viewerPlayerId, card.instanceId);
-            const canSummonNow = isViewerFreeTurn && check.canSummon;
+            const isHiddenPlaceholder = card.cardId <= 0;
+            const check = isHiddenPlaceholder
+              ? ({ canSummon: false, reason: '暗置手牌（观战视角隐藏）' } as const)
+              : getCardSummonability(state, viewerPlayerId, card.instanceId);
+            const canSummonNow = !isHiddenPlaceholder && isViewerFreeTurn && check.canSummon;
             const isFlyingIntoHand = hiddenHandCardIds.has(card.instanceId);
             const isJustArrived = arrivedHandCardIds.has(card.instanceId);
             const isPoppedOut = activeHoveredCard?.instanceId === card.instanceId;
@@ -204,10 +209,18 @@ export const HandCardTray = memo(function HandCardTray({
               <div
                 key={card.instanceId}
                 data-hand-card-id={card.instanceId}
-                onMouseEnter={(e) => openCardAtElement(card.instanceId, e.currentTarget)}
-                onMouseMove={(e) => {
-                  if (!hovered) openCardAtElement(card.instanceId, e.currentTarget);
-                }}
+                onMouseEnter={
+                  isHiddenPlaceholder
+                    ? undefined
+                    : (e) => openCardAtElement(card.instanceId, e.currentTarget)
+                }
+                onMouseMove={
+                  isHiddenPlaceholder
+                    ? undefined
+                    : (e) => {
+                        if (!hovered) openCardAtElement(card.instanceId, e.currentTarget);
+                      }
+                }
                 className={`shrink-0 transition-opacity duration-150 ${
                   isFlyingIntoHand
                     ? 'opacity-0 pointer-events-none'

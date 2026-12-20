@@ -142,6 +142,9 @@ export function getCardSummonability(
     }
   }
 
+  if (card.cardId <= 0) {
+    return { canSummon: false, reason: '暗置隐藏卡牌' };
+  }
   if (getCardDefinition(card.cardId).cost.unplayableInTournament) {
     return { canSummon: false, reason: '该卡牌在锦标赛正局中不可召唤' };
   }

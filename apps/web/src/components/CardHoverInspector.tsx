@@ -14,7 +14,7 @@ export function CardHoverInspector() {
   const hoveredCard = useGameStore((s) => s.hoveredCard);
   const gameState = useGameStore((s) => s.gameState);
 
-  if (!hoveredCard) return null;
+  if (!hoveredCard || hoveredCard.cardId <= 0) return null;
 
   const def = getCardDefinition(hoveredCard.cardId);
   const text = getCardText(hoveredCard.cardId);

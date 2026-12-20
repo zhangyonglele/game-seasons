@@ -68,6 +68,30 @@ export const PowerCard = memo(function PowerCard({
     };
   }, [setHoveredCard, disableHoverInspector]);
 
+  // 观战视角 / 战争迷雾暗置占位牌（cardId === 0）：渲染统一暗置卡背，绝不触发未知卡号报错
+  if (cardId <= 0) {
+    const hiddenSizeCls = compact
+      ? 'w-[108px] h-[74px] p-1.5 rounded-lg'
+      : variant === 'floating'
+        ? 'w-[172px] min-h-[188px] p-2.5 rounded-xl'
+        : variant === 'hand'
+          ? 'w-[156px] h-[170px] p-2 rounded-xl'
+          : 'w-[156px] min-h-[178px] p-2 rounded-xl';
+    return (
+      <div
+        title="暗置手牌（观战隐私保护）"
+        className={`relative flex flex-col items-center justify-center border-2 border-slate-700/80 bg-[radial-gradient(ellipse_at_center,rgba(99,102,241,0.16),rgba(15,23,42,0.96)_72%)] text-center select-none shrink-0 ${hiddenSizeCls}`}
+      >
+        <div className="w-8 h-8 rounded-full border border-indigo-400/35 bg-indigo-500/10 flex items-center justify-center text-xs font-black text-indigo-300/80">
+          ✦
+        </div>
+        {!compact && (
+          <div className="mt-2 text-[11px] font-bold tracking-wider text-slate-400">暗置卡牌</div>
+        )}
+      </div>
+    );
+  }
+
   const def = getCardDefinition(cardId);
   const text = getCardText(cardId);
   const mimickedCardId =

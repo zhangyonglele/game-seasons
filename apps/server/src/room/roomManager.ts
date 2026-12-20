@@ -21,6 +21,7 @@ import {
   type LobbyRoomSummary,
   type LobbySnapshotPayload,
   type PlayerCommand,
+  type RecoverableRoomSummary,
   type RoomChatEntry,
   type RoomPublicSnapshot,
   type RoomSeat,
@@ -147,6 +148,54 @@ export interface RoomManagerOptions {
   commandRateLimit?: { capacity: number; refillPerSec: number };
 }
 
+function normalizeRestoredGameState(raw: GameState | null | undefined): GameState | null {
+  if (!raw || !raw.board || !Array.isArray(raw.players)) return null;
+  return {
+    ...raw,
+    board: {
+      ...raw.board,
+      droughtTriggeredYears: Array.isArray(raw.board.droughtTriggeredYears)
+        ? raw.board.droughtTriggeredYears
+        : [],
+      replicaStockpileRemaining:
+        typeof raw.board.replicaStockpileRemaining === 'number'
+          ? raw.board.replicaStockpileRemaining
+          : 10,
+      otusZone: Array.isArray(raw.board.otusZone) ? raw.board.otusZone : [],
+      lastDestinyDieRoll: raw.board.lastDestinyDieRoll ?? null,
+      roundPendingForwardSteps:
+        typeof raw.board.roundPendingForwardSteps === 'number'
+          ? raw.board.roundPendingForwardSteps
+          : 0,
+      voidTriggeredYears: Array.isArray(raw.board.voidTriggeredYears)
+        ? raw.board.voidTriggeredYears
+        : [],
+    },
+    players: raw.players.map((p) => ({
+      ...p,
+      specialAbilityCandidates: Array.isArray(p.specialAbilityCandidates)
+        ? p.specialAbilityCandidates
+        : [],
+      specialAbilityTokenId: p.specialAbilityTokenId ?? null,
+      specialAbilityTokenUsed: Boolean(p.specialAbilityTokenUsed),
+      privatePeek: p.privatePeek ?? null,
+      destinyPoints: typeof p.destinyPoints === 'number' ? p.destinyPoints : 0,
+      usedFertileGrave: Boolean(p.usedFertileGrave),
+      turnFlags: {
+        ...p.turnFlags,
+        heartOfArgosTriggeredIds: Array.isArray(p.turnFlags?.heartOfArgosTriggeredIds)
+          ? p.turnFlags.heartOfArgosTriggeredIds
+          : [],
+        destinyDieUsed: Boolean(p.turnFlags?.destinyDieUsed),
+        summonedFromOtusThisTurn: Boolean(p.turnFlags?.summonedFromOtusThisTurn),
+      },
+    })),
+    interruptStack: Array.isArray(raw.interruptStack) ? raw.interruptStack : [],
+    pendingTriggers: Array.isArray(raw.pendingTriggers) ? raw.pendingTriggers : [],
+    pendingContinuations: Array.isArray(raw.pendingContinuations) ? raw.pendingContinuations : [],
+  };
+}
+
 export class RoomManager {
   private readonly db: SeasonsDatabase;
   private readonly sessionSecret: string;
@@ -223,6 +272,8 @@ export class RoomManager {
         const roomName =
           payload.roomName?.trim() || `${hostSeat?.nickname ?? '大法师'}的牌桌`;
 
+        const restoredAuthState = normalizeRestoredGameState(payload.authState);
+
         const room: ActiveRoomRuntime = {
           roomId: row.room_id,
           roomCode: row.room_code,
@@ -239,14 +290,14 @@ export class RoomManager {
           stateVersion: row.state_version,
           matchId: payload.matchId ?? null,
           commandSeqNo: payload.commandSeqNo ?? 0,
-          authState: payload.authState ?? null,
+          authState: restoredAuthState,
           recentChat: payload.recentChat ?? [],
           eventRing: [],
           undoStack: [],
           lastClientSeqByPlayer: new Map(),
           commandQueue: [],
           drainingQueue: false,
-          botRng: { rngState: (payload.authState?.rngState ?? 20261210) | 0 || 20261210 },
+          botRng: { rngState: (restoredAuthState?.rngState ?? 20261210) | 0 || 20261210 },
           updatedAt: row.updated_at,
         };
 
@@ -441,10 +492,25 @@ export class RoomManager {
     this.connectionsById.set(conn.id, ctx);
 
     conn.onMessage((text) => {
-      this.handleRawMessage(ctx, text);
+      try {
+        this.handleRawMessage(ctx, text);
+      } catch (err) {
+        console.error(`[RoomManager] Unhandled error in message handler (${conn.id}):`, err);
+        this.send(ctx, {
+          type: 'ERROR',
+          payload: {
+            errorCode: 'INTERNAL_ERROR',
+            message: '服务端处理消息时出现异常，请重试或重新进入房间',
+          },
+        });
+      }
     });
     conn.onClose(() => {
-      this.handleDisconnect(ctx);
+      try {
+        this.handleDisconnect(ctx);
+      } catch (err) {
+        console.error(`[RoomManager] Unhandled error in disconnect handler (${conn.id}):`, err);
+      }
     });
   }
 
@@ -642,7 +708,7 @@ export class RoomManager {
         this.handleRoomJoin(ctx, msg.payload);
         break;
       case 'ROOM_LEAVE':
-        this.handleRoomLeave(ctx);
+        this.handleRoomLeave(ctx, msg.payload);
         break;
       case 'ROOM_UPDATE_CONFIG':
         this.handleRoomUpdateConfig(ctx, msg.payload.config);
@@ -1036,28 +1102,48 @@ export class RoomManager {
     ctx.roomId = null;
     this.activeConnByUserId.set(playerId, ctx);
 
-    // 按 userId 反查活跃房间（游客与轻账号均支持服务端重启恢复、换页/断线自动回房）
+    // 按 userId 反查活跃房间（默认支持无感自动重连；当客户端显式传 autoRejoin: false 时仅下发 recoverableRoom 供弹窗确认，绝不强制拉回）
+    const shouldAutoRejoin = payload.autoRejoin !== false;
     let activeRoomCode: string | undefined;
+    let recoverableRoom: RecoverableRoomSummary | undefined;
+    let autoRejoined = false;
+    let sessionActiveRoomId: string | null = null;
     const recoveredRoom = this.findActiveRoomForUser(playerId, preferredRoomId);
     if (recoveredRoom) {
       const seat = recoveredRoom.seats.find((s) => s.playerId === playerId);
       const spec = recoveredRoom.spectators.find((s) => s.playerId === playerId);
       if (seat || spec) {
-        ctx.roomId = recoveredRoom.roomId;
         activeRoomCode = recoveredRoom.roomCode;
-        if (seat) {
-          seat.online = true;
-          seat.nickname = resolvedNickname;
-          seat.reconnectDeadlineTs = undefined;
-          if (recoveredRoom.status === 'PAUSED' && this.areAllHumanSeatsOnline(recoveredRoom)) {
-            recoveredRoom.status = 'IN_GAME';
+        sessionActiveRoomId = recoveredRoom.roomId;
+        recoverableRoom = {
+          roomId: recoveredRoom.roomId,
+          roomCode: recoveredRoom.roomCode,
+          roomName: recoveredRoom.roomName,
+          status: recoveredRoom.status,
+          role: seat ? 'PLAYER' : 'SPECTATOR',
+          hasPassword: Boolean(recoveredRoom.passwordHash),
+          playerCount: recoveredRoom.config.playerCount,
+          seatedCount: recoveredRoom.seats.length,
+          otherHumanCount: recoveredRoom.seats.filter((s) => !s.isBot && s.playerId !== playerId)
+            .length,
+        };
+        if (shouldAutoRejoin) {
+          ctx.roomId = recoveredRoom.roomId;
+          autoRejoined = true;
+          if (seat) {
+            seat.online = true;
+            seat.nickname = resolvedNickname;
+            seat.reconnectDeadlineTs = undefined;
+            if (recoveredRoom.status === 'PAUSED' && this.areAllHumanSeatsOnline(recoveredRoom)) {
+              recoveredRoom.status = 'IN_GAME';
+            }
           }
+          if (spec) {
+            spec.online = true;
+            spec.nickname = resolvedNickname;
+          }
+          this.persistRoom(recoveredRoom);
         }
-        if (spec) {
-          spec.online = true;
-          spec.nickname = resolvedNickname;
-        }
-        this.persistRoom(recoveredRoom);
       }
     }
 
@@ -1065,7 +1151,7 @@ export class RoomManager {
       this.db.replaceUserSession({
         token: sessionToken,
         user_id: playerId,
-        active_room_id: ctx.roomId,
+        active_room_id: sessionActiveRoomId,
         expires_at: Date.now() + this.sessionTtlMs,
       });
     }
@@ -1079,6 +1165,7 @@ export class RoomManager {
         authMode: isRegisteredAccount ? 'account' : 'guest',
         accountId,
         ...(activeRoomCode ? { activeRoomCode } : {}),
+        ...(recoverableRoom ? { recoverableRoom, autoRejoined } : {}),
       },
     });
 
@@ -1383,15 +1470,41 @@ export class RoomManager {
     }
   }
 
-  private handleRoomLeave(ctx: ClientSessionContext): void {
-    this.detachPlayerFromCurrentRoom(ctx);
+  private handleRoomLeave(
+    ctx: ClientSessionContext,
+    payload?: Extract<ClientMessage, { type: 'ROOM_LEAVE' }>['payload'],
+  ): void {
+    const abandon = Boolean(payload?.abandon);
+    if (ctx.roomId) {
+      this.detachPlayerFromRoom(ctx, ctx.roomId, abandon);
+      return;
+    }
+    if (payload?.roomCode && ctx.playerId) {
+      const targetId = this.roomIdByCode.get(payload.roomCode.trim().toUpperCase());
+      if (targetId) {
+        this.detachPlayerFromRoom(ctx, targetId, abandon);
+      } else if (ctx.accountId !== null) {
+        this.db.updateSessionActiveRoom(ctx.playerId, null);
+      }
+    }
   }
 
   private detachPlayerFromCurrentRoom(ctx: ClientSessionContext): void {
-    if (!ctx.roomId || !ctx.playerId) return;
-    const room = this.roomsById.get(ctx.roomId);
+    if (!ctx.roomId) return;
+    this.detachPlayerFromRoom(ctx, ctx.roomId, false);
+  }
+
+  private detachPlayerFromRoom(
+    ctx: ClientSessionContext,
+    roomId: string,
+    abandonSoloGame: boolean,
+  ): void {
+    if (!ctx.playerId) return;
+    const room = this.roomsById.get(roomId);
     const playerId = ctx.playerId;
-    ctx.roomId = null;
+    if (ctx.roomId === roomId) {
+      ctx.roomId = null;
+    }
 
     if (!room) {
       if (ctx.accountId !== null) {
@@ -1413,9 +1526,23 @@ export class RoomManager {
       return;
     }
 
-    // 对局进行中离开视作掉线保护（保留座位与 active_room_id，方便重连/刷新直接回到对局）
+    // 对局进行中/暂停：
+    // - 若玩家在重连确认弹窗明确放弃且桌内无其他真人（纯人机桌），直接关闭房间彻底释放；
+    // - 否则视作掉线保护，保留座位供随时返回；若明确点击「不再提示」则清理 session 的 active_room_id。
     if (room.status === 'IN_GAME' || room.status === 'PAUSED') {
       const seat = room.seats.find((s) => s.playerId === playerId);
+      const hasOtherHuman = room.seats.some((s) => !s.isBot && s.playerId !== playerId);
+      if (seat && abandonSoloGame && !hasOtherHuman) {
+        if (ctx.accountId !== null) {
+          this.db.updateSessionActiveRoom(playerId, null);
+        }
+        room.status = 'CLOSED';
+        this.roomsById.delete(room.roomId);
+        this.roomIdByCode.delete(room.roomCode);
+        this.db.deleteActiveRoom(room.roomId);
+        this.broadcastLobbySnapshot();
+        return;
+      }
       if (seat) {
         seat.online = false;
         seat.reconnectDeadlineTs = Date.now() + this.disconnectGraceMs;
@@ -1430,6 +1557,9 @@ export class RoomManager {
           },
         });
         this.broadcastRoomUpdated(room);
+      }
+      if (abandonSoloGame && ctx.accountId !== null) {
+        this.db.updateSessionActiveRoom(playerId, null);
       }
       this.broadcastLobbySnapshot();
       return;

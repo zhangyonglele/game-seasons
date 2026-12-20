@@ -48,6 +48,7 @@ function getNeededElementsForHand(state: GameState, player: PlayerState): Set<El
   }
 
   for (const card of player.hand) {
+    if (card.cardId <= 0) continue;
     const def = getCardDefinition(card.cardId);
     const cost = getBaseResourceCost(def, state.config.playerCount, state.config.useBgaBalanceErrata);
     if (!cost.energies) continue;
@@ -408,10 +409,10 @@ export function getLiveCoachAdvice(
   );
 
   const summonableCards = viewer.hand.filter(
-    (c) => getCardSummonability(state, viewer.id, c.instanceId).canSummon,
+    (c) => c.cardId > 0 && getCardSummonability(state, viewer.id, c.instanceId).canSummon,
   );
   const activatableCards = viewer.inPlay.filter(
-    (c) => getCardActivatability(state, viewer.id, c.instanceId).canActivate,
+    (c) => c.cardId > 0 && getCardActivatability(state, viewer.id, c.instanceId).canActivate,
   );
 
   const canTransmute = canPlayerTransmuteNow(state, viewer) && spendable.length > 0;

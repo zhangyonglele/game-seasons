@@ -319,13 +319,15 @@ export function projectStateForViewer(
       selectedDieId: p.selectedDieId,
       turnFlags: {
         ...p.turnFlags,
-        heartOfArgosTriggeredIds: [...p.turnFlags.heartOfArgosTriggeredIds],
+        heartOfArgosTriggeredIds: [...(p.turnFlags?.heartOfArgosTriggeredIds ?? [])],
+        destinyDieUsed: p.turnFlags?.destinyDieUsed ?? false,
+        summonedFromOtusThisTurn: p.turnFlags?.summonedFromOtusThisTurn ?? false,
       },
-      specialAbilityCandidates: isSelf ? [...p.specialAbilityCandidates] : null,
-      specialAbilityCandidateCount: p.specialAbilityCandidates.length,
+      specialAbilityCandidates: isSelf ? [...(p.specialAbilityCandidates ?? [])] : null,
+      specialAbilityCandidateCount: (p.specialAbilityCandidates ?? []).length,
       specialAbilityTokenId:
-        authState.phase === 'PRELUDE_TOKEN_PICK' && !isSelf ? null : p.specialAbilityTokenId,
-      specialAbilityTokenUsed: p.specialAbilityTokenUsed,
+        authState.phase === 'PRELUDE_TOKEN_PICK' && !isSelf ? null : (p.specialAbilityTokenId ?? null),
+      specialAbilityTokenUsed: p.specialAbilityTokenUsed ?? false,
       privatePeek:
         isSelf && p.privatePeek
           ? {
@@ -333,8 +335,8 @@ export function projectStateForViewer(
               cards: p.privatePeek.cards.map((c) => ({ ...c })),
             }
           : null,
-      destinyPoints: p.destinyPoints,
-      usedFertileGrave: p.usedFertileGrave,
+      destinyPoints: p.destinyPoints ?? 0,
+      usedFertileGrave: p.usedFertileGrave ?? false,
     };
   });
 
@@ -386,9 +388,10 @@ export function projectStateForViewer(
     prelude: authState.prelude ? projectPreludeForViewer(authState.prelude, viewerId) : null,
     board: {
       ...authState.board,
-      droughtTriggeredYears: [...authState.board.droughtTriggeredYears],
-      voidTriggeredYears: [...authState.board.voidTriggeredYears],
-      otusZone: authState.board.otusZone.map((entry) => ({
+      droughtTriggeredYears: [...(authState.board.droughtTriggeredYears ?? [])],
+      replicaStockpileRemaining: authState.board.replicaStockpileRemaining ?? 10,
+      voidTriggeredYears: [...(authState.board.voidTriggeredYears ?? [])],
+      otusZone: (authState.board.otusZone ?? []).map((entry) => ({
         sourceInstanceId: entry.sourceInstanceId,
         ownerId: entry.ownerId,
         cards: entry.cards.map(cloneCard),
@@ -396,6 +399,7 @@ export function projectStateForViewer(
       lastDestinyDieRoll: authState.board.lastDestinyDieRoll
         ? { ...authState.board.lastDestinyDieRoll }
         : null,
+      roundPendingForwardSteps: authState.board.roundPendingForwardSteps ?? 0,
       seasonDicePool: {
         winter: authState.board.seasonDicePool.winter.map((d) => ({ ...d })),
         spring: authState.board.seasonDicePool.spring.map((d) => ({ ...d })),

@@ -31,6 +31,7 @@ import { PlayerLatencyBadge } from './PlayerLatencyBadge';
 import { AccountAuthModal } from './lobby/AccountAuthModal';
 import { CreateRoomModal } from './lobby/CreateRoomModal';
 import { LeaderboardPanel } from './lobby/LeaderboardPanel';
+import { RejoinRoomModal } from './lobby/RejoinRoomModal';
 import { RoomTableCard } from './lobby/RoomTableCard';
 import { WaitingTableView } from './lobby/WaitingTableView';
 import {
@@ -51,6 +52,8 @@ export function OnlineLobbyScreen() {
   const registerOnlineAccount = useGameStore((s) => s.registerOnlineAccount);
   const switchOnlineToGuest = useGameStore((s) => s.switchOnlineToGuest);
   const dismissOnlineTakeover = useGameStore((s) => s.dismissOnlineTakeover);
+  const acceptOnlineRejoin = useGameStore((s) => s.acceptOnlineRejoin);
+  const dismissOnlineRejoin = useGameStore((s) => s.dismissOnlineRejoin);
   const disconnectOnline = useGameStore((s) => s.disconnectOnline);
   const clearOnlineError = useGameStore((s) => s.clearOnlineError);
   const updateOnlineNickname = useGameStore((s) => s.updateOnlineNickname);
@@ -125,10 +128,11 @@ export function OnlineLobbyScreen() {
         : null;
     if (
       showAuthModal &&
-      identityKey &&
-      prevAuthIdentityRef.current &&
-      identityKey !== prevAuthIdentityRef.current &&
-      !online.pendingTakeover
+      !online.pendingTakeover &&
+      ((identityKey &&
+        prevAuthIdentityRef.current &&
+        identityKey !== prevAuthIdentityRef.current) ||
+        Boolean(online.pendingRecoverableRoom))
     ) {
       setShowAuthModal(false);
     }
@@ -138,6 +142,7 @@ export function OnlineLobbyScreen() {
     online.authMode,
     online.accountId,
     online.pendingTakeover,
+    online.pendingRecoverableRoom,
     showAuthModal,
   ]);
 
@@ -249,9 +254,23 @@ export function OnlineLobbyScreen() {
     setLobbyChatInput('');
   };
 
+  const showLeaderboardRail = isConnected && !room;
+
   return (
     <div className="min-h-full bg-[radial-gradient(ellipse_at_top,rgba(56,189,248,0.12),transparent_48%),radial-gradient(ellipse_at_bottom_right,rgba(245,158,11,0.10),transparent_45%),linear-gradient(135deg,#020617_0%,#0f172a_50%,#090d1f_100%)] text-slate-100">
-      <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 py-5 space-y-5">
+      <div
+        className={`mx-auto w-full px-4 sm:px-6 py-5 space-y-5 ${
+          showLeaderboardRail ? 'max-w-[1520px]' : 'max-w-6xl'
+        }`}
+      >
+        <div
+          className={
+            showLeaderboardRail
+              ? 'grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_350px] gap-5 items-stretch'
+              : ''
+          }
+        >
+          <div className="min-w-0 space-y-5">
         {/* ==================== 顶部酒馆导航栏 ==================== */}
         <header className="rounded-3xl border border-slate-700/80 bg-slate-900/95 shadow-xl px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -657,9 +676,9 @@ export function OnlineLobbyScreen() {
 
         {/* ==================== 主大厅视图：实时牌桌列表 + 在线法师与公屏 ==================== */}
         {isConnected && !room && (
-          <div className="grid grid-cols-1 lg:grid-cols-[1.65fr_0.95fr] gap-5 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-[1.65fr_0.95fr] gap-5 items-stretch">
             {/* 左侧：实时牌桌大厅 */}
-            <section className="rounded-3xl border border-slate-700/80 bg-slate-900/94 shadow-2xl overflow-hidden">
+            <section className="rounded-3xl border border-slate-700/80 bg-slate-900/94 shadow-2xl overflow-hidden flex flex-col">
               {/* 工具栏 */}
               <div className="p-4 sm:p-5 border-b border-slate-800 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -805,7 +824,7 @@ export function OnlineLobbyScreen() {
               </div>
 
               {/* 牌桌网格内容区 */}
-              <div className="p-4 sm:p-5 min-h-[430px]">
+              <div className="p-4 sm:p-5 min-h-[430px] flex-1 flex flex-col">
                 {filteredRooms.length > 0 ? (
                   <div className="grid grid-cols-1 gap-3.5">
                     {filteredRooms.map((r) => (
@@ -820,7 +839,7 @@ export function OnlineLobbyScreen() {
                   </div>
                 ) : online.lobbyRooms.length === 0 ? (
                   /* 具象化空酒馆牌桌引导 */
-                  <div className="h-full min-h-[380px] flex flex-col items-center justify-center text-center px-6 py-8">
+                  <div className="flex-1 min-h-[380px] flex flex-col items-center justify-center text-center px-6 py-8">
                     <div className="relative w-52 h-32 rounded-3xl border-2 border-dashed border-emerald-500/30 bg-[radial-gradient(ellipse_at_center,rgba(16,185,129,0.12),rgba(15,23,42,0.5)_70%)] flex items-center justify-center mb-5">
                       <span className="absolute -top-3 left-8 w-7 h-7 rounded-full bg-sky-500/20 border border-sky-400/40 flex items-center justify-center text-[10px] font-bold text-sky-300">
                         冬
@@ -869,7 +888,7 @@ export function OnlineLobbyScreen() {
                     </div>
                   </div>
                 ) : (
-                  <div className="h-full min-h-[280px] flex flex-col items-center justify-center text-center space-y-3">
+                  <div className="flex-1 min-h-[280px] flex flex-col items-center justify-center text-center space-y-3">
                     <Search className="w-8 h-8 text-slate-600" />
                     <div className="text-sm font-bold text-slate-300">没有符合筛选条件的牌桌</div>
                     <button
@@ -887,14 +906,8 @@ export function OnlineLobbyScreen() {
               </div>
             </section>
 
-            {/* 右侧栏：大法师排行榜 + 在线法师名录 + 酒馆约战公屏 */}
-            <aside className="space-y-5">
-              {/* 大法师排行榜 */}
-              <LeaderboardPanel
-                entries={online.leaderboard}
-                myPlayerId={online.playerId}
-              />
-
+            {/* 中右侧栏：在线法师名录 + 酒馆约战公屏 */}
+            <aside className="flex flex-col gap-5">
               {/* 在线法师名录 */}
               <div className="rounded-3xl border border-slate-700/80 bg-slate-900/94 shadow-xl overflow-hidden">
                 <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
@@ -986,7 +999,7 @@ export function OnlineLobbyScreen() {
               </div>
 
               {/* 酒馆约战公屏 */}
-              <div className="rounded-3xl border border-slate-700/80 bg-slate-900/94 shadow-xl overflow-hidden flex flex-col h-[310px]">
+              <div className="rounded-3xl border border-slate-700/80 bg-slate-900/94 shadow-xl overflow-hidden flex flex-col flex-1 min-h-[310px] max-h-[420px]">
                 <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <MessageSquare className="w-4 h-4 text-sky-400" />
@@ -1079,6 +1092,23 @@ export function OnlineLobbyScreen() {
             onSendChat={sendOnlineChat}
           />
         )}
+          </div>
+
+          {/* 最右侧独立栏：大法师排行榜（与顶部导航栏平齐，大屏下随大厅整体居中） */}
+          {showLeaderboardRail && (
+            <aside className="xl:relative">
+              <div className="xl:absolute xl:inset-0">
+                <div className="xl:sticky xl:top-5 xl:h-full xl:max-h-[calc(100vh-2.5rem)]">
+                  <LeaderboardPanel
+                    entries={online.leaderboard}
+                    myPlayerId={online.playerId}
+                    fillHeight
+                  />
+                </div>
+              </div>
+            </aside>
+          )}
+        </div>
 
         {/* 底部简要说明 */}
         <footer className="flex items-center justify-center gap-2 text-[11px] text-slate-500 pb-2">
@@ -1118,6 +1148,17 @@ export function OnlineLobbyScreen() {
         }}
         onDismissTakeover={dismissOnlineTakeover}
         onClearError={clearOnlineError}
+      />
+
+      {/* 断线重连 / 重新登录后返回原对局确认弹窗 */}
+      <RejoinRoomModal
+        room={
+          isConnected && !room && !showAuthModal && !online.pendingTakeover
+            ? online.pendingRecoverableRoom
+            : null
+        }
+        onAccept={acceptOnlineRejoin}
+        onDismiss={dismissOnlineRejoin}
       />
     </div>
   );

@@ -408,4 +408,92 @@ describe('WebSocketAdapter client protocol & state materialization', () => {
     expect(adapter.getOnlineSnapshot().status).toBe('DISCONNECTED');
     expect(adapter.getOnlineSnapshot().sessionReplacedReason).toContain('其他设备');
   });
+
+  it('sends autoRejoin: false from lobby and exposes accept/dismiss confirmation actions for recoverable rooms', () => {
+    const sockets: FakeClientWs[] = [];
+    const adapter = new WebSocketAdapter(() => {
+      const ws = new FakeClientWs();
+      sockets.push(ws);
+      return ws;
+    });
+
+    adapter.connect('ws://localhost:3001/ws', '永乐');
+    const ws = sockets[0]!;
+    ws.emit('open', {});
+
+    const hello = JSON.parse(ws.sent[0]!) as {
+      type: string;
+      payload: { autoRejoin?: boolean };
+    };
+    expect(hello.type).toBe('AUTH_HELLO');
+    expect(hello.payload.autoRejoin).toBe(false);
+
+    // 服务端返回可恢复房间摘要，但未强制拉回
+    ws.receiveServer({
+      type: 'AUTH_WELCOME',
+      payload: {
+        playerId: 'usr_yl',
+        nickname: '永乐',
+        sessionToken: 'tok_yl',
+        activeRoomCode: 'F4BAGT',
+        autoRejoined: false,
+        recoverableRoom: {
+          roomId: 'rm_1',
+          roomCode: 'F4BAGT',
+          roomName: '测试牌桌',
+          status: 'PAUSED',
+          role: 'SPECTATOR',
+          hasPassword: false,
+          playerCount: 2,
+          seatedCount: 2,
+          otherHumanCount: 1,
+        },
+      },
+    });
+    expect(adapter.getOnlineSnapshot().room).toBeNull();
+    expect(adapter.getOnlineSnapshot().pendingRecoverableRoom?.roomCode).toBe('F4BAGT');
+
+    // 选择确认回到原房间（观战）
+    adapter.acceptRecoverableRoom();
+    expect(adapter.getOnlineSnapshot().pendingRecoverableRoom).toBeNull();
+    const joinMsg = JSON.parse(ws.sent[ws.sent.length - 1]!) as {
+      type: string;
+      payload: { roomCode: string; asSpectator?: boolean };
+    };
+    expect(joinMsg.type).toBe('ROOM_JOIN');
+    expect(joinMsg.payload.roomCode).toBe('F4BAGT');
+    expect(joinMsg.payload.asSpectator).toBe(true);
+
+    // 再次模拟收到可恢复房间并选择「退出原房间」
+    ws.receiveServer({
+      type: 'AUTH_WELCOME',
+      payload: {
+        playerId: 'usr_yl',
+        nickname: '永乐',
+        sessionToken: 'tok_yl',
+        activeRoomCode: 'F4BAGT',
+        autoRejoined: false,
+        recoverableRoom: {
+          roomId: 'rm_1',
+          roomCode: 'F4BAGT',
+          roomName: '测试牌桌',
+          status: 'PAUSED',
+          role: 'SPECTATOR',
+          hasPassword: false,
+          playerCount: 2,
+          seatedCount: 2,
+          otherHumanCount: 1,
+        },
+      },
+    });
+    adapter.dismissRecoverableRoom(true);
+    expect(adapter.getOnlineSnapshot().pendingRecoverableRoom).toBeNull();
+    const leaveMsg = JSON.parse(ws.sent[ws.sent.length - 1]!) as {
+      type: string;
+      payload: { roomCode?: string; abandon?: boolean };
+    };
+    expect(leaveMsg.type).toBe('ROOM_LEAVE');
+    expect(leaveMsg.payload.roomCode).toBe('F4BAGT');
+    expect(leaveMsg.payload.abandon).toBe(true);
+  });
 });

@@ -104,6 +104,8 @@ interface GameStoreState {
   registerOnlineAccount: (accountId: string, nickname: string, options?: { wsUrl?: string }) => void;
   switchOnlineToGuest: (nickname?: string, options?: { wsUrl?: string }) => void;
   dismissOnlineTakeover: () => void;
+  acceptOnlineRejoin: () => void;
+  dismissOnlineRejoin: (leaveServerRoom?: boolean) => void;
   disconnectOnline: () => void;
   clearOnlineError: () => void;
   updateOnlineNickname: (nickname: string) => void;
@@ -154,6 +156,7 @@ const EMPTY_ONLINE_SNAPSHOT: OnlineClientSnapshot = {
   authMode: initialSessionHint.authMode,
   accountId: initialSessionHint.accountId,
   pendingTakeover: null,
+  pendingRecoverableRoom: null,
   sessionReplacedReason: null,
   room: null,
   lobbyRooms: [],
@@ -414,6 +417,14 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   dismissOnlineTakeover: () => {
     get().onlineAdapter?.dismissTakeover();
+  },
+
+  acceptOnlineRejoin: () => {
+    get().onlineAdapter?.acceptRecoverableRoom();
+  },
+
+  dismissOnlineRejoin: (leaveServerRoom = false) => {
+    get().onlineAdapter?.dismissRecoverableRoom(leaveServerRoom);
   },
 
   disconnectOnline: () => {
