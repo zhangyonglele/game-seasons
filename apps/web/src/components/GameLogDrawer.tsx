@@ -16,7 +16,7 @@ interface Props {
   onClose: () => void;
 }
 
-function formatEventText(state: GameState, ev: DomainEvent): string | null {
+export function formatEventText(state: GameState, ev: DomainEvent): string | null {
   const nameOf = (pid: string) => state.players.find((p) => p.id === pid)?.name ?? pid;
   const cardName = (cid?: number) =>
     cid ? `《${getCardDefinition(cid).nameZh}》` : '一张暗置卡牌';
@@ -69,6 +69,14 @@ function formatEventText(state: GameState, ev: DomainEvent): string | null {
       return `${nameOf(ev.playerId)} 献祭了 ${cardName(ev.cardId)}`;
     case 'CARD_BOUNCED':
       return `${nameOf(ev.playerId)} 将 ${cardName(ev.cardId)} 收回手牌`;
+    case 'CARD_DISCARDED': {
+      const suffix =
+        ev.reason === 'CARD_91_IGRAMUL_BANISHER' ? '（《放逐者伊格拉穆尔》）' : '';
+      if (ev.faceUp && ev.cardId !== undefined) {
+        return `${nameOf(ev.playerId)} 明置弃置了 ${cardName(ev.cardId)}${suffix}`;
+      }
+      return `${nameOf(ev.playerId)} 暗置弃置了 1 张卡牌${suffix}`;
+    }
     case 'CARD_DRAWN':
       return `${nameOf(ev.playerId)} 抽取并保留了 1 张卡牌`;
     case 'SEASON_CHANGED':
@@ -110,8 +118,16 @@ function formatEventText(state: GameState, ev: DomainEvent): string | null {
       return `${nameOf(ev.cageOwnerId)} 的《乌尔姆心灵牢笼》拦截了 ${nameOf(ev.victimPlayerId)} 的 ${cardName(ev.incomingCardId)}（选择：${
         ev.action === 'DISCARD_INCOMING' ? '放弃并弃置该牌' : '献祭己方另1张牌放行'
       }）`;
-    case 'HAND_REVEALED':
-      return `${nameOf(ev.sourcePlayerId)} 的《放逐者伊格拉穆尔》宣告了 ${cardName(ev.declaredCardId)}，全体对手展示手牌`;
+    case 'HAND_REVEALED': {
+      const details = ev.revealedHands
+        .map((h) => {
+          const cardsText =
+            h.cards.length > 0 ? h.cards.map((c) => cardName(c.cardId)).join('、') : '无手牌';
+          return `${nameOf(h.playerId)}（${cardsText}）`;
+        })
+        .join('；');
+      return `${nameOf(ev.sourcePlayerId)} 的《放逐者伊格拉穆尔》宣告了 ${cardName(ev.declaredCardId)}，公开手牌：${details || '无对手'}`;
+    }
     case 'CARD_REMOVED_FROM_GAME':
       return `${ev.playerId ? `${nameOf(ev.playerId)} 的 ` : ''}${cardName(ev.cardId)} 已被彻底移出游戏`;
     case 'OTUS_ZONE_UPDATED':
@@ -123,10 +139,36 @@ function formatEventText(state: GameState, ev: DomainEvent): string | null {
   }
 }
 
+export function isDuplicateSacrificeDiscard(
+  logs: readonly StructuredLogEntry[],
+  index: number,
+): boolean {
+  const ev = logs[index]?.event;
+  if (!ev || ev.type !== 'CARD_DISCARDED') return false;
+  for (let i = index - 1; i >= 0; i--) {
+    const prev = logs[i]!.event;
+    if (
+      prev.type === 'ENERGY_LOST' &&
+      prev.from === 'CARD_CONTAINER' &&
+      prev.sourceCardInstanceId === ev.cardInstanceId
+    ) {
+      continue;
+    }
+    return (
+      prev.type === 'CARD_SACRIFICED' &&
+      prev.playerId === ev.playerId &&
+      prev.cardInstanceId === ev.cardInstanceId
+    );
+  }
+  return false;
+}
+
 export function GameLogDrawer({ state, logs, onClose }: Props) {
   const groups = new Map<string, { label: string; items: { id: number; text: string }[] }>();
 
-  for (const entry of logs) {
+  for (let i = 0; i < logs.length; i++) {
+    if (isDuplicateSacrificeDiscard(logs, i)) continue;
+    const entry = logs[i]!;
     const text = formatEventText(state, entry.event);
     if (!text) continue;
     const key = `Y${entry.year}_${entry.season}_R${entry.round}`;
