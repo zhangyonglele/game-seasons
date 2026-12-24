@@ -138,6 +138,10 @@
   - [x] 顶层页面过渡容器（`ScreenTransitionShell.tsx` + `screenTransition.ts`）：为首页 ↔ 联机大厅 ↔ 对局桌面切换补齐双向淡出/入场与轻量星盘帷幕过渡，同步为首页「本地对战」「图文规则书」弹窗与大厅子视图补上柔和入场动效（全程零重排、静止零开销、兼容 `prefers-reduced-motion`）
   - [x] 扩展全局结界抽取与 3D 翻牌启封仪式（`EnchantmentDrawVfxLayer.tsx` + `enchantmentDrawVfx.ts`）：开启一扩/二扩并启用全局结界开局时，随机模式展示 5 张扇形暗牌金光扫选后 3D 翻开揭晓结界规则（指定模式直接凝结启封），配套星辉冲击波、程序化音效、一键跳过与顶部结界条落位脉冲
   - [x] 扩展个人特殊能力标记秘密暗抽 3D 翻牌仪式（`SpecialAbilityDrawVfxLayer.tsx` + `specialAbilityDrawVfx.ts`）：启用个人能力标记开局时，在全局结界后依次暗抽出 3 枚八角秘印并错峰 3D 翻开呈现能力正文与终局声望修正（热座多真人各自隐私隔离展示），并润色序章 3 选 1 阶段的错峰入场与封缄锁定反馈
+- [x] **SF-29 — 静止期低功耗与降发热专项优化（零音频/WebGL/合成器空转）**
+  - [x] 全站单一共享 `AudioContext` 自动休眠（`sharedAudioContext.ts` + `sharedAudioContext.spec.ts`）：将 4 套音效模块（`vfxSound` / `diceSound` / `cardSound` / `tokenSound`）收拢至唯一共享实例，静默 3 秒或切后台自动 `suspend()`，消除无声期 ~1,500 次/秒实时音频线程唤醒
+  - [x] 待掷骰 3D 骰子自动停帧（`dieRenderer.ts`）：`ROUND_ROLL_DICE` 期间待掷骰轻柔漂浮 1.5 秒后平滑停驻至立体微倾姿态并彻底停止 `rAF` 渲染循环，思考/等待期 GPU 零拷贝
+  - [x] 清理全站思考/等待/挂机期常驻无限 CSS 动画：将联机大厅在线圆点、行动提示箭头/徽标、卡兜抽牌气泡与袋口光晕、选骰时钟及停靠栏提醒统一收敛为静态高亮或有限次提醒（`.attention-bounce-once` / `.attention-pulse-once`），让静止期 GPU 合成器真正休眠
 - [x] **扩展包调研与接口规划归档**（`docs/00`、`docs/11`–`docs/14`、`docs/16`）：完成《魔法王国（Enchanted Kingdom）》《命运之路（Path of Destiny）》及官方 5 张 Promo 扩展的规则、全卡图鉴、边界裁定、`expansions.ts` 接口设计与性能审计追踪清单
 
 ### 二期（Phase 2）：大法师完整基础版（M4）
@@ -211,7 +215,7 @@ seasons/
 npm run dev        # 一键同时启动权威联机服务端（3001）与前端（5173），零外部中间件依赖
 npm run dev:web    # 仅启动前端本地试玩（支持新手引导局、单人 vs Bot、双扩展与本地热座）
 npm run dev:server # 仅启动权威联机服务端（自动初始化 ./data/seasons.db WAL 数据库）
-npm test           # 运行全仓单元测试、视野隔离安全测试、权威服务端/实时大厅/延迟同步/WAL 热恢复/双扩展全卡与结界标记、前端过渡/抽牌动效及回归 Fuzz 压测（38 文件 / 284 用例全绿）
+npm test           # 运行全仓单元测试、视野隔离安全测试、权威服务端/实时大厅/延迟同步/WAL 热恢复/双扩展全卡与结界标记、前端过渡/抽牌/音频休眠动效及回归 Fuzz 压测（39 文件 / 286 用例全绿）
 npm run test:fuzz  # 运行 500 局 2/3/4 人大法师全卡池 Fuzz 压测（覆盖全部 50 张基础版卡牌）
 npm run typecheck  # 全 Workspace 严格 TypeScript 类型检查
 npm run build      # 构建服务端与前端生产产物

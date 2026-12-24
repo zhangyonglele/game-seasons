@@ -1,26 +1,15 @@
 import type { ElementType } from '@seasons/game-data';
+import { getSharedAudioContext } from '../../utils/sharedAudioContext';
 
 /**
  * 四元素 3D 标记物盘玩程序化触感音效（纯 Web Audio API，零外部音频资源）。
  * 水：清澈琉璃水滴声；土：温润文玩玉石轻叩声；火：清脆锻金硬币嗡鸣；风：空灵银铃风声。
  */
 
-let sharedCtx: AudioContext | null = null;
 let cachedNoise: AudioBuffer | null = null;
 
 function getCtx(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
-  const Ctor =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!Ctor) return null;
-  try {
-    if (!sharedCtx) sharedCtx = new Ctor();
-    if (sharedCtx.state === 'suspended') void sharedCtx.resume();
-    return sharedCtx;
-  } catch {
-    return null;
-  }
+  return getSharedAudioContext(3000);
 }
 
 function getNoise(ctx: AudioContext): AudioBuffer {

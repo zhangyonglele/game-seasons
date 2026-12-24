@@ -395,7 +395,7 @@ export const ActionTurnPrompt = memo(function ActionTurnPrompt({
                 <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-black bg-gradient-to-r from-amber-300 via-yellow-200 to-amber-300 text-slate-950 shadow-md shadow-amber-500/30">
                   {prompt.mode === 'MY_TURN' ? (
                     <>
-                      <ArrowDown className="w-3.5 h-3.5 animate-bounce" />
+                      <ArrowDown className="w-3.5 h-3.5 attention-bounce-once" />
                       在下方控制台行动
                     </>
                   ) : (
@@ -431,7 +431,7 @@ export const ActionTurnPrompt = memo(function ActionTurnPrompt({
                 }`}
               >
                 {prompt.mode === 'WAITING_INTERRUPT' ? (
-                  <Sparkles className="w-4 h-4 animate-pulse" />
+                  <Sparkles className="w-4 h-4 attention-pulse-once" />
                 ) : prompt.isViewerDoneThisRound ? (
                   <CheckCircle2 className="w-4 h-4" />
                 ) : (
@@ -445,7 +445,7 @@ export const ActionTurnPrompt = memo(function ActionTurnPrompt({
                     {prompt.actionHeadline}
                   </h2>
                   {prompt.isViewerUpNext && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-500/20 border border-sky-400/50 text-sky-200 animate-pulse">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-500/20 border border-sky-400/50 text-sky-200 attention-pulse-once">
                       下一位轮到你
                     </span>
                   )}

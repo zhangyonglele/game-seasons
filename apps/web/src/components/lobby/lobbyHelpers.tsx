@@ -172,7 +172,7 @@ export function getRoomStatusMeta(
       return {
         label: `招募中 · 缺 ${missing} 人`,
         className: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/40',
-        dotClass: 'bg-emerald-400 animate-pulse',
+        dotClass: 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.75)]',
       };
     }
     return {
@@ -185,14 +185,14 @@ export function getRoomStatusMeta(
     return {
       label: '激战中',
       className: 'bg-sky-500/15 text-sky-300 border-sky-400/40',
-      dotClass: 'bg-sky-400 animate-pulse',
+      dotClass: 'bg-sky-400 shadow-[0_0_6px_rgba(56,189,248,0.75)]',
     };
   }
   if (status === 'PAUSED') {
     return {
       label: '暂停等待重连',
       className: 'bg-amber-500/15 text-amber-300 border-amber-400/40',
-      dotClass: 'bg-amber-400 animate-pulse',
+      dotClass: 'bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.75)]',
     };
   }
   if (status === 'FINISHED') {

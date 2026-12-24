@@ -1,29 +1,14 @@
+import { getSharedAudioContext } from './sharedAudioContext';
+
 /**
  * 纯 Web Audio API 程序化晶化与卡牌上场音效引擎（零外部音频文件、离线可用、自动降级静音）。
- * 与 diceSound / cardSound 共用 diceSoundEnabled 开关。
+ * 与 diceSound / cardSound / tokenSound 共用单一自动休眠 AudioContext 与 diceSoundEnabled 开关。
  */
 
-let sharedVfxAudioCtx: AudioContext | null = null;
 let vfxNoiseBuffer: AudioBuffer | null = null;
 
-function getAudioContext(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
-  const Ctx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!Ctx) return null;
-
-  try {
-    if (!sharedVfxAudioCtx) {
-      sharedVfxAudioCtx = new Ctx();
-    }
-    if (sharedVfxAudioCtx.state === 'suspended') {
-      void sharedVfxAudioCtx.resume();
-    }
-    return sharedVfxAudioCtx;
-  } catch {
-    return null;
-  }
+function getAudioContext(holdMs = 3200): AudioContext | null {
+  return getSharedAudioContext(holdMs);
 }
 
 function getNoiseBuffer(ctx: AudioContext): AudioBuffer {

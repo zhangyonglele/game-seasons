@@ -1716,7 +1716,7 @@ export function GameBoard({ state }: Props) {
                 className={`hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border ${
                   online.status === 'CONNECTED'
                     ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
-                    : 'bg-amber-500/20 border-amber-400/40 text-amber-200 animate-pulse'
+                    : 'bg-amber-500/20 border-amber-400/40 text-amber-200 attention-pulse-once'
                 }`}
                 title="权威联机状态与房间号"
               >
@@ -2066,7 +2066,7 @@ export function GameBoard({ state }: Props) {
                         <span
                           title={oppNetwork.isOnline ? '在线' : '已掉线（保护中）'}
                           className={`w-2 h-2 rounded-full shrink-0 ${
-                            oppNetwork.isOnline ? 'bg-emerald-400' : 'bg-rose-500 animate-pulse'
+                            oppNetwork.isOnline ? 'bg-emerald-400' : 'bg-rose-500 attention-pulse-once'
                           }`}
                         />
                         <PlayerLatencyBadge

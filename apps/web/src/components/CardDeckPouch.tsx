@@ -236,9 +236,9 @@ export const CardDeckPouch = memo(function CardDeckPouch({
                   {/* 顶张牌上缘金色高光（增强立体卡片边缘质感） */}
                   <div className="pointer-events-none absolute inset-x-1 top-0 h-[2px] rounded-full bg-gradient-to-r from-amber-200/30 via-amber-100/90 to-amber-200/30" />
 
-                  {/* 可抽时的微光上引箭头 */}
+                  {/* 可抽时的微光上引箭头（入场轻跳 2 次后定格，避免整回合无限空转） */}
                   {canDieDraw && (
-                    <div className="pointer-events-none absolute -top-5 left-1/2 -translate-x-1/2 flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-400/95 text-slate-950 text-[9px] font-black shadow-md whitespace-nowrap animate-bounce">
+                    <div className="pointer-events-none absolute -top-5 left-1/2 -translate-x-1/2 flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-400/95 text-slate-950 text-[9px] font-black shadow-md whitespace-nowrap attention-bounce-once">
                       <Sparkles className="w-2.5 h-2.5" />
                       抽牌
                     </div>
@@ -310,9 +310,15 @@ export const CardDeckPouch = memo(function CardDeckPouch({
               </div>
             </div>
 
-            {/* 抽卡瞬间袋口向上迸发的奥术微光 */}
+            {/* 抽卡瞬间袋口向上迸发的奥术微光（纯径向渐变，零实时 blur 模糊pass） */}
             {isExtracting && (
-              <div className="pointer-events-none absolute -top-2 inset-x-3 h-4 rounded-full bg-amber-300/60 blur-md animate-pulse" />
+              <div
+                className="pointer-events-none absolute -top-3 inset-x-1 h-6 rounded-full attention-pulse-once"
+                style={{
+                  background:
+                    'radial-gradient(ellipse at 50% 50%, rgba(253, 224, 71, 0.72) 0%, rgba(251, 191, 36, 0.28) 48%, transparent 76%)',
+                }}
+              />
             )}
           </div>
         </button>

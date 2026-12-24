@@ -266,7 +266,7 @@ export const TurnOrderBar = memo(function TurnOrderBar({
                     {isBot && (
                       <Bot
                         className={`w-3 h-3 shrink-0 ${
-                          showBotPulse ? 'text-cyan-300 animate-pulse' : 'text-cyan-300/70'
+                          showBotPulse ? 'text-cyan-300' : 'text-cyan-300/70'
                         }`}
                       />
                     )}
@@ -363,7 +363,7 @@ export const TurnOrderBar = memo(function TurnOrderBar({
               {isBot && (
                 <Bot
                   className={`w-3 h-3 shrink-0 ${
-                    showBotPulse ? 'text-cyan-300 animate-pulse' : 'text-cyan-300/70'
+                    showBotPulse ? 'text-cyan-300' : 'text-cyan-300/70'
                   }`}
                 />
               )}

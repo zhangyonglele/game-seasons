@@ -2563,7 +2563,7 @@ export function PreludeStage({
             </div>
 
             {isViewerBotTurn ? (
-              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-cyan-300 animate-pulse px-3 py-1.5 rounded-xl bg-cyan-950/50 border border-cyan-400/30">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-cyan-300 px-3 py-1.5 rounded-xl bg-cyan-950/50 border border-cyan-400/30">
                 <Bot className="w-4 h-4" />
                 {isMultiSelectMode ? 'Bot 正在构筑 9 张牌库…' : 'Bot 正在挑选轮抽牌…'}
               </span>
@@ -3366,7 +3366,7 @@ export function PreludeStage({
 
         <div className="flex flex-wrap items-center gap-2">
           {isBotTurn ? (
-            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-cyan-300 animate-pulse px-3 py-1.5 rounded-xl bg-cyan-950/50 border border-cyan-400/30">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-cyan-300 px-3 py-1.5 rounded-xl bg-cyan-950/50 border border-cyan-400/30">
               <Bot className="w-4 h-4" />
               Bot 正在编排三年藏书…
             </span>

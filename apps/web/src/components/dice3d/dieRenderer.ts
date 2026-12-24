@@ -51,6 +51,8 @@ interface DieSlot {
   hoverCurX: number;
   hoverCurY: number;
   idleSpinMode: DieIdleSpinMode;
+  floatStartedAt: number;
+  floatSettled: boolean;
   lastFloatRenderAt: number;
   lastDieKey: string;
   rollAnim: RollAnimationState | null;
@@ -61,6 +63,8 @@ interface DieSlot {
 
 const WORLD_X = new THREE.Vector3(1, 0, 0);
 const WORLD_Y = new THREE.Vector3(0, 1, 0);
+/** 待掷骰进入新轮时轻柔漂浮 1.5 秒后平滑停驻至 0fps，兼顾入场动感与发呆期零 GPU 消耗 */
+const FLOAT_SETTLE_DURATION_MS = 1500;
 const _tmpQ1 = new THREE.Quaternion();
 const _tmpQ2 = new THREE.Quaternion();
 const _hoverQ = new THREE.Quaternion();
@@ -218,6 +222,8 @@ class Dice3DRendererManager {
       hoverCurX: 0,
       hoverCurY: 0,
       idleSpinMode: 'none',
+      floatStartedAt: 0,
+      floatSettled: false,
       lastFloatRenderAt: 0,
       lastDieKey: isDestiny
         ? `DESTINY|${initFaceIndex}|${options.withHeroTilt ? 1 : 0}`
@@ -303,8 +309,15 @@ class Dice3DRendererManager {
       setIdleSpinMode: (mode) => {
         if (slot.idleSpinMode === mode) return;
         slot.idleSpinMode = mode;
-        if (mode === 'none' && !slot.rollAnim && !slot.isDragging) {
-          slot.shouldSlerpToTarget = true;
+        if (mode === 'float') {
+          slot.floatStartedAt = performance.now();
+          slot.floatSettled = false;
+          slot.lastFloatRenderAt = 0;
+        } else {
+          slot.floatSettled = false;
+          if (mode === 'none' && !slot.rollAnim && !slot.isDragging) {
+            slot.shouldSlerpToTarget = true;
+          }
         }
         slot.dirty = true;
         this.ensureLoopRunning();
@@ -436,10 +449,21 @@ class Dice3DRendererManager {
             animating = true;
           }
         }
-      } else if (slot.idleSpinMode !== 'none' && !slot.isDragging) {
-        // 待掷骰盅悬浮慢转（限频 ~30fps 省电，直降 50%–75% GPU→2D 拷贝开销）/ 摇骰蓄力全帧率翻滚
+      } else if (
+        (slot.idleSpinMode === 'shake' || (slot.idleSpinMode === 'float' && !slot.floatSettled)) &&
+        !slot.isDragging
+      ) {
+        // 待掷骰盅：新轮入场轻柔漂浮 1.5 秒后自动平滑停驻（0fps 零烤机）；摇骰蓄力全帧率翻滚
         const isShake = slot.idleSpinMode === 'shake';
-        if (!isShake && slot.lastFloatRenderAt > 0 && now - slot.lastFloatRenderAt < 33) {
+        const floatElapsed = isShake ? 0 : now - slot.floatStartedAt;
+        if (!isShake && floatElapsed >= FLOAT_SETTLE_DURATION_MS) {
+          slot.floatSettled = true;
+          slot.shouldSlerpToTarget = true;
+          slot.mesh.position.set(0, 0, 0);
+          slot.mesh.scale.setScalar(1);
+          slot.dirty = true;
+          animating = true;
+        } else if (!isShake && slot.lastFloatRenderAt > 0 && now - slot.lastFloatRenderAt < 33) {
           animating = true;
         } else {
           const stepDt = isShake
@@ -450,13 +474,15 @@ class Dice3DRendererManager {
           if (!isShake) {
             slot.lastFloatRenderAt = now;
           }
-          const rx = (isShake ? 9.5 : 0.75) * stepDt;
-          const ry = (isShake ? 12.2 : 1.05) * stepDt;
+          const progress = isShake ? 0 : Math.min(1, Math.max(0, floatElapsed / FLOAT_SETTLE_DURATION_MS));
+          const envelope = isShake ? 1 : Math.max(0.15, 1 - progress * progress);
+          const rx = (isShake ? 9.5 : 0.75 * envelope) * stepDt;
+          const ry = (isShake ? 12.2 : 1.05 * envelope) * stepDt;
           _tmpQ1.setFromAxisAngle(WORLD_Y, ry);
           _tmpQ2.setFromAxisAngle(WORLD_X, rx);
           slot.currentQuat.premultiply(_tmpQ1).premultiply(_tmpQ2).normalize();
           const phase = now * (isShake ? 0.032 : 0.0026) + slot.id * 1.3;
-          const bobY = isShake ? Math.sin(phase) * 0.13 : Math.sin(phase) * 0.055;
+          const bobY = isShake ? Math.sin(phase) * 0.13 : Math.sin(phase) * 0.055 * envelope;
           const jitterX = isShake ? Math.cos(phase * 1.4) * 0.08 : 0;
           slot.mesh.position.set(jitterX, bobY, 0);
           slot.mesh.scale.setScalar(isShake ? 1.04 : 1);

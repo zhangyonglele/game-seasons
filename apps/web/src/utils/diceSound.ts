@@ -1,29 +1,14 @@
+import { getSharedAudioContext } from './sharedAudioContext';
+
 /**
  * 纯 Web Audio API 程序化桌面骰子音效引擎（零外部音频文件、离线可用、自动降级静音）。
  * 模拟树脂骰子在胡桃木与丝绒骰盘中的摇动、抛落弹跳、抽取揭示与时间骰封存音效。
  */
 
-let sharedAudioCtx: AudioContext | null = null;
 let noiseBufferCache: AudioBuffer | null = null;
 
 function getAudioContext(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
-  const Ctx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!Ctx) return null;
-
-  try {
-    if (!sharedAudioCtx) {
-      sharedAudioCtx = new Ctx();
-    }
-    if (sharedAudioCtx.state === 'suspended') {
-      void sharedAudioCtx.resume();
-    }
-    return sharedAudioCtx;
-  } catch {
-    return null;
-  }
+  return getSharedAudioContext(3000);
 }
 
 function getNoiseBuffer(ctx: AudioContext): AudioBuffer {

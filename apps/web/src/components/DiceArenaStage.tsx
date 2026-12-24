@@ -892,7 +892,7 @@ export const DiceArenaStage = memo(function DiceArenaStage({
                     {diceTurnPrompt.actionHeadline}
                   </h2>
                   {diceTurnPrompt.isViewerUpNext && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-500/20 border border-sky-400/50 text-sky-200 animate-pulse">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-500/20 border border-sky-400/50 text-sky-200 attention-pulse-once">
                       下一位轮到你
                     </span>
                   )}
@@ -1097,8 +1097,8 @@ export const DiceArenaStage = memo(function DiceArenaStage({
                   </span>
                 </div>
               ) : (
-                <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-slate-950/70 border border-cyan-400/40 text-xs font-bold text-cyan-200 animate-pulse">
-                  <Dices className="w-4 h-4 animate-spin" />
+                <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-slate-950/70 border border-cyan-400/40 text-xs font-bold text-cyan-200">
+                  <Dices className={`w-4 h-4 ${isBotRolling ? 'animate-spin' : ''}`} />
                   {firstPlayer.name} 正在摇动{seasonMeta.zh}季骰，即将掷入池中…
                 </div>
               )}
@@ -1177,7 +1177,7 @@ export const DiceArenaStage = memo(function DiceArenaStage({
                       {/* 最后一选悬停预测：提示另一颗骰将留作时间骰 */}
                       {isProjectedTimeDie && (
                         <div
-                          className="pointer-events-none absolute -inset-2 rounded-3xl border-2 border-dashed border-rose-400/80 bg-rose-500/10 animate-pulse"
+                          className="pointer-events-none absolute -inset-2 rounded-3xl border-2 border-dashed border-rose-400/85 bg-rose-500/12"
                           aria-hidden="true"
                         />
                       )}
@@ -1259,7 +1259,7 @@ export const DiceArenaStage = memo(function DiceArenaStage({
               <div className="h-9 w-full flex items-center justify-center shrink-0">
                 {isTimeDieSealBeat && timeDie ? (
                   <div className="h-8 px-3.5 rounded-full bg-rose-950/85 border border-rose-400/50 text-xs text-rose-100 inline-flex items-center gap-2 shadow-md max-w-full">
-                    <Clock className="w-3.5 h-3.5 text-amber-300 shrink-0 animate-pulse" />
+                    <Clock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                     <span className="truncate">
                       剩余未选骰已锁定为<strong>本轮时间骰（+{timeDie.faces[timeDie.currentFaceIndex]!.pips} 格）</strong>，
                       <span className="hidden @[880px]:inline">右侧</span>

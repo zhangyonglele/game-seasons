@@ -1,29 +1,14 @@
+import { getSharedAudioContext } from './sharedAudioContext';
+
 /**
  * 纯 Web Audio API 程序化卡牌抽离与落手音效引擎（零外部音频文件、自动降级静音）。
  * 与 diceSound 共用 diceSoundEnabled 开关，模拟卡牌从皮质卡兜竖向滑出、空中翻面揭示、落入手牌与归入弃牌袋的纸张质感。
  */
 
-let sharedCardAudioCtx: AudioContext | null = null;
 let cardNoiseBuffer: AudioBuffer | null = null;
 
 function getAudioContext(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
-  const Ctx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!Ctx) return null;
-
-  try {
-    if (!sharedCardAudioCtx) {
-      sharedCardAudioCtx = new Ctx();
-    }
-    if (sharedCardAudioCtx.state === 'suspended') {
-      void sharedCardAudioCtx.resume();
-    }
-    return sharedCardAudioCtx;
-  } catch {
-    return null;
-  }
+  return getSharedAudioContext(3000);
 }
 
 function getNoiseBuffer(ctx: AudioContext): AudioBuffer {

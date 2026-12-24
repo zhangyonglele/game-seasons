@@ -37,6 +37,25 @@
   }
 }
 
+/* 有限次入场提醒动效（跳动/呼吸 2 次后定格，避免发呆思考期 60-120fps 合成器持续空转） */
+@keyframes attention-bounce-finite {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  45% {
+    transform: translate3d(0, -4px, 0);
+  }
+}
+
+.attention-bounce-once {
+  animation: attention-bounce-finite 0.65s cubic-bezier(0.22, 1, 0.36, 1) 2;
+}
+
+.attention-pulse-once {
+  animation: pulse-opacity-soft 1.2s ease-in-out 2;
+}
+
 .card-actionable-glow {
   box-shadow:
     0 0 0 2px rgba(251, 191, 36, 0.92),
@@ -2010,7 +2029,9 @@
   .token-card-revealed-halo::after,
   .token-seal-exit,
   .token-strip-land::after,
-  .token-pick-card-enter {
+  .token-pick-card-enter,
+  .attention-bounce-once,
+  .attention-pulse-once {
     animation-duration: 0.01ms;
     animation-delay: 0ms;
   }

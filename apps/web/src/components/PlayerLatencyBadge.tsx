@@ -117,7 +117,7 @@ export function PlayerLatencyBadge({
           <span
             aria-hidden="true"
             className={`inline-flex items-end gap-[1.5px] h-[9px] shrink-0 ${
-              meta.level === 'measuring' ? 'animate-pulse' : ''
+              meta.level === 'measuring' ? 'attention-pulse-once' : ''
             }`}
           >
             {BAR_HEIGHTS.map((heightClass, idx) => (

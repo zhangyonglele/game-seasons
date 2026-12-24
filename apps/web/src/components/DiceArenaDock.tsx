@@ -314,13 +314,11 @@ export const DiceArenaDock = memo(function DiceArenaDock({
             <div className="flex items-center justify-between gap-1.5 text-[11px]">
               <div className="flex items-center gap-1.5 min-w-0">
                 {isViewerActionNeeded ? (
-                  <BellRing className="w-3.5 h-3.5 text-amber-300 shrink-0 animate-bounce" />
+                  <BellRing className="w-3.5 h-3.5 text-amber-300 shrink-0 attention-bounce-once" />
                 ) : (
                   <span
                     className={`w-2 h-2 rounded-full shrink-0 ${
-                      isTimeDieSealBeat
-                        ? 'bg-rose-400 animate-pulse'
-                        : 'bg-cyan-400 animate-pulse'
+                      isTimeDieSealBeat ? 'bg-rose-400' : 'bg-cyan-400'
                     }`}
                   />
                 )}
@@ -358,7 +356,7 @@ export const DiceArenaDock = memo(function DiceArenaDock({
             {state.phase === 'ROUND_ROLL_DICE' && !isTimeDieSealBeat ? (
               <div className="rounded-xl border border-white/10 bg-slate-950/50 p-3 text-center space-y-2">
                 <div className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300">
-                  <Dices className={`w-4 h-4 ${isHumanRollTurn ? '' : 'animate-spin'}`} />
+                  <Dices className="w-4 h-4" />
                 </div>
                 <div className="text-xs font-bold text-slate-100">
                   {seasonPoolDice.length} 颗{seasonMeta.zh}季骰待掷入池

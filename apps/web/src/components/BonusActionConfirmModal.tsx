@@ -147,7 +147,7 @@ export function BonusActionConfirmModal({
                         alreadyUsed
                           ? 'bg-rose-500/85 border-rose-300/70'
                           : consumingNow
-                            ? 'bg-amber-400 border-amber-200 animate-pulse shadow-[0_0_8px_rgba(251,191,36,0.75)]'
+                            ? 'bg-amber-400 border-amber-200 attention-pulse-once shadow-[0_0_8px_rgba(251,191,36,0.75)]'
                             : 'bg-slate-800 border-slate-600'
                       }`}
                       title={
