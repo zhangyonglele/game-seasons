@@ -71,11 +71,11 @@ export function RulebookModal() {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+      className="modal-backdrop-enter fixed inset-0 z-50 bg-slate-950/85 flex items-center justify-center p-4"
       onClick={() => setShowRulebook(false)}
     >
       <div
-        className="w-full max-w-4xl max-h-[88vh] flex flex-col rounded-3xl border border-amber-400/40 bg-slate-900 shadow-2xl overflow-hidden text-slate-100"
+        className="modal-panel-enter w-full max-w-4xl max-h-[88vh] flex flex-col rounded-3xl border border-amber-400/40 bg-slate-900 shadow-2xl overflow-hidden text-slate-100"
         onClick={(e) => e.stopPropagation()}
       >
         {/* 顶栏 */}

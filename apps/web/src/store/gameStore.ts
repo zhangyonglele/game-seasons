@@ -82,6 +82,10 @@ interface GameStoreState {
   showRulebook: boolean;
   /** 开局「四季骰池抽取仪式」是否已完成（仅在每局第 1 轮首次进入前展示） */
   poolDrawRitualDone: boolean;
+  /** 开局「全局结界抽取/启封仪式」是否已完成（仅在启用扩展且抽中结界的新开局展示一次） */
+  enchantmentRevealDone: boolean;
+  /** 开局「秘密暗抽 3 枚个人特殊能力标记」已展示过的玩家 ID 列表（支持热座多真人各自秘密查看） */
+  tokenDrawRevealedPlayerIds: readonly string[];
   /** 骰子音效开关（Web Audio 程序化合成木盘/树脂骰子碰撞与仪式音效） */
   diceSoundEnabled: boolean;
 
@@ -143,6 +147,8 @@ interface GameStoreState {
   setCoachHighlightTarget: (target: TutorialTargetId | null) => void;
   setShowRulebook: (open: boolean) => void;
   completePoolDrawRitual: () => void;
+  completeEnchantmentReveal: () => void;
+  markTokenDrawRevealed: (playerId: string) => void;
   toggleDiceSound: () => void;
 }
 
@@ -246,6 +252,14 @@ function ensureOnlineAdapter(
               poolDrawRitualDone: hadOnlineGame
                 ? prev.poolDrawRitualDone
                 : !snap.gameState!.config.manualDiceRoll || snap.stateVersion > 1,
+              enchantmentRevealDone: hadOnlineGame
+                ? prev.enchantmentRevealDone
+                : !snap.gameState!.board.activeEnchantmentId || snap.stateVersion > 1,
+              tokenDrawRevealedPlayerIds: hadOnlineGame
+                ? prev.tokenDrawRevealedPlayerIds
+                : snap.stateVersion > 1
+                  ? snap.gameState!.players.map((p) => p.id)
+                  : [],
             }
           : prev.isOnlineMatch
             ? {
@@ -284,6 +298,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   coachHighlightTarget: null,
   showRulebook: false,
   poolDrawRitualDone: false,
+  enchantmentRevealDone: true,
+  tokenDrawRevealedPlayerIds: [],
   diceSoundEnabled: true,
 
   isOnlineMatch: false,
@@ -342,6 +358,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       tutorialStepIndex: 0,
       coachHighlightTarget: null,
       poolDrawRitualDone: !manualDiceRoll,
+      enchantmentRevealDone: !initialState.board.activeEnchantmentId,
+      tokenDrawRevealedPlayerIds: [],
       isOnlineMatch: false,
       showOnlineLobby: false,
     });
@@ -369,6 +387,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       showRulebook: false,
       coachHighlightTarget: null,
       poolDrawRitualDone: true,
+      enchantmentRevealDone: true,
+      tokenDrawRevealedPlayerIds: [TUTORIAL_PLAYER_ID, 'p2'],
     });
   },
 
@@ -662,5 +682,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   setCoachHighlightTarget: (target) => set({ coachHighlightTarget: target }),
   setShowRulebook: (open) => set({ showRulebook: open }),
   completePoolDrawRitual: () => set({ poolDrawRitualDone: true }),
+  completeEnchantmentReveal: () => set({ enchantmentRevealDone: true }),
+  markTokenDrawRevealed: (playerId) =>
+    set((s) =>
+      s.tokenDrawRevealedPlayerIds.includes(playerId)
+        ? s
+        : { tokenDrawRevealedPlayerIds: [...s.tokenDrawRevealedPlayerIds, playerId] },
+    ),
   toggleDiceSound: () => set((s) => ({ diceSoundEnabled: !s.diceSoundEnabled })),
 }));

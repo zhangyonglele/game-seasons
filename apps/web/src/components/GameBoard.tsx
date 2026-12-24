@@ -62,7 +62,15 @@ import {
   type BonusActivationFeedback,
   type ConfirmableBonusActionType,
 } from '../utils/bonusActions';
+import {
+  buildEnchantmentDrawPayload,
+  shouldShowEnchantmentDrawRitual,
+} from '../utils/enchantmentDrawVfx';
 import { computeEndgameWarningState } from '../utils/endgameWarning';
+import {
+  buildSpecialAbilityDrawPayload,
+  shouldShowSpecialAbilityDrawRitual,
+} from '../utils/specialAbilityDrawVfx';
 import { computeTimeDieAdvancePreview } from '../utils/timeTrackPreview';
 import { needsManualDiscountChoice } from '../utils/summonDiscount';
 import {
@@ -91,6 +99,7 @@ import { DiePickFlightLayer } from './DiePickFlightLayer';
 import { CrystalBadge, ElementIcon, PipsView } from './ElementIcon';
 import { EndgameWarningBanner } from './EndgameWarningBanner';
 import { ElementalAmuletModal } from './ElementalAmuletModal';
+import { EnchantmentDrawVfxLayer } from './EnchantmentDrawVfxLayer';
 import type { ElementTokenLiveContext } from './ElementTokenInspectModal';
 import { ExchangeEnergyModal } from './ExchangeEnergyModal';
 import { GameLogDrawer } from './GameLogDrawer';
@@ -117,6 +126,7 @@ import { SeasonBattlefieldBackdrop } from './SeasonBattlefieldBackdrop';
 import { SeasonDieView } from './SeasonDieView';
 import { SeasonTransitionVfxLayer } from './SeasonTransitionVfxLayer';
 import { SmartCoachBanner } from './SmartCoachBanner';
+import { SpecialAbilityDrawVfxLayer } from './SpecialAbilityDrawVfxLayer';
 import { SummonDiscountModal } from './SummonDiscountModal';
 import { TournamentOpeningVfxLayer } from './TournamentOpeningVfxLayer';
 import { TransmuteModal } from './TransmuteModal';
@@ -170,6 +180,10 @@ export function GameBoard({ state }: Props) {
   const coachHighlightTarget = useGameStore((s) => s.coachHighlightTarget);
   const poolDrawRitualDone = useGameStore((s) => s.poolDrawRitualDone);
   const completePoolDrawRitual = useGameStore((s) => s.completePoolDrawRitual);
+  const enchantmentRevealDone = useGameStore((s) => s.enchantmentRevealDone);
+  const completeEnchantmentReveal = useGameStore((s) => s.completeEnchantmentReveal);
+  const tokenDrawRevealedPlayerIds = useGameStore((s) => s.tokenDrawRevealedPlayerIds);
+  const markTokenDrawRevealed = useGameStore((s) => s.markTokenDrawRevealed);
   const isOnlineMatch = useGameStore((s) => s.isOnlineMatch);
   const online = useGameStore((s) => s.online);
   const sendOnlineChat = useGameStore((s) => s.sendOnlineChat);
@@ -262,6 +276,14 @@ export function GameBoard({ state }: Props) {
     2: boolean;
     3: boolean;
   }>({ 2: false, 3: false });
+  const [enchantmentJustSealed, setEnchantmentJustSealed] = useState(false);
+  const [tokensJustSealed, setTokensJustSealed] = useState(false);
+  const enchantmentSealTimerRef = useRef<number | null>(null);
+  const tokenSealTimerRef = useRef<number | null>(null);
+  const enchantmentRevealIdRef = useRef(
+    `enchantment-${state.board.activeEnchantmentId ?? 'none'}-${Date.now()}`,
+  );
+  const tokenRevealSessionRef = useRef(`${Date.now()}`);
 
   useEffect(() => {
     return () => {
@@ -269,6 +291,12 @@ export function GameBoard({ state }: Props) {
         window.clearTimeout(id);
       }
       openingTimersRef.current = [];
+      if (enchantmentSealTimerRef.current !== null) {
+        window.clearTimeout(enchantmentSealTimerRef.current);
+      }
+      if (tokenSealTimerRef.current !== null) {
+        window.clearTimeout(tokenSealTimerRef.current);
+      }
     };
   }, []);
 
@@ -282,8 +310,65 @@ export function GameBoard({ state }: Props) {
   const expectedActorId = getExpectedActorId(state);
   const isBotTurn = expectedActorId !== null && botPlayerIds.has(expectedActorId);
 
+  const showEnchantmentDrawRitual = shouldShowEnchantmentDrawRitual({
+    enchantmentRevealDone,
+    activeEnchantmentId: state.board.activeEnchantmentId,
+    phase: state.phase,
+  });
+
+  const activeEnchantmentId = state.board.activeEnchantmentId;
+  const enchantmentMode = state.config.enchantmentMode;
+  const configExpansions = state.config.expansions;
+  const enchantmentDrawPayload = useMemo(() => {
+    if (!showEnchantmentDrawRitual) return null;
+    return buildEnchantmentDrawPayload(
+      {
+        phase: state.phase,
+        board: { activeEnchantmentId },
+        config: { enchantmentMode, expansions: configExpansions },
+      },
+      enchantmentRevealIdRef.current,
+    );
+  }, [
+    showEnchantmentDrawRitual,
+    activeEnchantmentId,
+    enchantmentMode,
+    configExpansions,
+    state.phase,
+  ]);
+
+  const handleCompleteEnchantmentReveal = useCallback(() => {
+    completeEnchantmentReveal();
+    setEnchantmentJustSealed(true);
+    if (enchantmentSealTimerRef.current !== null) {
+      window.clearTimeout(enchantmentSealTimerRef.current);
+    }
+    enchantmentSealTimerRef.current = window.setTimeout(() => {
+      setEnchantmentJustSealed(false);
+      enchantmentSealTimerRef.current = null;
+    }, 950);
+  }, [completeEnchantmentReveal]);
+
+  const handleCompleteTokenDrawReveal = useCallback(
+    (playerId: string) => {
+      markTokenDrawRevealed(playerId);
+      setTokensJustSealed(true);
+      if (tokenSealTimerRef.current !== null) {
+        window.clearTimeout(tokenSealTimerRef.current);
+      }
+      tokenSealTimerRef.current = window.setTimeout(() => {
+        setTokensJustSealed(false);
+        tokenSealTimerRef.current = null;
+      }, 950);
+    },
+    [markTokenDrawRevealed],
+  );
+
   const showPoolDrawRitual =
-    !poolDrawRitualDone && state.board.round === 1 && state.phase === 'ROUND_ROLL_DICE';
+    !poolDrawRitualDone &&
+    !showEnchantmentDrawRitual &&
+    state.board.round === 1 &&
+    state.phase === 'ROUND_ROLL_DICE';
 
   // 同步判定是否正从序章切入锦标赛第 1 年第 1 轮，消除状态切换首帧硬切与手牌闪烁
   const isEnteringTournamentOpening =
@@ -330,42 +415,6 @@ export function GameBoard({ state }: Props) {
     setIsDiceArenaMinimized(true);
   }, []);
 
-  // 自动驱动 Bot 座位（掷骰与选骰稍留停顿以便观察摇骰与落盘动画，回合内保持 420ms 流畅节奏）
-  useEffect(() => {
-    if (
-      !isBotTurn ||
-      state.phase === 'GAME_OVER' ||
-      showPoolDrawRitual ||
-      effectiveTimeDieSealBeat ||
-      effectiveTournamentOpeningActive
-    ) {
-      return;
-    }
-    const delayMs =
-      state.phase === 'PRELUDE_DRAFT' ||
-      state.phase === 'PRELUDE_SPLIT' ||
-      state.phase === 'PRELUDE_TOKEN_PICK' ||
-      state.phase === 'PRELUDE_TWIST_OF_FATE'
-        ? 220
-        : state.phase === 'ROUND_ROLL_DICE'
-          ? 780
-          : state.phase === 'ROUND_PICK_DICE'
-            ? 740
-            : 420;
-    const timer = window.setTimeout(() => {
-      stepBotIfNeeded();
-    }, delayMs);
-    return () => window.clearTimeout(timer);
-  }, [
-    isBotTurn,
-    state.version,
-    state.phase,
-    showPoolDrawRitual,
-    effectiveTimeDieSealBeat,
-    effectiveTournamentOpeningActive,
-    stepBotIfNeeded,
-  ]);
-
   // 自动清除顶部轻提示
   useEffect(() => {
     if (!toastMessage) return;
@@ -396,6 +445,77 @@ export function GameBoard({ state }: Props) {
     : expectedActorId && !botPlayerIds.has(expectedActorId)
       ? state.players.find((p) => p.id === expectedActorId) ?? firstHuman
       : firstHuman;
+
+  const humanPlayersCount = state.players.filter((p) => !botPlayerIds.has(p.id)).length;
+  const showSpecialAbilityDrawRitual = shouldShowSpecialAbilityDrawRitual({
+    revealedPlayerIds: tokenDrawRevealedPlayerIds,
+    viewerPlayerId: viewerPlayer.id,
+    candidates: viewerPlayer.specialAbilityCandidates,
+    phase: state.phase,
+    isSpectator,
+    isBotViewer: botPlayerIds.has(viewerPlayer.id),
+    blockedByOtherOverlay: showEnchantmentDrawRitual || privacyShieldForPlayerId !== null,
+  });
+
+  const specialAbilityDrawPayload = useMemo(() => {
+    if (!showSpecialAbilityDrawRitual) return null;
+    return buildSpecialAbilityDrawPayload({
+      id: `token-draw-${tokenRevealSessionRef.current}-${viewerPlayer.id}`,
+      playerId: viewerPlayer.id,
+      playerName: viewerPlayer.name,
+      candidates: viewerPlayer.specialAbilityCandidates,
+      expansions: configExpansions ?? [],
+      isHotseatSecret: !isOnlineMatch && humanPlayersCount >= 2,
+    });
+  }, [
+    showSpecialAbilityDrawRitual,
+    viewerPlayer.id,
+    viewerPlayer.name,
+    viewerPlayer.specialAbilityCandidates,
+    configExpansions,
+    isOnlineMatch,
+    humanPlayersCount,
+  ]);
+
+  // 自动驱动 Bot 座位（掷骰与选骰稍留停顿以便观察摇骰与落盘动画，回合内保持 420ms 流畅节奏）
+  useEffect(() => {
+    if (
+      !isBotTurn ||
+      state.phase === 'GAME_OVER' ||
+      showEnchantmentDrawRitual ||
+      showSpecialAbilityDrawRitual ||
+      showPoolDrawRitual ||
+      effectiveTimeDieSealBeat ||
+      effectiveTournamentOpeningActive
+    ) {
+      return;
+    }
+    const delayMs =
+      state.phase === 'PRELUDE_DRAFT' ||
+      state.phase === 'PRELUDE_SPLIT' ||
+      state.phase === 'PRELUDE_TOKEN_PICK' ||
+      state.phase === 'PRELUDE_TWIST_OF_FATE'
+        ? 220
+        : state.phase === 'ROUND_ROLL_DICE'
+          ? 780
+          : state.phase === 'ROUND_PICK_DICE'
+            ? 740
+            : 420;
+    const timer = window.setTimeout(() => {
+      stepBotIfNeeded();
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [
+    isBotTurn,
+    state.version,
+    state.phase,
+    showEnchantmentDrawRitual,
+    showSpecialAbilityDrawRitual,
+    showPoolDrawRitual,
+    effectiveTimeDieSealBeat,
+    effectiveTournamentOpeningActive,
+    stepBotIfNeeded,
+  ]);
 
   const opponents = state.players.filter((p) => p.id !== viewerPlayer.id);
   const opponentArcanoLeechTax = opponents.reduce(
@@ -1738,7 +1858,11 @@ export function GameBoard({ state }: Props) {
 
       {/* 扩展全局结界、命运骰与复制体常驻信息条 */}
       {!isPreludePhase && (activeEnchantment || lastDestinyFace || showReplicaBadge) && (
-        <div className="relative z-[1] px-4 py-1.5 bg-violet-950/55 border-b border-violet-500/35 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div
+          className={`relative z-[1] px-4 py-1.5 bg-violet-950/55 border-b border-violet-500/35 flex flex-wrap items-center justify-between gap-2 text-xs ${
+            enchantmentJustSealed ? 'enchantment-strip-land' : ''
+          }`}
+        >
           {activeEnchantment ? (
             <div className="flex items-center gap-2 min-w-0">
               <span className="px-2 py-0.5 rounded-md bg-violet-500/25 border border-violet-400/50 text-[11px] font-extrabold text-violet-200 shrink-0">
@@ -1874,6 +1998,9 @@ export function GameBoard({ state }: Props) {
             viewerPlayerId={viewerPlayer.id}
             isBotTurn={isBotTurn}
             isSpectator={isSpectator}
+            suppressTurnCallout={showEnchantmentDrawRitual || showSpecialAbilityDrawRitual}
+            enchantmentJustSealed={enchantmentJustSealed}
+            tokensJustSealed={tokensJustSealed}
           />
         </div>
       ) : (
@@ -3808,6 +3935,20 @@ export function GameBoard({ state }: Props) {
           }}
         />
       )}
+
+      {/* 扩展开局全局结界抽取 / 3D 翻牌启封仪式浮层 */}
+      <EnchantmentDrawVfxLayer
+        payload={enchantmentDrawPayload}
+        soundEnabled={diceSoundEnabled}
+        onComplete={handleCompleteEnchantmentReveal}
+      />
+
+      {/* 扩展开局秘密暗抽 3 枚个人特殊能力标记 3D 翻牌仪式浮层 */}
+      <SpecialAbilityDrawVfxLayer
+        payload={specialAbilityDrawPayload}
+        soundEnabled={diceSoundEnabled}
+        onComplete={handleCompleteTokenDrawReveal}
+      />
 
       {/* 卡牌从侧边卡兜抽出 / 翻面 / 飞入手牌与弃牌袋的全局动画浮层 */}
       {!isPreludePhase && (

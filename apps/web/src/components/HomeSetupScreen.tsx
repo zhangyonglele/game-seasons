@@ -278,7 +278,6 @@ export function HomeSetupScreen() {
         initialDifficulty={selectedDifficulty}
         onClose={() => setLocalModalOpen(false)}
         onStartMatch={(opts) => {
-          setLocalModalOpen(false);
           startLocalMatch(opts);
         }}
       />

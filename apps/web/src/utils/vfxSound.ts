@@ -888,3 +888,95 @@ export function playLibrarySealLand(enabled: boolean, year: 2 | 3): void {
   playTone(ctx, now, root, root * 1.01, 0.26, 0.034, 'sine');
   playTone(ctx, now + 0.025, root * 1.5, root * 1.51, 0.18, 0.014, 'triangle');
 }
+
+/** 扩展开局抽取全局结界：光束扫过暗牌时的清脆奥术拨弦音 */
+export function playEnchantmentShuffleTick(enabled: boolean, stepIndex: number): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const scale = [392.0, 440.0, 493.88, 587.33, 659.25]; // G4 A4 B4 D5 E5
+  const freq = scale[stepIndex % scale.length]!;
+  playTone(ctx, now, freq, freq * 1.015, 0.085, 0.022, 'triangle');
+  playTone(ctx, now + 0.008, freq * 2, freq * 2.02, 0.055, 0.009, 'sine');
+}
+
+/** 扩展开局全局结界 3D 翻开瞬间的星辉和弦（一扩偏空灵紫金，二扩偏庄重命运钟韵） */
+export function playEnchantmentRevealChime(
+  enabled: boolean,
+  expansionSet: 'ENCHANTED_KINGDOM' | 'PATH_OF_DESTINY',
+): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+
+  // 柔和风息扫频呼应翻牌星辉
+  const noise = ctx.createBufferSource();
+  noise.buffer = getNoiseBuffer(ctx);
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.frequency.setValueAtTime(520, now);
+  bp.frequency.exponentialRampToValueAtTime(2200, now + 0.34);
+  bp.Q.setValueAtTime(2.2, now);
+  const nGain = ctx.createGain();
+  nGain.gain.setValueAtTime(0.0001, now);
+  nGain.gain.linearRampToValueAtTime(0.032, now + 0.12);
+  nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+  noise.connect(bp);
+  bp.connect(nGain);
+  nGain.connect(ctx.destination);
+  noise.start(now);
+  noise.stop(now + 0.38);
+
+  const chord =
+    expansionSet === 'PATH_OF_DESTINY'
+      ? [293.66, 440.0, 587.33, 739.99, 1174.66] // D4 A4 D5 F#5 D6
+      : [329.63, 493.88, 659.25, 830.61, 1318.51]; // E4 B4 E5 G#5 E6
+
+  chord.forEach((freq, idx) => {
+    const t = now + 0.06 + idx * 0.048;
+    const isTop = idx >= chord.length - 2;
+    playTone(ctx, t, freq, freq * 1.004, isTop ? 0.86 : 0.62, isTop ? 0.034 : 0.028, 'sine');
+    if (idx === 0) {
+      playTone(ctx, t, freq * 0.5, freq * 0.5, 0.92, 0.026, 'triangle');
+    }
+  });
+}
+
+/** 玩家确认铭记结界、收入顶部结界条时的轻盈封缄音 */
+export function playEnchantmentSealSound(enabled: boolean): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  playTone(ctx, now, 587.33, 880.0, 0.18, 0.026, 'sine');
+  playTone(ctx, now + 0.04, 880.0, 1174.66, 0.22, 0.02, 'triangle');
+}
+
+/** 扩展开局暗抽 3 枚个人能力标记时的轻盈滑出音 */
+export function playTokenDrawSlide(enabled: boolean, index: number): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const base = 360 + index * 48;
+  playTone(ctx, now, base, base * 1.18, 0.095, 0.018, 'triangle');
+}
+
+/** 个人能力标记依次 3D 翻开时的三连升调星辉提示音 */
+export function playTokenFlipReveal(enabled: boolean, index: number): void {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const triad = [523.25, 659.25, 783.99]; // C5 E5 G5
+  const freq = triad[index % triad.length]!;
+  playTone(ctx, now, freq, freq * 1.006, 0.34, 0.03, 'sine');
+  playTone(ctx, now + 0.018, freq * 1.5, freq * 1.506, 0.22, 0.014, 'triangle');
+}

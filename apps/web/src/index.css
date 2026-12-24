@@ -7,6 +7,7 @@
     height: 100%;
     margin: 0;
     padding: 0;
+    background-color: #060913;
   }
 }
 
@@ -1514,6 +1515,447 @@
   animation: opening-library-seal-amber 0.68s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+/* ==================== 顶层页面与弹窗轻量过渡动效 ==================== */
+@keyframes page-exit-fade {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.page-transition-exit-fade {
+  animation: page-exit-fade var(--page-exit-ms, 200ms) cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  will-change: opacity;
+}
+
+@keyframes page-exit-forward {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scale(0.984);
+  }
+}
+
+.page-transition-exit-forward {
+  animation: page-exit-forward var(--page-exit-ms, 200ms) cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes page-enter-forward {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.988);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.page-transition-enter-forward {
+  animation: page-enter-forward var(--page-enter-ms, 340ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+@keyframes page-exit-backward {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.986);
+  }
+}
+
+.page-transition-exit-backward {
+  animation: page-exit-backward var(--page-exit-ms, 170ms) cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes page-enter-backward {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scale(1.01);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.page-transition-enter-backward {
+  animation: page-enter-backward var(--page-enter-ms, 310ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+@keyframes page-veil-full {
+  0% {
+    opacity: 0;
+  }
+  36% {
+    opacity: 0.9;
+  }
+  52% {
+    opacity: 0.62;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.page-veil-full {
+  animation: page-veil-full var(--page-veil-ms, 540ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity;
+}
+
+@keyframes page-veil-dissolve {
+  0% {
+    opacity: 0.92;
+  }
+  28% {
+    opacity: 0.65;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.page-veil-dissolve {
+  animation: page-veil-dissolve var(--page-veil-ms, 340ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity;
+}
+
+@keyframes page-veil-ring-spin {
+  0% {
+    opacity: 0;
+    transform: scale(0.88) rotate(-10deg);
+  }
+  38% {
+    opacity: 0.42;
+    transform: scale(1) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.1) rotate(12deg);
+  }
+}
+
+.page-veil-ring {
+  animation: page-veil-ring-spin var(--page-veil-ms, 540ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+@keyframes modal-backdrop-enter {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.modal-backdrop-enter {
+  animation: modal-backdrop-enter 180ms ease-out both;
+}
+
+@keyframes modal-panel-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.972);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.modal-panel-enter {
+  animation: modal-panel-enter 230ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+@keyframes lobby-subview-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.lobby-subview-enter {
+  animation: lobby-subview-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+/* ==================== 扩展开局：全局结界抽取与 3D 翻牌启封仪式（零重排纯 GPU 合成） ==================== */
+@keyframes enchantment-backdrop-in {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.enchantment-backdrop-in {
+  animation: enchantment-backdrop-in 240ms ease-out both;
+}
+
+@keyframes enchantment-backdrop-out {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.enchantment-backdrop-out {
+  animation: enchantment-backdrop-out 260ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+@keyframes enchantment-back-flip-out {
+  0% {
+    opacity: 1;
+    transform: perspective(1000px) translate3d(0, -14px, 0) rotateY(0deg) scale(1.05);
+  }
+  85% {
+    opacity: 1;
+    transform: perspective(1000px) translate3d(0, -10px, 0) rotateY(86deg) scale(1.1);
+  }
+  100% {
+    opacity: 0;
+    transform: perspective(1000px) translate3d(0, -10px, 0) rotateY(90deg) scale(1.1);
+  }
+}
+
+.enchantment-back-flip-out {
+  animation: enchantment-back-flip-out 165ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes enchantment-plaque-reveal {
+  0% {
+    opacity: 0;
+    transform: perspective(1100px) rotateY(-88deg) scale(0.76);
+  }
+  20% {
+    opacity: 1;
+  }
+  74% {
+    opacity: 1;
+    transform: perspective(1100px) rotateY(4deg) scale(1.015);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1100px) rotateY(0deg) scale(1);
+  }
+}
+
+.enchantment-plaque-reveal {
+  animation: enchantment-plaque-reveal 430ms cubic-bezier(0.22, 1, 0.36, 1) 145ms both;
+  will-change: transform, opacity;
+}
+
+@keyframes enchantment-card-glint {
+  0% {
+    opacity: 0;
+    transform: translate3d(-120%, 0, 0) skewX(-16deg);
+  }
+  35% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(130%, 0, 0) skewX(-16deg);
+  }
+}
+
+.enchantment-card-glint {
+  animation: enchantment-card-glint 540ms cubic-bezier(0.22, 1, 0.36, 1) 240ms both;
+  will-change: transform, opacity;
+}
+
+@keyframes enchantment-shockwave-expand {
+  0% {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  22% {
+    opacity: 0.78;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.35);
+  }
+}
+
+.enchantment-shockwave {
+  animation: enchantment-shockwave-expand 780ms cubic-bezier(0.16, 1, 0.3, 1) 140ms both;
+  will-change: transform, opacity;
+}
+
+@keyframes enchantment-particle-burst {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) rotate(var(--e-rot-from, 0deg)) scale(0.4);
+  }
+  22% {
+    opacity: var(--e-opacity, 0.85);
+    transform: translate3d(calc(var(--e-dx, 0px) * 0.35), calc(var(--e-dy, 0px) * 0.35), 0)
+      rotate(calc(var(--e-rot-from, 0deg) + 45deg)) scale(1.08);
+  }
+  72% {
+    opacity: var(--e-opacity, 0.72);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--e-dx, 0px), var(--e-dy, 0px), 0) rotate(var(--e-rot-to, 120deg))
+      scale(0.55);
+  }
+}
+
+.enchantment-particle {
+  animation-name: enchantment-particle-burst;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+  will-change: transform, opacity;
+}
+
+@keyframes enchantment-seal-exit {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -110px, 0) scale(0.64);
+  }
+}
+
+.enchantment-seal-exit {
+  animation: enchantment-seal-exit 260ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  will-change: transform, opacity;
+}
+
+/* 顶部结界条落位脉冲：采用静态阴影 + ::after opacity 合成，零主线程重绘 */
+@keyframes enchantment-strip-pulse-opacity {
+  0% {
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.enchantment-strip-land {
+  position: relative;
+}
+
+.enchantment-strip-land::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 0 0 2px rgba(196, 181, 253, 0.8),
+    0 0 22px rgba(251, 191, 36, 0.42);
+  animation: enchantment-strip-pulse-opacity 850ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity;
+}
+
+/* ==================== 扩展个人特殊能力标记：暗抽 3 枚错峰 3D 翻牌与 3 选 1 动效 ==================== */
+@keyframes token-card-glint-sweep {
+  0% {
+    opacity: 0;
+    transform: translate3d(-120%, 0, 0) skewX(-16deg);
+  }
+  35% {
+    opacity: 0.82;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(130%, 0, 0) skewX(-16deg);
+  }
+}
+
+.token-card-glint {
+  animation: token-card-glint-sweep 520ms cubic-bezier(0.22, 1, 0.36, 1) 140ms both;
+  will-change: transform, opacity;
+}
+
+.token-card-revealed-halo::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 0 0 2px rgba(253, 224, 71, 0.78),
+    0 0 24px rgba(251, 191, 36, 0.38);
+  animation: enchantment-strip-pulse-opacity 680ms cubic-bezier(0.22, 1, 0.36, 1) 120ms both;
+  will-change: opacity;
+}
+
+@keyframes token-seal-exit {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -90px, 0) scale(0.76);
+  }
+}
+
+.token-seal-exit {
+  animation: token-seal-exit 250ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.token-strip-land {
+  position: relative;
+}
+
+.token-strip-land::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 0 0 2px rgba(251, 191, 36, 0.82),
+    0 0 20px rgba(251, 191, 36, 0.42);
+  animation: enchantment-strip-pulse-opacity 850ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity;
+}
+
+@keyframes token-pick-card-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.token-pick-card-enter {
+  animation: token-pick-card-enter 340ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .season-particles-stage,
   .season-shockwave-ring,
@@ -1521,7 +1963,14 @@
   .opening-shockwave-ring,
   .opening-shockwave-ring-secondary,
   .opening-astrolabe-spin,
-  .draft-turn-shimmer {
+  .draft-turn-shimmer,
+  .page-veil-full,
+  .page-veil-dissolve,
+  .page-veil-ring,
+  .enchantment-shockwave,
+  .enchantment-particle,
+  .enchantment-card-glint,
+  .token-card-glint {
     display: none;
   }
   .season-dial-spin,
@@ -1543,7 +1992,25 @@
   .tournament-enter-center,
   .tournament-enter-arena,
   .opening-library-seal-sky,
-  .opening-library-seal-amber {
+  .opening-library-seal-amber,
+  .page-transition-exit-fade,
+  .page-transition-exit-forward,
+  .page-transition-enter-forward,
+  .page-transition-exit-backward,
+  .page-transition-enter-backward,
+  .modal-backdrop-enter,
+  .modal-panel-enter,
+  .lobby-subview-enter,
+  .enchantment-backdrop-in,
+  .enchantment-backdrop-out,
+  .enchantment-back-flip-out,
+  .enchantment-plaque-reveal,
+  .enchantment-seal-exit,
+  .enchantment-strip-land::after,
+  .token-card-revealed-halo::after,
+  .token-seal-exit,
+  .token-strip-land::after,
+  .token-pick-card-enter {
     animation-duration: 0.01ms;
     animation-delay: 0ms;
   }

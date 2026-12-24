@@ -1,6 +1,6 @@
 # 《四季物语》（Seasons）网页版复刻项目
 
-基于 Libellud 经典桌游《四季物语》（Seasons, 2012 基础版）的网页版复刻工程。采用 **确定性纯逻辑引擎 + 事件溯源 + 前后端同构 + SQLite (WAL) 零外部依赖持久化** 架构，支持本地热座、完整大法师轮抽、权威联机对战、对局录像回放与 AI 对手。
+基于 Libellud 经典桌游《四季物语》（Seasons, 2012 基础版 + 扩展 1《魔法王国》+ 扩展 2《命运之路》）的网页版复刻工程。采用 **确定性纯逻辑引擎 + 事件溯源 + 前后端同构 + SQLite (WAL) 零外部依赖持久化** 架构，支持本地热座、完整大法师轮抽、91 种全卡池（含双扩展结界/个人能力标记/命运之骰）、权威联机对战、轻账号与排行榜、断线重连与 AI 对手。
 
 > 完整设计、规则与全卡文档请参阅 [**文档中心 (`docs/README.md`)**](./docs/README.md)。
 
@@ -126,7 +126,19 @@
 - [x] **SF-23 — 多人个人行动回合「轮到你行动了」多层醒目提示与提示动效性能加固**
   - [x] 行动回合提示状态纯函数与测试（`actionTurnPrompt.ts` + `actionTurnPrompt.spec.ts`）：新增 `computeActionTurnPromptState` 覆盖 `MY_TURN`（含末位行动推进时间骰预警）、`MY_TURN_INTERRUPT`（复用同回合 `stepKey` 防返回重复播音）、`MY_INTERRUPT`（跨回合/轮末强制中断急醒）、`WAITING_TURN`（含「下一位轮到你」与「已完成本轮行动」）、`WAITING_INTERRUPT` / `ROUND_END` / `INACTIVE`，配套 8 条专项单元测试全绿
   - [x] 多层醒目行动提示与全链路动效优化（`ActionTurnPrompt.tsx` + `GameBoard.tsx` + `TurnOrderBar.tsx` + `vfxSound.ts` + `index.css` + `DiceArenaStage.tsx` + `PreludeStage.tsx`）：在主桌面顶部新增常驻高对比行动状态横幅（含本回合可用骰面快捷徽标与已收起中断一键展开）、无遮挡居中大号浮层（执行首步操作即收起，避让新手教学与热座遮罩）、屏幕边缘辉光、底部控制台零重绘琥珀金脉冲光带（`.action-console-active-glow`）、顺位轨「你的回合」脉冲高亮与观战隔离、`playActionYourTurnChime` 程序化唤醒音及联机浏览器标签页标题提醒；同步完成动效性能审计与 3 项 P1 修复（`.draft-turn-beacon` 由逐帧 `box-shadow` 重绘改造为伪元素纯 GPU `opacity` 合成、移除三处移动入场浮层 `.draft-turn-callout` 的 `backdrop-blur-xl`、隐藏态 `DiceArenaStage` 停帧 3D WebGL 自转与无限 CSS 光效 `PERF-03`）
-- [x] **扩展包调研与接口规划归档**（`docs/00`、`docs/11`–`docs/14`）：完成《魔法王国（Enchanted Kingdom）》《命运之路（Path of Destiny）》及官方 5 张 Promo 扩展的规则、全卡图鉴、边界裁定与 `expansions.ts` 扩展引擎接口设计调研文档
+- [x] **SF-24 — 全站动效与静止期渲染性能优化（`docs/16` PERF-01～PERF-11 全量修复）**
+  - [x] 消除拖拽高频强制同步重排、飞行图层 `blur()`、`backdrop-blur` 实时底图重采样与静止期无限 CSS/WebGL 空转，保证高分屏流畅帧率与低发热
+- [x] **SF-25 — 轻账号体系、大法师排行榜、跨设备断线重连与联机协商悔棋**
+  - [x] 免密轻账号登录/注册与游客切换（`AccountAuthModal.tsx`）、他端顶号提醒接管、重连返回原牌桌确认弹窗（`RejoinRoomModal.tsx`）、大法师排行榜（`LeaderboardPanel.tsx`）与联机协商悔棋弹窗（`OnlineUndoModal.tsx`）
+- [x] **SF-26 — 四季战场插画背景、3D 元素能量标记与终局飞分加冕动效**
+  - [x] 四季战场氛围底图交叉淡入淡出（`SeasonBattlefieldBackdrop.tsx`）、Three.js 3D 四元素能量标记全景盘玩（`ElementTokenInspectModal.tsx`）与终局逐项飞分命中、得分明细弹出及冠军加冕动效（`SettlementVfxLayer.tsx` + `GameOverScreen.tsx`）
+- [x] **SF-27 — 序章封缄 → 锦标赛启幕转场与初始手牌派发/藏书封存动效**
+  - [x] `TournamentOpeningVfxLayer.tsx` + `tournamentOpeningVfx.ts`：序章切入第 1 年第 1 轮时展示星盘启幕徽章、三年藏书落印、藏书 II/III 流光封存及第 1 年手牌扇形 3D 翻面派发入槽（支持跳过与程序化音效）
+- [x] **SF-28 — 顶层页面平滑过渡与扩展开局结界 / 个人能力 3D 翻牌抽取仪式**
+  - [x] 顶层页面过渡容器（`ScreenTransitionShell.tsx` + `screenTransition.ts`）：为首页 ↔ 联机大厅 ↔ 对局桌面切换补齐双向淡出/入场与轻量星盘帷幕过渡，同步为首页「本地对战」「图文规则书」弹窗与大厅子视图补上柔和入场动效（全程零重排、静止零开销、兼容 `prefers-reduced-motion`）
+  - [x] 扩展全局结界抽取与 3D 翻牌启封仪式（`EnchantmentDrawVfxLayer.tsx` + `enchantmentDrawVfx.ts`）：开启一扩/二扩并启用全局结界开局时，随机模式展示 5 张扇形暗牌金光扫选后 3D 翻开揭晓结界规则（指定模式直接凝结启封），配套星辉冲击波、程序化音效、一键跳过与顶部结界条落位脉冲
+  - [x] 扩展个人特殊能力标记秘密暗抽 3D 翻牌仪式（`SpecialAbilityDrawVfxLayer.tsx` + `specialAbilityDrawVfx.ts`）：启用个人能力标记开局时，在全局结界后依次暗抽出 3 枚八角秘印并错峰 3D 翻开呈现能力正文与终局声望修正（热座多真人各自隐私隔离展示），并润色序章 3 选 1 阶段的错峰入场与封缄锁定反馈
+- [x] **扩展包调研与接口规划归档**（`docs/00`、`docs/11`–`docs/14`、`docs/16`）：完成《魔法王国（Enchanted Kingdom）》《命运之路（Path of Destiny）》及官方 5 张 Promo 扩展的规则、全卡图鉴、边界裁定、`expansions.ts` 接口设计与性能审计追踪清单
 
 ### 二期（Phase 2）：大法师完整基础版（M4）
 > **目标**：补全序章 9 选 9 轮抽与 3+3+3 藏书分堆、31–50 大法师进阶卡池、精确 30 面季节骰精校及 500 局全卡池 Fuzz 压测。
@@ -168,10 +180,16 @@
   - [x] 服务端 `roomManager.ts` 适配 `EK_01` / `PRELUDE_TOKEN_PICK` 同步屏障、棋钟与联机 Bot，补充联机一扩集成测试（`server.spec.ts`）
   - [x] Web 前端完整交付开局/建房/等待桌配置、序章三大模式与能力标记暗选、主棋盘结界栏/能力标记槽/`EK_10` 顶牌槽/渡鸦拟态角标/8 种新中断弹窗/终局能力分列/对局日志与规则书《魔法王国》分页，并完成真实浏览器端到端点选验证与 17 项 Code Review（Critical/High/Medium）全量修复
 
-### 待办优化点（Backlog）
-- [ ] **用户身份与登录态维度优化**：当前前端使用 `sessionStorage` 保存 `sessionToken` 与昵称，以「单个浏览器标签页」作为游客维度（方便单机双开自测，但关闭重开或新开标签页会被视为新用户）。后续按需升级为：
-  - **浏览器级统一游客**：切换至 `localStorage` 持久化凭证与昵称；同时客户端需识别服务端顶号关闭码 `4000` 停止自动重连（提示「已在其他标签页打开，点击切回本页」防止双标签互踢死循环），并在进厅时优先回读已保存昵称；
-  - **或正式账号体系**：补充轻量账号登录/恢复码，实现跨设备识别同一用户、持久战绩与 ELO 累计。
+### 扩展包 2（Expansion 2）：《命运之路（Path of Destiny）》
+> **目标**：完整支持单开或与《魔法王国》混玩的《命运之路》21 张力量牌（`#71`–`#91`，含 Promo `#91`）、10 张全局结界（`POD_01`–`POD_10`）、6 枚个人特殊能力标记（`SAT_13`–`SAT_18`）、命运之骰与命运点终局决胜、艾奥里斯复制体牌池、陷阱/锁死/序章《命运捉弄》机制及全套 3D 检视与替换动效。
+
+- [x] **E2 静态数据、引擎内核与全卡脚本**：`packages/game-data/src/expansions/pathOfDestiny.ts` + `packages/engine` 全套 `#71`–`#91` 力量牌、10 张结界、6 枚能力标记、命运骰与复制体机制 + 专项单测（`path-of-destiny-data.spec.ts`、`pod-cards.spec.ts`、`pod-enchantments-tokens.spec.ts`）
+- [x] **E2 Bot 与回归 Fuzz 压测**：`randomBot.ts` 完整支持单开与双扩展混玩；`fuzz-path-of-destiny.spec.ts` 全量覆盖 10 张二扩结界与 6 枚能力标记 0 崩溃/0 死锁
+- [x] **E2 Web 全链路交互与 3D 命运骰动效**：本地/联机开桌支持单开或混玩《命运之路》、3D 命运之骰检视弹窗（`DestinyDieInspectModal.tsx`）与替换季节骰飞行特效（`DestinyDieReplaceVfxLayer.tsx`）、序章《命运捉弄》结算及规则书《命运之路》分页
+
+### 已完成与待办优化点（Backlog）
+- [x] **用户身份与登录态维度优化**：已支持基于轻账号的免密码登录/注册与本地凭证持久化、顶号下线提示与重新接管、游客模式切换及排行榜战绩累计。
+- [ ] **对局录像回放与进阶启发式 AI**：基于事件溯源命令日志构建完整对局录像播放器，并迭代带牌组评估的进阶 AI 对手。
 
 ---
 
@@ -179,21 +197,21 @@
 
 ```text
 seasons/
-├── docs/                        # 00–15 全套设计、规则、卡表、路线图及扩展包调研与实施文档
+├── docs/                        # 00–16 全套设计、规则、卡表、路线图、扩展包实施文档与性能审计追踪清单
 ├── packages/
-│   ├── game-data/               # 静态游戏数据（常量、01–50 基础卡 + 51–70 魔法王国卡、10 结界、12 能力标记、预设组、20 颗季节骰）
+│   ├── game-data/               # 静态游戏数据（常量、01–50 基础卡 + 51–70 魔法王国 + 71–91 命运之路共 91 种卡池、20 结界、18 能力标记、命运骰、预设组、20 颗季节骰）
 │   ├── protocol/                # 指令、领域事件与网络协议契约（Zod）
-│   └── engine/                  # 100% 纯 TS 游戏规则引擎（FSM / 中断栈 / PRNG / 卡牌脚本 / 扩展 1 结界与标记）
+│   └── engine/                  # 100% 纯 TS 游戏规则引擎（FSM / 中断栈 / PRNG / 全 91 种卡牌脚本 / 双扩展结界、能力标记与命运骰）
 └── apps/
-    ├── web/                     # React + Vite + Tailwind + Three.js 前端应用（含 3D 季节骰、新手引导、规则指南、魔法王国扩展与多人联机大厅）
+    ├── web/                     # React + Vite + Tailwind + Three.js 前端应用（含 3D 季节骰/命运骰/能量标记、新手引导、规则指南、双扩展与多人联机大厅）
     └── server/                  # Node.js 原生 HTTP/WS + SQLite (WAL) 零外部依赖权威联机服务端
 ```
 
 ```bash
 npm run dev        # 一键同时启动权威联机服务端（3001）与前端（5173），零外部中间件依赖
-npm run dev:web    # 仅启动前端本地试玩（支持新手引导局、单人 vs Bot、魔法王国扩展与本地热座）
+npm run dev:web    # 仅启动前端本地试玩（支持新手引导局、单人 vs Bot、双扩展与本地热座）
 npm run dev:server # 仅启动权威联机服务端（自动初始化 ./data/seasons.db WAL 数据库）
-npm test           # 运行全仓单元测试、视野隔离安全测试、权威服务端/实时大厅/延迟同步/WAL 热恢复/一扩全卡与结界标记及回归 Fuzz 压测（26 文件 / 204 用例全绿）
+npm test           # 运行全仓单元测试、视野隔离安全测试、权威服务端/实时大厅/延迟同步/WAL 热恢复/双扩展全卡与结界标记、前端过渡/抽牌动效及回归 Fuzz 压测（38 文件 / 284 用例全绿）
 npm run test:fuzz  # 运行 500 局 2/3/4 人大法师全卡池 Fuzz 压测（覆盖全部 50 张基础版卡牌）
 npm run typecheck  # 全 Workspace 严格 TypeScript 类型检查
 npm run build      # 构建服务端与前端生产产物

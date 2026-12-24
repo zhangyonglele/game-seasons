@@ -168,11 +168,11 @@ export function LocalMatchSetupModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-md p-4"
+      className="modal-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/84 p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-3xl border border-amber-400/30 bg-slate-900/95 shadow-2xl shadow-black/70 overflow-hidden"
+        className="modal-panel-enter w-full max-w-2xl max-h-[90vh] flex flex-col rounded-3xl border border-amber-400/30 bg-slate-900/95 shadow-2xl shadow-black/70 overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* 顶栏 */}

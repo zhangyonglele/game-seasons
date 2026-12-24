@@ -76,6 +76,9 @@ interface Props {
   viewerPlayerId: string;
   isBotTurn: boolean;
   isSpectator?: boolean;
+  suppressTurnCallout?: boolean;
+  enchantmentJustSealed?: boolean;
+  tokensJustSealed?: boolean;
 }
 
 function toSimpleRect(r: DOMRect): SimpleRect {
@@ -138,7 +141,15 @@ const DRAG_AURA_BY_THEME: Record<BucketTheme, string> = {
   slate: 'radial-gradient(circle, rgba(226,232,240,0.45) 0%, rgba(148,163,184,0.18) 56%, transparent 78%)',
 };
 
-export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = false }: Props) {
+export function PreludeStage({
+  state,
+  viewerPlayerId,
+  isBotTurn,
+  isSpectator = false,
+  suppressTurnCallout = false,
+  enchantmentJustSealed = false,
+  tokensJustSealed = false,
+}: Props) {
   const sendCommand = useGameStore((s) => s.sendCommand);
   const setHoveredCard = useGameStore((s) => s.setHoveredCard);
   const soundEnabled = useGameStore((s) => s.diceSoundEnabled);
@@ -498,6 +509,8 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
 
   // 轮抽阶段：当进入新一轮/接过上家牌包，或其他所有玩家已锁定时，弹出大号「轮到你选牌了！」浮层与提示音
   useEffect(() => {
+    if (suppressTurnCallout) return;
+
     if (state.phase !== 'PRELUDE_DRAFT' || !prelude || !draftTurnPrompt) {
       lastAnnouncedStepKeyRef.current = null;
       lastUrgentStepKeyRef.current = null;
@@ -573,6 +586,7 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
       setTurnCallout((curr) => (curr && curr.key === calloutKey ? null : curr));
     }, 2650);
   }, [
+    suppressTurnCallout,
     state.phase,
     prelude,
     draftTurnPrompt,
@@ -1883,7 +1897,11 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
 
   const ekContextStrip =
     activeEnchantment || viewerPlayer.specialAbilityCandidates.length > 0 ? (
-      <div className="rounded-2xl border border-violet-500/35 bg-violet-950/30 px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div
+        className={`rounded-2xl border border-violet-500/35 bg-violet-950/30 px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+          enchantmentJustSealed ? 'enchantment-strip-land' : ''
+        }`}
+      >
         {activeEnchantment && (
           <div className="flex items-start gap-2.5">
             <span className="px-2 py-0.5 rounded-lg bg-violet-500/25 border border-violet-400/50 text-[11px] font-extrabold text-violet-200 shrink-0">
@@ -1895,7 +1913,11 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
           </div>
         )}
         {state.phase !== 'PRELUDE_TOKEN_PICK' && viewerPlayer.specialAbilityCandidates.length > 0 && (
-          <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+          <div
+            className={`flex items-center gap-1.5 flex-wrap shrink-0 rounded-xl px-2 py-1 -mx-2 -my-1 ${
+              tokensJustSealed ? 'token-strip-land' : ''
+            }`}
+          >
             <span className="text-[11px] font-bold text-amber-200/90">你的 3 枚备选能力标记：</span>
             {viewerPlayer.specialAbilityCandidates.map((tid) => {
               const tdef = getSpecialAbilityTokenDefinition(tid);
@@ -2011,9 +2033,10 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 max-w-5xl w-full mx-auto my-2">
-          {candidates.map((tid) => {
+          {candidates.map((tid, idx) => {
             const def = getSpecialAbilityTokenDefinition(tid);
             const isSelected = (myLockedToken ?? selectedTokenId) === tid;
+            const isLockedChoice = myLockedToken === tid;
             const modLabel =
               def.prestigeModifier === 'HAND_CARD_PLUS_3'
                 ? '常时 · 残余手牌 +3 分/张'
@@ -2027,7 +2050,8 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
                   playCardSelectTick(soundEnabled);
                   setSelectedTokenId(tid);
                 }}
-                className={`rounded-2xl border p-5 text-left transition-all flex flex-col justify-between gap-4 cursor-pointer ${
+                style={{ animationDelay: `${idx * 80}ms` }}
+                className={`token-pick-card-enter relative rounded-2xl border p-5 text-left transition-[transform,border-color,background-color] duration-200 flex flex-col justify-between gap-4 cursor-pointer ${
                   isSelected
                     ? 'bg-violet-500/20 border-amber-400 ring-2 ring-amber-400/60 shadow-xl shadow-amber-500/15 -translate-y-0.5'
                     : 'bg-slate-900/85 border-slate-700/80 hover:border-violet-400/60 hover:bg-slate-800/90'
@@ -2057,11 +2081,15 @@ export function PreludeStage({ state, viewerPlayerId, isBotTurn, isSpectator = f
 
                 <div className="pt-3 border-t border-slate-700/70 flex items-center justify-between text-xs">
                   <span className="text-amber-300 font-bold">{modLabel}</span>
-                  {isSelected && (
+                  {isLockedChoice ? (
                     <span className="text-emerald-300 font-extrabold inline-flex items-center gap-1">
+                      <CheckCircle2 className="w-4 h-4" /> 已封缄锁定
+                    </span>
+                  ) : isSelected ? (
+                    <span className="text-amber-200 font-extrabold inline-flex items-center gap-1">
                       <CheckCircle2 className="w-4 h-4" /> 已选中
                     </span>
-                  )}
+                  ) : null}
                 </div>
               </button>
             );

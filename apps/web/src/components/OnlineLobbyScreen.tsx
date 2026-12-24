@@ -676,7 +676,7 @@ export function OnlineLobbyScreen() {
 
         {/* ==================== 主大厅视图：实时牌桌列表 + 在线法师与公屏 ==================== */}
         {isConnected && !room && (
-          <div className="grid grid-cols-1 lg:grid-cols-[1.65fr_0.95fr] gap-5 items-stretch">
+          <div className="lobby-subview-enter grid grid-cols-1 lg:grid-cols-[1.65fr_0.95fr] gap-5 items-stretch">
             {/* 左侧：实时牌桌大厅 */}
             <section className="rounded-3xl border border-slate-700/80 bg-slate-900/94 shadow-2xl overflow-hidden flex flex-col">
               {/* 工具栏 */}
@@ -1076,21 +1076,23 @@ export function OnlineLobbyScreen() {
 
         {/* ==================== 牌桌备战室视图（已入座或观战） ==================== */}
         {isConnected && room && (
-          <WaitingTableView
-            room={room}
-            myPlayerId={online.playerId}
-            playerLatencies={online.playerLatencies}
-            chatMessages={online.chatMessages}
-            lobbyPlayers={online.lobbyPlayers}
-            onLeave={leaveOnlineRoom}
-            onUpdateConfig={updateOnlineRoomConfig}
-            onSetReady={setOnlineReady}
-            onAddBot={() => addOnlineBot()}
-            onRemoveBot={removeOnlineBot}
-            onKickPlayer={kickOnlinePlayer}
-            onStartGame={startOnlineGame}
-            onSendChat={sendOnlineChat}
-          />
+          <div className="lobby-subview-enter">
+            <WaitingTableView
+              room={room}
+              myPlayerId={online.playerId}
+              playerLatencies={online.playerLatencies}
+              chatMessages={online.chatMessages}
+              lobbyPlayers={online.lobbyPlayers}
+              onLeave={leaveOnlineRoom}
+              onUpdateConfig={updateOnlineRoomConfig}
+              onSetReady={setOnlineReady}
+              onAddBot={() => addOnlineBot()}
+              onRemoveBot={removeOnlineBot}
+              onKickPlayer={kickOnlinePlayer}
+              onStartGame={startOnlineGame}
+              onSendChat={sendOnlineChat}
+            />
+          </div>
         )}
           </div>
 
